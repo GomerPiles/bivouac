@@ -92,7 +92,8 @@ type Budget struct {
 // Provider is one guest type on one virtualization engine. Each provider has
 // exactly one scale set (or JIT label set).
 type Provider struct {
-	// Type is the engine: "vz" (macOS Virtualization.framework), "crosvm" or "hcs" (Windows).
+	// Type is the engine: "vz" (macOS Virtualization.framework), "crosvm",
+	// "hcs" or "winsandbox" (Windows).
 	Type string `toml:"type"`
 	// ScaleSet is the scale set name, which is always one of its labels.
 	ScaleSet string `toml:"scaleset"`
@@ -109,6 +110,8 @@ type Provider struct {
 	VZ     *VZ     `toml:"vz"`
 	Crosvm *Crosvm `toml:"crosvm"`
 	HCS    *HCS    `toml:"hcs"`
+	// WinSandbox holds the settings when Type is "winsandbox".
+	WinSandbox *WinSandbox `toml:"winsandbox"`
 }
 
 // HCS runs Windows guests through bivouac's own VM host. Image names one of
@@ -126,6 +129,30 @@ type HCS struct {
 	RunnerDir     string `toml:"runner_dir"`
 	RunnerArchive string `toml:"runner_archive"`
 	RunnerSHA256  string `toml:"runner_sha256"`
+}
+
+// WinSandbox runs Windows guests in Windows Sandbox, unelevated. Networking
+// is always enabled. Each sandbox session leaks host kernel pool until
+// reboot, so admission warns, then stops, at these percentages of physical
+// memory (0 selects 25 and 50).
+type WinSandbox struct {
+	Experimental           bool `toml:"experimental"`
+	MemoryGB               int  `toml:"memory_gb"`
+	GPU                    bool `toml:"gpu"`
+	KernelPoolWarnPercent  int  `toml:"kernel_pool_warn_percent"`
+	KernelPoolLimitPercent int  `toml:"kernel_pool_limit_percent"`
+}
+
+// KernelPoolPercents returns the effective warn and limit thresholds.
+func (w WinSandbox) KernelPoolPercents() (warn, limit int) {
+	warn, limit = w.KernelPoolWarnPercent, w.KernelPoolLimitPercent
+	if warn == 0 {
+		warn = 25
+	}
+	if limit == 0 {
+		limit = 50
+	}
+	return warn, limit
 }
 
 type Crosvm struct {
@@ -284,7 +311,7 @@ func Parse(data []byte) (*Config, error) {
 func (c *Config) applyDefaults() {
 	isIsolatedCache := false
 	for _, p := range c.Providers {
-		if p.Type == "crosvm" || p.Type == "hcs" || p.Type == "vz" {
+		if p.Type == "crosvm" || p.Type == "hcs" || p.Type == "vz" || p.Type == "winsandbox" {
 			isIsolatedCache = true
 		}
 	}
@@ -455,7 +482,7 @@ func (c *Config) Validate() error {
 		}
 		switch p.Type {
 		case "crosvm":
-			if p.Crosvm == nil || p.VZ != nil || p.HCS != nil {
+			if p.Crosvm == nil || p.VZ != nil || p.HCS != nil || p.WinSandbox != nil {
 				errs = append(errs, fmt.Errorf("provider %q: only crosvm settings are required", name))
 				continue
 			}
@@ -480,7 +507,7 @@ func (c *Config) Validate() error {
 				errs = append(errs, fmt.Errorf("provider %q: isolated cache requires literal loopback listen and guest_host", name))
 			}
 		case "hcs":
-			if p.HCS == nil || p.VZ != nil || p.Crosvm != nil {
+			if p.HCS == nil || p.VZ != nil || p.Crosvm != nil || p.WinSandbox != nil {
 				errs = append(errs, fmt.Errorf("provider %q: only [providers.%s.hcs] is required", name, name))
 				continue
 			}
@@ -503,12 +530,34 @@ func (c *Config) Validate() error {
 			if c.Cache.Enabled && !c.Cache.loopback() {
 				errs = append(errs, fmt.Errorf("provider %q: isolated cache requires literal loopback listen and guest_host", name))
 			}
+		case "winsandbox":
+			if p.WinSandbox == nil || p.VZ != nil || p.Crosvm != nil || p.HCS != nil {
+				errs = append(errs, fmt.Errorf("provider %q: only [providers.%s.winsandbox] is required", name, name))
+				continue
+			}
+			w := p.WinSandbox
+			if !w.Experimental {
+				errs = append(errs, fmt.Errorf("provider %q: winsandbox requires experimental = true until its runner transport is built", name))
+			}
+			if w.MemoryGB < 2 || w.MemoryGB > 64 {
+				errs = append(errs, fmt.Errorf("provider %q: winsandbox requires memory_gb in 2..64", name))
+			}
+			warn, limit := w.KernelPoolPercents()
+			if warn < 1 || warn > 90 || limit < 1 || limit > 90 || warn >= limit {
+				errs = append(errs, fmt.Errorf("provider %q: kernel_pool_warn_percent and kernel_pool_limit_percent must be 0 (default) or 1..90, warn below limit", name))
+			}
+			if c.Cache.Enabled {
+				errs = append(errs, fmt.Errorf("provider %q: the host cache has no Windows Sandbox transport", name))
+			}
 		case "vz":
 			if p.Crosvm != nil {
 				errs = append(errs, fmt.Errorf("provider %q: crosvm settings do not belong to vz", name))
 			}
 			if p.HCS != nil {
 				errs = append(errs, fmt.Errorf("provider %q: hcs settings do not belong to vz", name))
+			}
+			if p.WinSandbox != nil {
+				errs = append(errs, fmt.Errorf("provider %q: winsandbox settings do not belong to vz", name))
 			}
 			if p.VZ == nil {
 				errs = append(errs, fmt.Errorf("provider %q: [providers.%s.vz] is required", name, name))

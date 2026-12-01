@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/GomerPiles/bivouac/internal/cache"
@@ -184,6 +185,17 @@ func buildProviders(ctx context.Context, cfg *config.Config, store *state.Store,
 				return nil, err
 			}
 			out[name] = hp
+		case "winsandbox":
+			if runtime.GOOS != "windows" {
+				closeProviders(out)
+				return nil, fmt.Errorf("provider %q: type %q not implemented on this host", name, p.Type)
+			}
+			wp, err := buildWinSandboxProvider(name, *p.WinSandbox, store)
+			if err != nil {
+				closeProviders(out)
+				return nil, err
+			}
+			out[name] = wp
 		case "vz":
 			count := cfg.Budget.MaxInstances
 			if err := vm.EnsureNetworkFDs(count*(max(256, cfg.Cache.MaxConnections)+32) + 256); err != nil {

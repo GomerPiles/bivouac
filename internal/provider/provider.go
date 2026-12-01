@@ -164,6 +164,20 @@ type Provider interface {
 	CollectDiagnostics(ctx context.Context, name string, dir string) error
 }
 
+// Admitter is implemented by providers whose host can refuse new guests for
+// reasons the manager's budgets cannot see. The manager asks on every
+// capacity check, so Admission must be cheap and must not block.
+type Admitter interface {
+	Admission() Admission
+}
+
+// Admission is a provider's verdict on starting another guest now. Reason
+// explains a refusal, or warns when the guest is still admitted.
+type Admission struct {
+	Blocked bool
+	Reason  string
+}
+
 // Activator is implemented by providers whose host runtime is needed while CI
 // is on. Calls are bounded by the manager's context.
 type Activator interface {

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/install"
 	"github.com/GomerPiles/bivouac/internal/macnetwork"
 	"github.com/GomerPiles/bivouac/internal/provider/vz"
+	"github.com/GomerPiles/bivouac/internal/provider/winsandbox"
 	"github.com/GomerPiles/bivouac/internal/secret"
 	"github.com/GomerPiles/bivouac/internal/state"
 	"github.com/GomerPiles/bivouac/internal/vm"
@@ -113,6 +115,10 @@ func (e env) doctor(ctx context.Context, args []string) error {
 			if p.HCS.CPU > host.CPUs-cfg.Budget.ReserveCPU || (host.MemoryBytes > 0 && p.HCS.MemoryGB > int(host.MemoryBytes>>30)-cfg.Budget.ReserveMemoryGB) {
 				add("FAIL", "budget "+name, "guest resources exceed host capacity after reservations")
 			}
+			continue
+		}
+		if p.Type == "winsandbox" && runtime.GOOS == "windows" {
+			doctorWinSandbox(ctx, name, *p.WinSandbox, host, cfg.Budget, resolveWSB, winsandbox.ReadPool, add)
 			continue
 		}
 		if p.Type != "vz" {
