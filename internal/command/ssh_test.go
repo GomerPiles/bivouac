@@ -89,6 +89,10 @@ func TestNativeSSHFailuresAreBoundedAndClassified(t *testing.T) {
 		if err == nil || errors.As(err, &kind) {
 			t.Fatal("non-transport exit became retryable", err)
 		}
+		var exit *ExitError
+		if !errors.As(err, &exit) || exit.Code != 1 || err.Error() != "native command "+filepath.Base(binary)+" failed (exit 1)" {
+			t.Fatal("native exit was not typed with its original message", err)
+		}
 	}
 	_, err = (Native{}).Output(context.Background(), self, []string{"-test.run=^TestSSHCommandHelper$", "--", "Connection reset"})
 	var kind provider.TransportFailure

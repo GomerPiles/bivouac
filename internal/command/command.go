@@ -71,7 +71,7 @@ func run(ctx context.Context, binary string, args []string, input io.Reader, lim
 			if ssh && status.ExitCode() == 255 {
 				return nil, fmt.Errorf("SSH failed (exit 255): %w", classifySSH(stderr))
 			}
-			return nil, fmt.Errorf("native command %s failed (exit %d)", filepath.Base(binary), status.ExitCode())
+			return nil, &ExitError{Name: filepath.Base(binary), Code: status.ExitCode()}
 		}
 		return nil, errors.New("native command failed")
 	}
@@ -79,6 +79,17 @@ func run(ctx context.Context, binary string, args []string, input io.Reader, lim
 		return nil, errors.New("native filtering response exceeds bound")
 	}
 	return output.data, nil
+}
+
+// ExitError is a non-zero exit of a native command other than an SSH 255. It
+// carries only the binary's base name and the exit code.
+type ExitError struct {
+	Name string
+	Code int
+}
+
+func (e *ExitError) Error() string {
+	return fmt.Sprintf("native command %s failed (exit %d)", e.Name, e.Code)
 }
 
 // Do not retain arbitrary stderr, even after redaction. Truncation cannot prove
