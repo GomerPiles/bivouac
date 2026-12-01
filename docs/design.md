@@ -1546,7 +1546,11 @@ should use HCS instead, because this tier gives up several guarantees:
 Ownership. The provider records a fresh GUID in `winsandbox/<provider>/`
 beside the state file before `wsb start --id` uses it.
 `wsb` keeps no metadata, so an unrecorded sandbox is foreign. `wsb stop`
-succeeds for unknown IDs, so Stop confirms absence through `wsb list`. `wsb`
+succeeds for unknown IDs, so Stop confirms absence through `wsb list`, and
+Delete removes the record only after that. A `wsb start` that is interrupted,
+or still running when the daemon dies, can leave a sandbox under a GUID whose
+record is already gone; it is then foreign and holds the slot until someone
+closes it. Recovery tombstones are planned. `wsb`
 also ignores unknown configuration elements: bivouac generates the
 configuration from typed, validated fields and disables clipboard, audio,
 video and printer redirection. A host reboot discards every sandbox, and

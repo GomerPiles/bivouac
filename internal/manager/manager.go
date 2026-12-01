@@ -404,6 +404,10 @@ func (m *Manager) rawCapacity(ctx context.Context, name string) (int, int) {
 
 func (m *Manager) rawCapacityWith(ctx context.Context, name string, inv *inventory) (int, int) {
 	if !m.runtimeActive(name) {
+		// The verdict is not reconsulted while inactive; do not report it stale.
+		m.mu.Lock()
+		delete(m.admissions, name)
+		m.mu.Unlock()
 		return 0, 0
 	}
 	pcfg := m.o.Config.Providers[name]

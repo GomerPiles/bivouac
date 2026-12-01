@@ -83,6 +83,36 @@ func TestProviderAdmissionGatesCapacity(t *testing.T) {
 	}
 }
 
+type activatingGate struct{ *admitting }
+
+func (activatingGate) Activate(context.Context) error   { return nil }
+func (activatingGate) Deactivate(context.Context) error { return nil }
+
+func TestInactiveRuntimeClearsAdmissionVerdict(t *testing.T) {
+	h := newHarness(t, nil)
+	gate := &admitting{Provider: h.fp, verdict: provider.Admission{Blocked: true, Reason: "kernel pool above limit"}}
+	h.m.o.Providers["macos"] = activatingGate{gate}
+	h.m.accepting.Store(true)
+	ctx := context.Background()
+	h.m.mu.Lock()
+	h.m.runtimes["macos"] = runtimeState{active: true}
+	h.m.mu.Unlock()
+	if n, _ := h.m.capacity(ctx, "macos"); n != 0 {
+		t.Fatal("blocked admission kept capacity", n)
+	}
+	h.m.runtimeListFailed("macos") // the runtime becomes inactive
+	h.m.writeStatus(ctx, control.ModeOn)
+	s, err := h.files.ReadStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range s.LastErrors {
+		if strings.Contains(e.Message, "admits no guests") {
+			t.Fatal("stale admission verdict reported for an inactive runtime", s.LastErrors)
+		}
+	}
+}
+
 func TestWinSandboxSpecAndReservation(t *testing.T) {
 	h := newHarness(t, func(c *config.Config) {
 		p := c.Providers["macos"]

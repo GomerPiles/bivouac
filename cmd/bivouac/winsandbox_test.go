@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/GomerPiles/bivouac/internal/config"
 	"github.com/GomerPiles/bivouac/internal/hostinfo"
 	"github.com/GomerPiles/bivouac/internal/provider/winsandbox"
+	"github.com/GomerPiles/bivouac/internal/state"
 	"github.com/GomerPiles/bivouac/internal/wsb"
 )
 
@@ -50,12 +52,48 @@ func TestDoctorWinSandbox(t *testing.T) {
 					t.Errorf("%s = %s, want %s", check, got[check], level)
 				}
 			}
-			if got["Windows Sandbox"] != "WARN" || got["budget"] != "" || !strings.Contains(details.String(), tc.detail) {
+			if got["Windows Sandbox"] != "FAIL" || !strings.Contains(details.String(), "daemon refuses") || got["budget"] != "" || !strings.Contains(details.String(), tc.detail) {
 				t.Fatal(got, details.String())
 			}
 			if got["winsandbox"] == "PASS" && !strings.Contains(details.String(), "wsb 0.8.114.0") {
 				t.Fatal("version not printed", details.String())
 			}
 		})
+	}
+}
+
+func TestDaemonRefusesWinSandboxUntilRunnerTransport(t *testing.T) {
+	cfg, err := config.Parse([]byte(`
+[github]
+url = "https://github.com/example-org"
+app_client_id = "12345"
+app_installation_id = 67890
+private_key_secret = "app-key"
+demand = "jit"
+[providers.sandbox]
+type = "winsandbox"
+labels = ["self-hosted", "Windows", "bivouac-windows-sandbox"]
+idle_pool = 1
+[providers.sandbox.winsandbox]
+experimental = true
+memory_gb = 4
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := state.Open(t.TempDir(), newID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	providers, err := buildProviders(context.Background(), cfg, store, t.TempDir(), nil)
+	if providers != nil || err == nil {
+		t.Fatal("daemon built a winsandbox provider")
+	}
+	if runtime.GOOS == "windows" && !strings.Contains(err.Error(), "until the runner transport lands") {
+		t.Fatal(err)
+	}
+	// The builder the refusal guards still constructs a provider without wsb.
+	if _, err := buildWinSandboxProvider("sandbox", *cfg.Providers["sandbox"].WinSandbox, store); err != nil {
+		t.Fatal(err)
 	}
 }

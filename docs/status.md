@@ -337,7 +337,8 @@ Open:
 
 The `winsandbox` provider has its lifecycle, ownership records, kernel-pool
 admission and doctor checks, tested only against a fake `wsb`. It cannot run
-a job yet: staging, mailbox and JIT handoff are not built. `internal/wsb`'s
+a job yet: staging, mailbox and JIT handoff are not built, so the daemon
+refuses the type. `internal/wsb`'s
 start, list, exec and stop paths ran live against `wsb` 0.8.114.0.
 
 Observed live with `wsb` alone: a guest reached the host's RPC and RDP ports

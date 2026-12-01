@@ -3,7 +3,9 @@ package winsandbox
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +30,8 @@ type fakeClient struct {
 	listed  []string
 	started func(id string) (string, error) // returns the started ID
 	exec    func() (uint32, error)
+	listErr error
+	stopErr error // the sandbox stays listed
 }
 
 func (f *fakeClient) note(call string) {
@@ -65,6 +69,9 @@ func (f *fakeClient) List(context.Context) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "list")
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	return slices.Clone(f.listed), nil
 }
 
@@ -80,6 +87,9 @@ func (f *fakeClient) Stop(_ context.Context, id string) error {
 	f.note("stop " + id)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.stopErr != nil {
+		return f.stopErr
+	}
 	f.listed = slices.DeleteFunc(f.listed, func(listed string) bool { return listed == id })
 	return nil
 }
@@ -218,6 +228,90 @@ func TestStartMismatchRecordsStartedSandbox(t *testing.T) {
 	}
 }
 
+func TestStartMismatchReportsSaveFailure(t *testing.T) {
+	f := newFixture(t)
+	original := f.create(t, instance)
+	f.client.started = func(string) (string, error) {
+		// A non-empty directory where save writes its temporary file.
+		if err := os.MkdirAll(filepath.Join(f.p.opts.Dir, instance+".json.new", "block"), 0o700); err != nil {
+			t.Error(err)
+		}
+		return foreignID, nil
+	}
+	err := f.p.Start(context.Background(), instance, &bytes.Buffer{})
+	var joined interface{ Unwrap() []error }
+	if !errors.Is(err, wsb.ErrIDMismatch) || !errors.As(err, &joined) || len(joined.Unwrap()) != 2 {
+		t.Fatal("save failure not joined to the mismatch", err)
+	}
+	if rec, err := f.p.load(instance); err != nil || rec.SandboxID != original.SandboxID {
+		t.Fatal("record changed despite the failed save", rec, err)
+	}
+}
+
+func TestDeleteKeepsRecordUntilAbsenceIsConfirmed(t *testing.T) {
+	f := newFixture(t)
+	rec := f.create(t, instance)
+	f.client.listed = []string{rec.SandboxID}
+	f.client.stopErr = fmt.Errorf("wsb stop: %w", wsb.ErrStillListed)
+	if err := f.p.Delete(context.Background(), instance); !errors.Is(err, wsb.ErrStillListed) {
+		t.Fatal(err)
+	}
+	if _, err := f.p.load(instance); err != nil {
+		t.Fatal("record removed while still listed", err)
+	}
+	f.client.stopErr = nil
+	f.client.listErr = errors.New("list failed")
+	if err := f.p.Delete(context.Background(), instance); err == nil {
+		t.Fatal("delete succeeded without a listing")
+	}
+	if _, err := f.p.load(instance); err != nil {
+		t.Fatal("record removed without a listing", err)
+	}
+	f.client.listErr = nil
+	if err := f.p.Delete(context.Background(), instance); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.p.load(instance); !errors.Is(err, provider.ErrNotFound) {
+		t.Fatal("record kept after confirmed absence", err)
+	}
+}
+
+func TestRecordDecodingIsStrict(t *testing.T) {
+	f := newFixture(t)
+	rec := f.create(t, instance)
+	write := func(r record, trailer string) {
+		t.Helper()
+		data, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(f.p.opts.Dir, instance+".json"), append(data, trailer...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(rec, "\n")
+	if _, err := f.p.load(instance); err != nil {
+		t.Fatal("trailing whitespace refused", err)
+	}
+	noController, otherInstance := rec, rec
+	noController.Meta.ControllerID = ""
+	otherInstance.Meta.InstanceID = "i2"
+	for name, tc := range map[string]struct {
+		rec     record
+		trailer string
+	}{
+		"trailing object":  {rec, `{}`},
+		"trailing garbage": {rec, "x"},
+		"no controller":    {noController, ""},
+		"other instance":   {otherInstance, ""},
+	} {
+		write(tc.rec, tc.trailer)
+		if _, err := f.p.load(instance); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 func TestStopAndDeleteNeverTouchUnrecordedSandboxes(t *testing.T) {
 	f := newFixture(t)
 	f.create(t, instance)
@@ -308,6 +402,23 @@ func TestWaitReady(t *testing.T) {
 	f.client.listed = nil
 	if err := f.p.WaitReady(context.Background(), instance); err == nil || !strings.Contains(err.Error(), "no longer listed") {
 		t.Fatal("vanished sandbox", err)
+	}
+}
+
+func TestWaitReadyEndsWithContext(t *testing.T) {
+	f := newFixture(t)
+	rec := f.create(t, instance)
+	f.client.listed = []string{rec.SandboxID}
+	f.client.exec = func() (uint32, error) { return 0, wsb.ErrNotRunning }
+	cancelled, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	if err := f.p.WaitReady(cancelled, instance); !errors.Is(err, context.Canceled) || !errors.Is(err, wsb.ErrNotRunning) {
+		t.Fatal("cancellation", err)
+	}
+	deadline, cancelDeadline := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancelDeadline()
+	if err := f.p.WaitReady(deadline, instance); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("deadline", err)
 	}
 }
 

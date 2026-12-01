@@ -73,7 +73,8 @@ func (p *Provider) load(name string) (record, error) {
 	var rec record
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&rec) != nil || rec.Name != name || !validGUID(rec.SandboxID) {
+	if decoder.Decode(&rec) != nil || !errors.Is(decoder.Decode(&struct{}{}), io.EOF) ||
+		rec.Name != name || !validGUID(rec.SandboxID) || rec.Meta.ControllerID == "" || p.prefix()+rec.Meta.InstanceID != name {
 		return record{}, errors.New("invalid winsandbox record")
 	}
 	return rec, nil

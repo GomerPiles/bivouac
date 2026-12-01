@@ -13,8 +13,15 @@ import (
 	"github.com/GomerPiles/bivouac/internal/wsb"
 )
 
+// errWinSandboxRefused keeps the daemon from churning sandbox sessions and
+// GitHub registrations until the runner transport exists.
+func errWinSandboxRefused(name string) error {
+	return fmt.Errorf("provider %q: winsandbox cannot run jobs until the runner transport lands", name)
+}
+
 // buildWinSandboxProvider keeps ownership records beside the state file. It
-// does not call wsb.
+// does not call wsb. The daemon refuses the type until the runner transport
+// exists.
 func buildWinSandboxProvider(name string, cfg config.WinSandbox, store *state.Store) (*winsandbox.Provider, error) {
 	warn, limit := cfg.KernelPoolPercents()
 	return winsandbox.New(winsandbox.Options{
@@ -50,7 +57,7 @@ func doctorWinSandbox(ctx context.Context, name string, cfg config.WinSandbox, h
 	} else {
 		add("PASS", "kernel pool "+name, fmt.Sprintf("%.1f%% of physical memory (warn %d%%, limit %d%%)", pool.Percent(), warn, limit))
 	}
-	add("WARN", "Windows Sandbox", "experimental: the runner transport is not built, so sandboxes cannot run jobs yet")
+	add("FAIL", "Windows Sandbox", errWinSandboxRefused(name).Error()+"; the daemon refuses this type for now")
 	if gb := int(host.MemoryBytes >> 30); gb > 0 && cfg.MemoryGB > gb-budget.ReserveMemoryGB {
 		add("FAIL", "budget "+name, "guest memory exceeds host capacity after reservations")
 	}
