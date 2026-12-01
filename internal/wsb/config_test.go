@@ -16,12 +16,12 @@ func TestConfigXMLGolden(t *testing.T) {
 				VGpu:       Disable,
 				MemoryMB:   4096,
 				MappedFolders: []MappedFolder{
-					{HostFolder: `C:\stage\a&b<c`, SandboxFolder: `C:\bivouac\inbox`, ReadOnly: true},
+					{HostFolder: `C:\stage\a&b'c`, SandboxFolder: `C:\bivouac\inbox`, ReadOnly: true},
 					{HostFolder: `d:\out box`, SandboxFolder: `C:\bivouac\outbox`},
 				},
 			},
 			want: `<Configuration><VGpu>Disable</VGpu><Networking>Disable</Networking><MappedFolders>` +
-				`<MappedFolder><HostFolder>C:\stage\a&amp;b&lt;c</HostFolder><SandboxFolder>C:\bivouac\inbox</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>` +
+				`<MappedFolder><HostFolder>C:\stage\a&amp;b&#39;c</HostFolder><SandboxFolder>C:\bivouac\inbox</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>` +
 				`<MappedFolder><HostFolder>d:\out box</HostFolder><SandboxFolder>C:\bivouac\outbox</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>` +
 				`</MappedFolders><AudioInput>Disable</AudioInput><VideoInput>Disable</VideoInput><PrinterRedirection>Disable</PrinterRedirection>` +
 				`<ClipboardRedirection>Disable</ClipboardRedirection><MemoryInMB>4096</MemoryInMB></Configuration>`,
@@ -30,9 +30,9 @@ func TestConfigXMLGolden(t *testing.T) {
 			want: `<Configuration><AudioInput>Disable</AudioInput><VideoInput>Disable</VideoInput>` +
 				`<PrinterRedirection>Disable</PrinterRedirection><ClipboardRedirection>Disable</ClipboardRedirection></Configuration>`,
 		},
-		"host drive root and explicit default": {
-			config: Config{Networking: Default, VGpu: Enable, MemoryMB: maxMemoryMB, MappedFolders: []MappedFolder{{HostFolder: `E:\`, SandboxFolder: `C:\e`, ReadOnly: true}}},
-			want: `<Configuration><VGpu>Enable</VGpu><Networking>Default</Networking><MappedFolders><MappedFolder><HostFolder>E:\</HostFolder>` +
+		"explicit default": {
+			config: Config{Networking: Default, VGpu: Enable, MemoryMB: maxMemoryMB, MappedFolders: []MappedFolder{{HostFolder: `E:\e`, SandboxFolder: `C:\e`, ReadOnly: true}}},
+			want: `<Configuration><VGpu>Enable</VGpu><Networking>Default</Networking><MappedFolders><MappedFolder><HostFolder>E:\e</HostFolder>` +
 				`<SandboxFolder>C:\e</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder></MappedFolders><AudioInput>Disable</AudioInput>` +
 				`<VideoInput>Disable</VideoInput><PrinterRedirection>Disable</PrinterRedirection><ClipboardRedirection>Disable</ClipboardRedirection>` +
 				`<MemoryInMB>65536</MemoryInMB></Configuration>`,
@@ -63,6 +63,9 @@ func TestConfigRefusals(t *testing.T) {
 		"memory too large":     {MemoryMB: maxMemoryMB + 1},
 		"too many folders":     many,
 		"sandbox drive root":   folder(`C:\h`, `C:\`),
+		"host drive root":      folder(`C:\`, `C:\s`),
+		"sandbox nested":       {MappedFolders: []MappedFolder{{HostFolder: `C:\a`, SandboxFolder: `C:\Box`, ReadOnly: true}, {HostFolder: `C:\b`, SandboxFolder: `c:\box\out`}}},
+		"sandbox in later":     {MappedFolders: []MappedFolder{{HostFolder: `C:\a`, SandboxFolder: `C:\box\in`}, {HostFolder: `C:\b`, SandboxFolder: `C:\box`}}},
 		"sandbox not unique":   {MappedFolders: []MappedFolder{{HostFolder: `C:\a`, SandboxFolder: `C:\Box`}, {HostFolder: `C:\b`, SandboxFolder: `c:\box`}}},
 		"sandbox path invalid": folder(`C:\h`, `C:\a\..\b`),
 	}
@@ -90,6 +93,14 @@ func TestConfigRefusals(t *testing.T) {
 		"invalid utf-8":     "C:\\a\xffb",
 		"too long":          `C:\` + strings.Repeat("a", maxPath),
 		"device in segment": `C:\\?\x`,
+		"stream":            `C:\a:b`,
+		"wildcard":          `C:\a*`,
+		"question":          `C:\a?`,
+		"pipe":              `C:\a|b`,
+		"reserved":          `C:\x\NUL`,
+		"reserved with ext": `C:\x\con.txt`,
+		"reserved port":     `C:\x\Com1`,
+		"reserved super":    `C:\x\LPT¹`,
 	} {
 		cases["host "+name] = folder(path, `C:\s`)
 		cases["sandbox "+name] = folder(`C:\h`, path)

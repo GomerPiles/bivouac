@@ -105,21 +105,28 @@ func (c Config) validate() error {
 		if err := checkPath(folder.SandboxFolder); err != nil {
 			return fmt.Errorf("mapped folder %d sandbox path: %w", i, err)
 		}
-		if len(folder.SandboxFolder) == 3 {
-			return fmt.Errorf("mapped folder %d sandbox path is a drive root", i)
+		if len(folder.HostFolder) == 3 || len(folder.SandboxFolder) == 3 {
+			return fmt.Errorf("mapped folder %d maps a drive root", i)
 		}
 		for _, earlier := range c.MappedFolders[:i] {
-			if strings.EqualFold(earlier.SandboxFolder, folder.SandboxFolder) {
-				return fmt.Errorf("mapped folder %d sandbox path is not unique", i)
+			if nested(earlier.SandboxFolder, folder.SandboxFolder) || nested(folder.SandboxFolder, earlier.SandboxFolder) {
+				return fmt.Errorf("mapped folder %d sandbox path overlaps another", i)
 			}
 		}
 	}
 	return nil
 }
 
+// nested reports whether child equals parent or lies inside it.
+func nested(parent, child string) bool {
+	return len(child) >= len(parent) && strings.EqualFold(child[:len(parent)], parent) &&
+		(len(child) == len(parent) || child[len(parent)] == '\\')
+}
+
 // checkPath accepts only canonical absolute drive paths (C:\ or C:\a\b) with
 // Windows semantics on every build OS. wsb expands environment variables, so
-// '%' is refused. Errors never contain the path.
+// '%' is refused; ':' past the drive would name an alternate data stream.
+// Errors never contain the path.
 func checkPath(p string) error {
 	if len(p) > maxPath {
 		return errors.New("too long")
@@ -127,7 +134,7 @@ func checkPath(p string) error {
 	if len(p) < 3 || !isDriveLetter(p[0]) || p[1] != ':' || p[2] != '\\' {
 		return errors.New("not an absolute drive path")
 	}
-	if !utf8.ValidString(p) || strings.ContainsAny(p, "%/") || strings.ContainsFunc(p, unicode.IsControl) {
+	if !utf8.ValidString(p) || strings.ContainsAny(p[2:], `%/:*?"<>|`) || strings.ContainsFunc(p, unicode.IsControl) {
 		return errors.New("forbidden character")
 	}
 	if len(p) == 3 {
@@ -139,8 +146,24 @@ func checkPath(p string) error {
 		if segment == "" || strings.HasSuffix(segment, ".") || strings.HasSuffix(segment, " ") {
 			return errors.New("empty, relative or ambiguous segment")
 		}
+		if reservedName(segment) {
+			return errors.New("reserved device name")
+		}
 	}
 	return nil
+}
+
+// reservedName reports DOS device names, which Windows resolves in any
+// directory and with any extension.
+func reservedName(segment string) bool {
+	stem, _, _ := strings.Cut(strings.ToUpper(segment), ".")
+	switch stem {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+		return true
+	}
+	runes := []rune(stem)
+	return len(runes) == 4 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) &&
+		strings.ContainsRune("0123456789¹²³", runes[3])
 }
 
 func isDriveLetter(b byte) bool { return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' }

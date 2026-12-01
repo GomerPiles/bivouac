@@ -12,10 +12,11 @@ import (
 const maxCommandLine = 8191
 
 // CommandLine quotes argv for CommandLineToArgvW, as syscall.EscapeArg does.
-// wsb exec -c starts a process, not a shell, but a guest program could still
-// hand its line to cmd, so cmd metacharacters, '%' and '"' are refused rather
-// than escaped. argv[0] must be an absolute guest path to an .exe. Errors never
-// contain the arguments.
+// wsb exec -c starts a process, not a shell. Arguments may not contain quotes,
+// '%', '^' or redirection and pipe characters, so quoting stays trivial and no
+// argument can expand a variable or redirect if a guest program hands it to cmd.
+// argv[0] must be an absolute guest path to an .exe. Errors never contain the
+// arguments.
 func CommandLine(argv []string) (string, error) {
 	if len(argv) == 0 {
 		return "", errors.New("empty guest command")

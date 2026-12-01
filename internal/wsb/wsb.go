@@ -127,10 +127,17 @@ func (c *Client) Start(ctx context.Context, id string, config Config) error {
 		return malformed("start")
 	}
 	if started != id {
-		return fmt.Errorf("wsb start: %w", ErrIDMismatch)
+		return &MismatchError{Started: started}
 	}
 	return nil
 }
+
+// MismatchError reports a sandbox wsb started under another ID. It is running
+// and holds the only slot, so the caller must record it before stopping it.
+type MismatchError struct{ Started string }
+
+func (e *MismatchError) Error() string { return "wsb start: " + ErrIDMismatch.Error() }
+func (e *MismatchError) Unwrap() error { return ErrIDMismatch }
 
 // List returns the lowercase IDs of existing sandboxes. wsb reports no state.
 func (c *Client) List(ctx context.Context) ([]string, error) {
@@ -163,8 +170,9 @@ func (c *Client) List(ctx context.Context) ([]string, error) {
 }
 
 // Exec runs argv as SYSTEM in the sandbox and returns the guest exit code once
-// it exits. The guest's output is not returned. Only ctx bounds it.
-func (c *Client) Exec(ctx context.Context, id string, argv []string) (int, error) {
+// it exits, as Windows' unsigned 32-bit value. The guest's output is not
+// returned. Only ctx bounds it.
+func (c *Client) Exec(ctx context.Context, id string, argv []string) (uint32, error) {
 	id, err := normalizeID(id)
 	if err != nil {
 		return 0, err
@@ -181,7 +189,7 @@ func (c *Client) Exec(ctx context.Context, id string, argv []string) (int, error
 	if json.Unmarshal(out, &result) != nil || result.ExitCode == nil || *result.ExitCode < -1<<31 || *result.ExitCode > 1<<32-1 {
 		return 0, malformed("exec")
 	}
-	return int(*result.ExitCode), nil
+	return uint32(hresult(int(*result.ExitCode))), nil // #nosec G115 -- masked to 32 bits.
 }
 
 // Stop stops the sandbox and confirms it is no longer listed. wsb stop exits

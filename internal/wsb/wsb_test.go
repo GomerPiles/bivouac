@@ -124,15 +124,15 @@ func TestStartOutput(t *testing.T) {
 		`{"Id": "` + testID + `"}`:                            nil,
 		`{"Id": "` + strings.ToUpper(testID) + `"}`:           nil,
 		`{"Id": "` + testID + `", "State": "Running"}` + "\n": nil,
-		`{"Id": "` + otherID + `"}`:                           ErrIDMismatch,
-		``:                                                    ErrMalformedOutput,
-		`{}`:                                                  ErrMalformedOutput,
-		`{"Id": null}`:                                        ErrMalformedOutput,
-		`{"Id": 5}`:                                           ErrMalformedOutput,
-		`{"Id": "not-a-guid"}`:                                ErrMalformedOutput,
-		`{"Id": "{` + testID + `}"}`:                          ErrMalformedOutput,
-		`{"Id": "` + testID + `"} trailing`:                   ErrMalformedOutput,
-		privateText:                                           ErrMalformedOutput,
+		`{"Id": "` + strings.ToUpper(otherID) + `"}`:          ErrIDMismatch,
+		``:                                  ErrMalformedOutput,
+		`{}`:                                ErrMalformedOutput,
+		`{"Id": null}`:                      ErrMalformedOutput,
+		`{"Id": 5}`:                         ErrMalformedOutput,
+		`{"Id": "not-a-guid"}`:              ErrMalformedOutput,
+		`{"Id": "{` + testID + `}"}`:        ErrMalformedOutput,
+		`{"Id": "` + testID + `"} trailing`: ErrMalformedOutput,
+		privateText:                         ErrMalformedOutput,
 	} {
 		client, _ := newFake(fixed(out, nil))
 		err := client.Start(context.Background(), testID, Config{})
@@ -141,6 +141,10 @@ func TestStartOutput(t *testing.T) {
 		}
 		if err != nil && (strings.Contains(err.Error(), "Configuration") || strings.Contains(err.Error(), privateText)) {
 			t.Fatal("error leaked configuration or output", err)
+		}
+		var mismatch *MismatchError
+		if errors.Is(want, ErrIDMismatch) && (!errors.As(err, &mismatch) || mismatch.Started != otherID) {
+			t.Fatalf("mismatch did not carry the started ID: %v", err)
 		}
 	}
 }
@@ -177,10 +181,10 @@ func TestListOutput(t *testing.T) {
 }
 
 func TestExecOutput(t *testing.T) {
-	for out, want := range map[string]int{
+	for out, want := range map[string]uint32{
 		`{"ExitCode": 0}`:                    0,
 		`{"ExitCode": 5, "Extra": [1]}`:      5,
-		`{"ExitCode": -1073741819}`:          -1073741819,
+		`{"ExitCode": -1073741819}`:          3221225477,
 		`{"ExitCode": 3221225477}`:           3221225477,
 		"{\"ExitCode\":1}\r\n":               1,
 		`{"Pid": 4, "ExitCode": 2147483647}`: 2147483647,
