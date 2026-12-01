@@ -80,7 +80,8 @@ func (s *Service) serveRevocationList(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	if s.crlExpires.Before(now.Add(5 * time.Minute)) {
 		expires := now.Add(time.Hour)
-		data, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{Number: big.NewInt(now.UnixNano()), ThisUpdate: now.Add(-time.Minute), NextUpdate: expires}, s.proxy.ca, s.proxy.signer)
+		s.crlNumber = max(s.crlNumber+1, now.UnixNano())
+		data, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{Number: big.NewInt(s.crlNumber), ThisUpdate: now.Add(-time.Minute), NextUpdate: expires}, s.proxy.ca, s.proxy.signer)
 		if err != nil {
 			s.mu.Unlock()
 			http.Error(w, "proxy revocation list unavailable", http.StatusServiceUnavailable)

@@ -87,6 +87,7 @@ type Service struct {
 	fillIdle      time.Duration  // An upstream attempt that receives nothing for this long ends.
 	crl           []byte
 	crlExpires    time.Time
+	crlNumber     int64 // Strictly increasing, even within one coarse clock tick.
 }
 
 // serveTimeout bounds writing one response. A listener's WriteTimeout starts
