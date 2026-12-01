@@ -126,6 +126,17 @@ foreach($driver in $drivers){
   if($LASTEXITCODE -notin @(0,3010)){throw 'GPU device restart'}
  }
 }
+# Disposable guests never resume: no hibernation file and no hybrid shutdown.
+# Start-Process keeps native output out of Stop-mode error handling.
+$step=46;Write-SetupStep $step $false
+$powercfg=Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\powercfg.exe') -ArgumentList @('/hibernate','off') -WindowStyle Hidden -Wait -PassThru
+if($powercfg.ExitCode){throw 'hibernation off'}
+# Without an explicit value Windows uses HibernateEnabledDefault.
+New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabled -Value 0 -PropertyType DWord -Force | Out-Null
+New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name HiberbootEnabled -Value 0 -PropertyType DWord -Force | Out-Null
+$power=Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Power'
+$fastStartup=Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'
+if($power.HibernateEnabled -ne 0 -or $fastStartup.HiberbootEnabled -ne 0 -or (Test-Path -LiteralPath (Join-Path $env:SystemDrive 'hiberfil.sys'))){throw 'hibernation remains'}
 $step=50;Write-SetupStep $step $false
 $agent='C:\Program Files\Bivouac\bivouac.exe'
 if(!(Test-Path -LiteralPath $agent -PathType Leaf) -or ((Get-Item -LiteralPath $agent).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'agent installation'}

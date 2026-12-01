@@ -309,7 +309,8 @@ Open:
 
 - Everything under "Unverified live" above, then a cutover and rollback
   rehearsal and the production cutover.
-- Hibernation and fast startup are not disabled inside built guests.
+- A reference-ISO build with hibernation and fast startup turned off at
+  setup. The step is written but has not run in a live build.
 - `Deactivate` refusing to stop a VM host that holds guests (unit-tested
   only).
 - A foreground `vmhost run` with the explicit pipe owner.

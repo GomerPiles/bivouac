@@ -1234,8 +1234,10 @@ ACL and deny-write handles, not hashed per job.
   [BCDEdit commands](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/bcdedit-command-line-options)
   and [UEFI settings](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/bcd-system-store-settings-for-uefi).
   No resume object is created: disposable CI guests always cold boot and never
-  hibernate. Hibernation and fast startup are not yet disabled inside the
-  guest (an open item in status.md). No memdiag object is created.
+  hibernate. First-logon setup turns hibernation off (`powercfg /hibernate
+  off`, `HibernateEnabled=0`) and fast startup off (`HiberbootEnabled=0`),
+  then refuses to continue unless both values read 0 and no `hiberfil.sys`
+  remains. No memdiag object is created.
   BCDEdit sets no device elements: on a host-attached VHD, its partition
   references encode a nested host VHD path that cannot resolve in the guest.
   Offreg writes the three device elements as exact 88-byte plain GPT
