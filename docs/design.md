@@ -1513,6 +1513,45 @@ ACL and deny-write handles, not hashed per job.
 - Admission does not yet compare the host GPU driver with the one the image
   was built with; rebuild the image after a host driver update.
 
+### Windows Sandbox (`winsandbox`)
+
+The Windows Sandbox tier serves hosts that cannot run an elevated process. The
+manager drives Microsoft's `wsb` CLI as the ordinary user; an administrator
+only enables the Windows Sandbox feature once. Hosts that can run the VM host
+should use HCS instead, because this tier gives up several guarantees:
+
+- **Network.** Guests get NAT through the Hyper-V Default Switch and reach the
+  host, its LAN and anything else the host reaches. There is no network guard.
+  Use the tier only for trusted repositories and workflows, never for fork
+  pull requests.
+- **Image.** The guest is the Sandbox package's own Windows build, not a pinned
+  image, and the Store updates the client independently of bivouac.
+- **Concurrency.** One sandbox per host. A sandbox the user starts holds the
+  slot; bivouac never stops it and admits nothing until it is gone.
+- **Session.** Sandboxes live in the user's logon session. They survive lock
+  and disconnect and are assumed to end at sign-out.
+- **Host memory.** Each sandbox session leaks host kernel pool until reboot, so
+  admission will gate on the measured kernel pool.
+
+Ownership. The manager records a fresh GUID before `wsb start --id` uses it.
+`wsb` keeps no metadata, so an unrecorded sandbox is foreign. `wsb stop`
+succeeds for unknown IDs, so Stop confirms absence through `wsb list`. `wsb`
+also ignores unknown configuration elements: bivouac generates the
+configuration from typed, validated fields and disables clipboard, audio,
+video and printer redirection. A host reboot discards every sandbox, and
+recovery then removes the records.
+
+Transport is a shared-folder mailbox. Each instance's staging directory holds a
+read-only share (runner, tools, bootstrap) and one writable outbox.
+`wsb exec -r System` starts guest programs and returns only their exit code. Its
+command line reaches no shell, but bivouac still builds it from an argument
+array with a restricted character set. Outbox content is guest-controlled and
+validated like guest archives. With no stdin, the JIT config is a per-instance
+file readable only by SYSTEM and the manager's account; the manager removes it
+once the guest acknowledges it or startup fails. An HvSocket agent transport
+would need the VM's HCS ID, which only elevated callers can read, so it does not
+belong to this tier.
+
 ## Optional containers on macOS
 
 `providers.<name>.vz.containers` opts a macOS runner into a disposable

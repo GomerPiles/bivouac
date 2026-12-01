@@ -333,6 +333,18 @@ Open:
   paths. Admission does not compare the host GPU driver with the image's.
 - The warm spare.
 
+## Windows Sandbox (no elevation)
+
+Only `internal/wsb` exists: the typed `wsb` client and configuration
+generator. Its start, list, exec and stop paths ran live against `wsb`
+0.8.114.0. The `winsandbox` provider, staging, mailbox and kernel-pool limits
+are not built.
+
+Observed live with `wsb` alone: a guest reached the host's RPC and RDP ports
+through NAT; a running sandbox survived lock and console disconnect (sign-out
+untested); each session left about 28 MB of kernel pool, not reclaimed while
+idle.
+
 ## Windows: Crosvm (Linux GPU guests)
 
 The pinned Crosvm runtime predates the `192.88.99.0/24` RESERVED entry;
