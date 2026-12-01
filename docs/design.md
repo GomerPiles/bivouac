@@ -1525,15 +1525,13 @@ should use HCS instead, because this tier gives up several guarantees:
   Use the tier only for trusted repositories and workflows, never for fork
   pull requests.
 - **Image.** The guest is the Sandbox package's own Windows build, not a pinned
-  image, and the Store updates the client independently of bivouac. Tools come
-  from read-only shares on every job.
+  image, and the Store updates the client independently of bivouac.
 - **Concurrency.** One sandbox per host. A sandbox the user starts holds the
   slot; bivouac never stops it and admits nothing until it is gone.
 - **Session.** Sandboxes live in the user's logon session. They survive lock
-  and disconnect, not sign-out.
-- **Host memory.** Each sandbox session leaks tens of MB of host kernel pool
-  until reboot. The manager measures the kernel pool, warns at 25% of physical
-  memory and admits no sandbox at 50% (both configurable).
+  and disconnect and are assumed to end at sign-out.
+- **Host memory.** Each sandbox session leaks host kernel pool until reboot, so
+  admission will gate on the measured kernel pool.
 
 Ownership. The manager records a fresh GUID before `wsb start --id` uses it.
 `wsb` keeps no metadata, so an unrecorded sandbox is foreign. `wsb stop`

@@ -340,6 +340,11 @@ generator. Its start, list, exec and stop paths ran live against `wsb`
 0.8.114.0. The `winsandbox` provider, staging, mailbox and kernel-pool limits
 are not built.
 
+Observed live with `wsb` alone: a guest reached the host's RPC and RDP ports
+through NAT; a running sandbox survived lock and console disconnect (sign-out
+untested); each session left about 28 MB of kernel pool, not reclaimed while
+idle.
+
 ## Windows: Crosvm (Linux GPU guests)
 
 The pinned Crosvm runtime predates the `192.88.99.0/24` RESERVED entry;
