@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -166,6 +167,44 @@ func TestEndpointReleaseProxyColdWarmAndUpstreamRestrictions(t *testing.T) {
 	if r, err := client.Get("https://127.0.0.1/forbidden"); err == nil {
 		_ = r.Body.Close()
 		t.Fatal("cache became a host network bypass")
+	}
+}
+
+// Windows-hosted providers never call SetDNSServers, so Start itself must
+// admit upstream dials against the host's current interfaces.
+func TestStartAdmitsUpstreamAgainstHostInterfaces(t *testing.T) {
+	s, err := Start(t.TempDir(), "127.0.0.1:0", "127.0.0.1", 1<<20, 1<<19, time.Hour, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hostIPs []net.IP
+	for _, adapter := range interfaces {
+		addresses, err := adapter.Addrs()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, address := range addresses {
+			if prefix, err := netip.ParsePrefix(address.String()); err == nil && prefix.Addr().Is4() {
+				hostIPs = append(hostIPs, net.IP(prefix.Addr().AsSlice()))
+			}
+		}
+	}
+	for _, set := range []func(){func() {}, func() { s.SetDNSServers([]string{"1.1.1.1"}) }} {
+		set()
+		admission, ok := s.client.Transport.(*admissionTransport)
+		if !ok {
+			t.Fatal("cache client dials without host admission")
+		}
+		for _, ip := range hostIPs {
+			if admission.admit(ip) {
+				t.Fatalf("host interface address %s admitted", ip)
+			}
+		}
 	}
 }
 

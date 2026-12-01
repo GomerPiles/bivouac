@@ -1784,9 +1784,10 @@ CONNECT to `github.com`, `release-assets.githubusercontent.com`, and
 The proxy can see requests on these hosts, including uncached authenticated
 requests, but never persists their headers or bodies. Other public HTTPS
 destinations use opaque tunnels. Every host-side connection uses public-only
-DNS admission and normal upstream certificate validation. For macOS, every
-resolved address must additionally lie outside the current host/route
-policy, and IPv6 is refused. HTTP connection reuse is retained. Each new request checks
+DNS admission and normal upstream certificate validation. On every host, each
+resolved address must additionally lie outside the host's current interface
+addresses and prefixes (plus routed prefixes on macOS), and IPv6 is refused:
+guest NIC denial does not cover the host's own sockets. HTTP connection reuse is retained. Each new request checks
 the actual connected peer, including a pooled connection, before sending; long
 streams/tunnels check the shared policy snapshot on every I/O. Routing changes still have
 a non-atomic observation window, including a pending dial. Each guest has at
