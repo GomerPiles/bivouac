@@ -1,4 +1,6 @@
-// Package macnetwork defines the effective network denial for guests on macOS hosts.
+// Package macnetwork defines the effective network denial for guests on macOS
+// hosts. Its host-interface policy also admits the cache service's upstream
+// dials on every host; routed prefixes are read on macOS only.
 package macnetwork
 
 import (

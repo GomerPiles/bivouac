@@ -62,7 +62,7 @@ type lease struct {
 // Metadata stays on GitHub; only authorized archive bytes pass here.
 type Service struct {
 	endpointLimit int
-	macPolicy     *macnetwork.Cache
+	hostPolicy    *macnetwork.Cache
 	summary       Summary
 	mu            sync.Mutex
 	store         *Store
@@ -87,6 +87,7 @@ type Service struct {
 	fillIdle      time.Duration  // An upstream attempt that receives nothing for this long ends.
 	crl           []byte
 	crlExpires    time.Time
+	crlNumber     int64 // Strictly increasing, even within one coarse clock tick.
 }
 
 // serveTimeout bounds writing one response. A listener's WriteTimeout starts
@@ -121,7 +122,9 @@ func Start(dir, listen, host string, maxBytes, maxObject int64, ttl time.Duratio
 		_ = listener.Close()
 		return nil, err
 	}
-	s := &Service{store: store, client: publicClient(), log: logger, url: "https://" + net.JoinHostPort(host, port), ca: ca, grants: map[string]grant{}, leases: map[string]lease{}, uploads: map[string]*uploadLease{}, connections: map[net.Conn]string{}, ttl: ttl, validate: allowedURL, fillIdle: time.Minute}
+	// Upstream dials refuse the host's current networks on every host OS.
+	hostPolicy := macnetwork.NewCache()
+	s := &Service{store: store, hostPolicy: hostPolicy, client: publicClientAdmission(hostPolicy.Public), log: logger, url: "https://" + net.JoinHostPort(host, port), ca: ca, grants: map[string]grant{}, leases: map[string]lease{}, uploads: map[string]*uploadLease{}, connections: map[net.Conn]string{}, ttl: ttl, validate: allowedURL, fillIdle: time.Minute}
 	s.work, s.stopWork = context.WithCancel(context.Background())
 	s.certificate = certificate
 	s.transports = map[string]io.Closer{}
@@ -666,18 +669,18 @@ func (s *Store) Stats() (int, int64, int64) {
 	return len(s.entries), s.used, s.reserved
 }
 
-// RestrictMacNetwork is called before attaching guests on a macOS host. Each upstream
-// dial rejects current host addresses/prefixes and IPv6 as well as special IPs.
-func (s *Service) RestrictMacNetwork(servers []string) {
+// SetDNSServers replaces system name resolution with explicit servers; it is
+// called before guests attach. Host admission is unchanged: on every host, each
+// upstream dial rejects current host addresses/prefixes (plus routed prefixes
+// on macOS), special IPs and IPv6, because guest NIC denial does not cover the
+// host's own sockets.
+func (s *Service) SetDNSServers(servers []string) {
 	s.client.CloseIdleConnections()
-	if s.macPolicy == nil {
-		s.macPolicy = macnetwork.NewCache()
-	}
-	s.client = publicClientResolvers(s.macPolicy.Public, servers)
+	s.client = publicClientResolvers(s.hostPolicy.Public, servers)
 }
 
 // All usable answers must be admitted before choosing one, preventing a mixed
-// public/private DNS response from bypassing denial. Isolated macOS-host transports
+// public/private DNS response from bypassing denial. Host-admitted transports
 // discard public IPv6 answers and require an admitted IPv4 alternative.
 func upstreamIP(ips []net.IPAddr, admit func(net.IP) bool) (net.IP, error) {
 	var selected net.IP

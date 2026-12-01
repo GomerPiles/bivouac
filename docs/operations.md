@@ -351,9 +351,8 @@ See Microsoft's [UEFI BCD settings](https://learn.microsoft.com/en-us/windows-ha
 and [boot option values](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/bcdedit--set).
 Store creation, object creation and the displayorder/default/timeout commands
 follow the [BCDEdit command reference](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/bcdedit-command-line-options).
-There is no resume or memdiag object. PR 3 must explicitly disable hibernation
-and fast startup in the image; disposable CI guests never hibernate. That guest
-policy is not implemented by this host-only change.
+There is no resume or memdiag object. Guest setup turns hibernation and fast
+startup off (setup step 46); disposable CI guests never hibernate.
 The Recovery directory is a sibling of Boot, matching Microsoft's
 [EFI recovery location](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/add-a-hardware-recovery-button-to-start-windows-re);
 the copy log names its creation without spelling out the path. No recovery

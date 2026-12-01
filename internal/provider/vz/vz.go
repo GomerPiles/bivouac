@@ -60,7 +60,7 @@ type Provider struct {
 
 // SetCache attaches an optional portable cache service before this provider runs.
 func (p *Provider) SetCache(service *cache.Service) {
-	service.RestrictMacNetwork(p.cfg.Network.DNSServers)
+	service.SetDNSServers(p.cfg.Network.DNSServers)
 	p.cache = service
 }
 

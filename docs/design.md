@@ -1234,8 +1234,10 @@ ACL and deny-write handles, not hashed per job.
   [BCDEdit commands](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/bcdedit-command-line-options)
   and [UEFI settings](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/bcd-system-store-settings-for-uefi).
   No resume object is created: disposable CI guests always cold boot and never
-  hibernate. Hibernation and fast startup are not yet disabled inside the
-  guest (an open item in status.md). No memdiag object is created.
+  hibernate. First-logon setup turns hibernation off (`powercfg /hibernate
+  off`, `HibernateEnabled=0`) and fast startup off (`HiberbootEnabled=0`),
+  then refuses to continue unless both values read 0 and no `hiberfil.sys`
+  remains. No memdiag object is created.
   BCDEdit sets no device elements: on a host-attached VHD, its partition
   references encode a nested host VHD path that cannot resolve in the guest.
   Offreg writes the three device elements as exact 88-byte plain GPT
@@ -1784,9 +1786,10 @@ CONNECT to `github.com`, `release-assets.githubusercontent.com`, and
 The proxy can see requests on these hosts, including uncached authenticated
 requests, but never persists their headers or bodies. Other public HTTPS
 destinations use opaque tunnels. Every host-side connection uses public-only
-DNS admission and normal upstream certificate validation. For macOS, every
-resolved address must additionally lie outside the current host/route
-policy, and IPv6 is refused. HTTP connection reuse is retained. Each new request checks
+DNS admission and normal upstream certificate validation. On every host, each
+resolved address must additionally lie outside the host's current interface
+addresses and prefixes (plus routed prefixes on macOS), and IPv6 is refused:
+guest NIC denial does not cover the host's own sockets. HTTP connection reuse is retained. Each new request checks
 the actual connected peer, including a pooled connection, before sending; long
 streams/tunnels check the shared policy snapshot on every I/O. Routing changes still have
 a non-atomic observation window, including a pending dial. Each guest has at

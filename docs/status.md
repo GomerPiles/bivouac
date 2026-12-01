@@ -309,7 +309,8 @@ Open:
 
 - Everything under "Unverified live" above, then a cutover and rollback
   rehearsal and the production cutover.
-- Hibernation and fast startup are not disabled inside built guests.
+- A reference-ISO build with hibernation and fast startup turned off at
+  setup. The step is written but has not run in a live build.
 - `Deactivate` refusing to stop a VM host that holds guests (unit-tested
   only).
 - A foreground `vmhost run` with the explicit pipe owner.
@@ -378,10 +379,9 @@ Categorized store, fill and delivery diagnostics passed isolated Windows-host
 jobs; object labels and in-flight SSH loss reports are covered by tests only.
 SSH revocation tests cover accepted guest sockets still awaiting forwarding.
 
-The macOS adapter additionally rejects current host/route prefixes
-and IPv6 through its cache proxy. Windows-hosted adapters still do not use the
-host's dynamic interface prefixes for cache admission; their native guest NIC
-denial does not cover those host-side proxy connections.
+The cache service's upstream dials reject current host interface prefixes
+and IPv6 on every host, plus routed prefixes on macOS. On Windows hosts this
+is covered by unit tests only; routed prefixes there are not read.
 
 Upload storage (`store_uploads`) passed every fixture mode live on isolated
 macOS guests, with production cache limits (4 GiB, 512 MiB objects). The host
