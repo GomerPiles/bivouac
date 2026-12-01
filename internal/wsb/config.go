@@ -157,6 +157,7 @@ func checkPath(p string) error {
 // directory and with any extension.
 func reservedName(segment string) bool {
 	stem, _, _ := strings.Cut(strings.ToUpper(segment), ".")
+	stem = strings.TrimRight(stem, " ")
 	switch stem {
 	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
 		return true

@@ -99,6 +99,7 @@ func TestConfigRefusals(t *testing.T) {
 		"pipe":              `C:\a|b`,
 		"reserved":          `C:\x\NUL`,
 		"reserved with ext": `C:\x\con.txt`,
+		"reserved spaced":   `C:\x\NUL .txt`,
 		"reserved port":     `C:\x\Com1`,
 		"reserved super":    `C:\x\LPT¹`,
 	} {
