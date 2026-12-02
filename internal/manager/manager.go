@@ -91,6 +91,12 @@ type Manager struct {
 	poolRetry    map[string]time.Time
 	runtimes     map[string]runtimeState // guarded by mu; separate from pool retries
 	previousMode control.Mode            // guarded by mu; last mode observed by the loop
+	admissions   map[string]admission    // guarded by mu; last verdict of each provider.Admitter
+}
+
+type admission struct {
+	verdict provider.Admission
+	since   time.Time
 }
 
 type run struct {
@@ -155,7 +161,7 @@ func New(o Options) (*Manager, error) {
 	if o.ProviderTimeout == 0 {
 		o.ProviderTimeout = 2 * time.Minute
 	}
-	return &Manager{o: o, runs: map[string]*run{}, pollers: map[string]*poller{}, events: make(chan struct{}, 1), poolRetry: map[string]time.Time{}, runtimes: map[string]runtimeState{}}, nil
+	return &Manager{o: o, runs: map[string]*run{}, pollers: map[string]*poller{}, events: make(chan struct{}, 1), poolRetry: map[string]time.Time{}, runtimes: map[string]runtimeState{}, admissions: map[string]admission{}}, nil
 }
 
 // Run executes the control loop until ctx is cancelled or the mode is off and
@@ -398,6 +404,10 @@ func (m *Manager) rawCapacity(ctx context.Context, name string) (int, int) {
 
 func (m *Manager) rawCapacityWith(ctx context.Context, name string, inv *inventory) (int, int) {
 	if !m.runtimeActive(name) {
+		// The verdict is not reconsulted while inactive; do not report it stale.
+		m.mu.Lock()
+		delete(m.admissions, name)
+		m.mu.Unlock()
 		return 0, 0
 	}
 	pcfg := m.o.Config.Providers[name]
@@ -425,6 +435,9 @@ func (m *Manager) rawCapacityWith(ctx context.Context, name string, inv *invento
 	}
 	if pcfg.MaxInstances > 0 {
 		limits = append(limits, pcfg.MaxInstances-activeHere)
+	}
+	if !m.admit(name) {
+		limits = append(limits, 0)
 	}
 	foreign := 0
 	if caps := p.Capabilities(); caps.HostLimit > 0 {
@@ -497,6 +510,35 @@ func (m *Manager) rawCapacityWith(ctx context.Context, name string, inv *invento
 	return max(c, 0), foreign
 }
 
+// admit consults a provider.Admitter. A blocked verdict is reported in status
+// like an activation error; each change of verdict is logged once.
+func (m *Manager) admit(name string) bool {
+	a, ok := m.o.Providers[name].(provider.Admitter)
+	if !ok {
+		return true
+	}
+	v := a.Admission()
+	m.mu.Lock()
+	prev, seen := m.admissions[name]
+	changed := !seen || prev.verdict.Blocked != v.Blocked || (prev.verdict.Reason == "") != (v.Reason == "")
+	if changed {
+		prev.since = time.Now()
+	}
+	m.admissions[name] = admission{verdict: v, since: prev.since}
+	m.mu.Unlock()
+	if changed {
+		switch {
+		case v.Blocked:
+			m.o.Log.Warn("provider admits no guests", "provider", name, "reason", v.Reason)
+		case v.Reason != "":
+			m.o.Log.Warn("provider admission warning", "provider", name, "reason", v.Reason)
+		case seen:
+			m.o.Log.Info("provider admits guests again", "provider", name)
+		}
+	}
+	return !v.Blocked
+}
+
 // recordedNames are the guest names of active records. A provider reports a
 // guest it cannot prove ours as foreign (Crosvm conservatively
 // as running); its record already holds a slot, so capacity must not count it
@@ -518,6 +560,9 @@ func guestSize(p config.Provider) (cpu, memGB int) {
 	}
 	if p.Crosvm != nil {
 		return p.Crosvm.CPU, p.Crosvm.MemoryGB
+	}
+	if p.WinSandbox != nil {
+		return 0, p.WinSandbox.MemoryGB
 	}
 	if p.VZ != nil {
 		if e := p.VZ.Containers; e != nil {
@@ -548,7 +593,7 @@ func (m *Manager) launch(ctx context.Context, providerName string, scaleSetID in
 		CreatedAt:  time.Now(),
 		Sweep:      sweep,
 	}
-	if m.o.Config.Providers[providerName].Crosvm != nil || m.o.Config.Providers[providerName].HCS != nil {
+	if pc := m.o.Config.Providers[providerName]; pc.Crosvm != nil || pc.HCS != nil || pc.WinSandbox != nil {
 		inst.CPU, inst.MemoryGB = guestSize(m.o.Config.Providers[providerName])
 	}
 	if t := m.o.Config.Providers[providerName].VZ; t != nil && t.Containers != nil {
@@ -834,6 +879,8 @@ func (m *Manager) spec(inst *state.Instance, pcfg config.Provider) (provider.Spe
 			spec.CPU = inst.CPU
 			spec.MemoryMB = inst.MemoryGB * 1024
 		}
+	case "winsandbox":
+		spec.MemoryMB = pcfg.WinSandbox.MemoryGB * 1024
 	case "vz":
 		spec.Baseline = pcfg.VZ.Baseline
 		spec.CPU = pcfg.VZ.CPU
@@ -1307,6 +1354,9 @@ func (m *Manager) writeStatus(ctx context.Context, mode control.Mode) {
 	for _, name := range names {
 		if e := m.runtimes[name].lastError; e.Message != "" {
 			s.LastErrors = append(s.LastErrors, e)
+		}
+		if a := m.admissions[name]; a.verdict.Blocked {
+			s.LastErrors = append(s.LastErrors, state.Error{At: a.since, Message: fmt.Sprintf("provider %s admits no guests: %s", name, a.verdict.Reason)})
 		}
 	}
 	m.mu.Unlock()

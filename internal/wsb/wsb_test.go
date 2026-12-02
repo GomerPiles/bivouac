@@ -259,6 +259,9 @@ func TestStopConfirmsAbsence(t *testing.T) {
 		}
 		return listNone, nil
 	})
+	// Windows timers tick about every 15.6 ms, so two polls can outlast the
+	// fake's short window; this case must not depend on scheduling.
+	client.stopConfirm = time.Minute
 	if err := client.Stop(context.Background(), testID); err != nil || lists != 3 {
 		t.Fatal(lists, err)
 	}

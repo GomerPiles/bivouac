@@ -455,6 +455,11 @@ deactivates every Activator, including ones this daemon never activated. It publ
 exit; activation state becomes inactive. Context cancellation cancels and
 joins workers but never deactivates: guests remain for adoption.
 
+The optional `provider.Admitter` interface reports host limits the budgets
+cannot see. The manager asks it on every capacity check; a blocked verdict
+makes capacity zero and appears in status like an activation error. Each
+change of verdict, including a warning, is logged once.
+
 ### macOS (`vz` provider)
 
 Managed runners use a rootless gVisor stack in a dedicated Seatbelt child of
@@ -1531,11 +1536,21 @@ should use HCS instead, because this tier gives up several guarantees:
 - **Session.** Sandboxes live in the user's logon session. They survive lock
   and disconnect and are assumed to end at sign-out.
 - **Host memory.** Each sandbox session leaks host kernel pool until reboot, so
-  admission will gate on the measured kernel pool.
+  admission (`Admitter`) gates on kernel paged plus nonpaged pool: it warns
+  above `kernel_pool_warn_percent` of physical memory (default 25) and admits
+  nothing above `kernel_pool_limit_percent` (default 50).
 
-Ownership. The manager records a fresh GUID before `wsb start --id` uses it.
+`[providers.<name>.winsandbox]` also sets `experimental`, `memory_gb` and
+`gpu`; networking is always on.
+
+Ownership. The provider records a fresh GUID in `winsandbox/<provider>/`
+beside the state file before `wsb start --id` uses it.
 `wsb` keeps no metadata, so an unrecorded sandbox is foreign. `wsb stop`
-succeeds for unknown IDs, so Stop confirms absence through `wsb list`. `wsb`
+succeeds for unknown IDs, so Stop confirms absence through `wsb list`, and
+Delete removes the record only after that. A `wsb start` that is interrupted,
+or still running when the daemon dies, can leave a sandbox under a GUID whose
+record is already gone; it is then foreign and holds the slot until someone
+closes it. Recovery tombstones are planned. `wsb`
 also ignores unknown configuration elements: bivouac generates the
 configuration from typed, validated fields and disables clipboard, audio,
 video and printer redirection. A host reboot discards every sandbox, and
