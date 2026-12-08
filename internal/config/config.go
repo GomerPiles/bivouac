@@ -113,6 +113,9 @@ type Provider struct {
 	HCS    *HCS    `toml:"hcs"`
 	// WinSandbox holds the settings when Type is "winsandbox".
 	WinSandbox *WinSandbox `toml:"winsandbox"`
+	// Image is the CI profile `bivouac image build` applies to this
+	// provider's baseline. Omitted, every group is turned off.
+	Image Image `toml:"image"`
 }
 
 // HCS runs Windows guests through bivouac's own VM host. Image names one of
@@ -202,26 +205,52 @@ type VZ struct {
 	// BootstrapShare is an optional host directory shared read-only into the
 	// guest (as /Volumes/My Shared Files/bivouac). Empty means no share.
 	BootstrapShare string `toml:"bootstrap_share"`
-	// Prepare is the CI profile `bivouac vz prepare` applies to a macOS
-	// baseline. Omitted, every group is turned off.
-	Prepare VZPrepare `toml:"prepare"`
 }
 
-// VZPrepare selects what `bivouac vz prepare` turns off in a macOS image.
-type VZPrepare struct {
-	// Keep lists profile groups to leave on (see guesttune.MacOSGroups).
+// Image selects what `bivouac image build` turns off in a provider's image.
+// The keys are shared by every backend; group names and service syntax are
+// the guest OS's own.
+type Image struct {
+	// Keep lists profile groups to leave on (see bivouac config example).
 	Keep []string `toml:"keep"`
-	// DisableServices and EnableServices name extra launchd jobs as
-	// user/<label> or system/<label>; enabling overrides a group.
+	// DisableServices and EnableServices name extra background jobs: macOS
+	// user/<launchd label> or system/<launchd label>, Linux system/<unit>.
+	// Enabling overrides a group.
 	DisableServices []string `toml:"disable_services"`
 	EnableServices  []string `toml:"enable_services"`
-	// SettleTimeout bounds each wait for the guest to go idle (default 15m).
+	// SettleTimeout bounds each wait for a macOS guest to go idle (default 15m).
 	SettleTimeout Duration `toml:"settle_timeout"`
 }
 
 // Options returns the profile selection.
-func (p VZPrepare) Options() guesttune.Options {
+func (p Image) Options() guesttune.Options {
 	return guesttune.Options{Keep: p.Keep, DisableServices: p.DisableServices, EnableServices: p.EnableServices}
+}
+
+// ImageOS is the guest OS whose profile p.Image selects, or "" when the
+// provider's images take no profile.
+func (p Provider) ImageOS() string {
+	if p.Type == "vz" && p.VZ != nil {
+		return p.VZ.RunnerOS()
+	}
+	return ""
+}
+
+func (p Provider) validateImage() error {
+	osName := p.ImageOS()
+	if osName == "" {
+		if !p.Image.Options().IsZero() || p.Image.SettleTimeout.Duration != 0 {
+			return fmt.Errorf("image profiles are not available for %s providers yet", p.Type)
+		}
+		return nil
+	}
+	if _, err := guesttune.Resolve(osName, p.Image.Options()); err != nil {
+		return fmt.Errorf("image: %w", err)
+	}
+	if t := p.Image.SettleTimeout.Duration; t < 0 || t > 2*time.Hour || (osName != "darwin" && t != 0) {
+		return errors.New("image.settle_timeout applies to macOS guests, 0 (15m) up to 2h")
+	}
+	return nil
 }
 
 // RunnerOS includes the default for programmatically constructed configs.
@@ -501,6 +530,9 @@ func (c *Config) Validate() error {
 		if p.MaxInstances < 0 {
 			errs = append(errs, fmt.Errorf("provider %q: max_instances cannot be negative", name))
 		}
+		if err := p.validateImage(); err != nil {
+			errs = append(errs, fmt.Errorf("provider %q: %w", name, err))
+		}
 		switch p.Type {
 		case "crosvm":
 			if p.Crosvm == nil || p.VZ != nil || p.HCS != nil || p.WinSandbox != nil {
@@ -604,18 +636,9 @@ func (c *Config) Validate() error {
 				if p.VZ.HostVMLimit != 0 || p.VZ.ForeignSlots != 0 {
 					errs = append(errs, fmt.Errorf("provider %q: Linux runners prohibit host_vm_limit and foreign_slots", name))
 				}
-				if q := p.VZ.Prepare; len(q.Keep)+len(q.DisableServices)+len(q.EnableServices) != 0 || q.SettleTimeout.Duration != 0 {
-					errs = append(errs, fmt.Errorf("provider %q: vz.prepare applies only to macOS runners", name))
-				}
 			case "darwin":
 				if p.VZ.Helper != "" {
 					errs = append(errs, fmt.Errorf("provider %q: vz.helper is only used by Linux runners", name))
-				}
-				if err := p.VZ.Prepare.Options().Validate(); err != nil {
-					errs = append(errs, fmt.Errorf("provider %q: vz.prepare: %w", name, err))
-				}
-				if t := p.VZ.Prepare.SettleTimeout.Duration; t < 0 || t > 2*time.Hour {
-					errs = append(errs, fmt.Errorf("provider %q: vz.prepare.settle_timeout must be 0 (15m) up to 2h", name))
 				}
 			default:
 				errs = append(errs, fmt.Errorf("provider %q: vz.guest_os must be darwin or linux", name))
@@ -792,14 +815,15 @@ foreign_slots = 1            # leave one macOS guest slot for Tartelet during va
 # disk_sync = "none"         # skip host flushes; guests are deleted after one job
 # nested_virtualization = true  # Linux guests on M3 or newer; also [providers.macos.vz.containers.machine]
 
-# CI profile for "bivouac vz prepare" (macOS runners). Omitted, every group is off:
-# siri, spotlight, widgets, media, personal, updates, telemetry, crash_dialogs,
-# time_machine, xprotect_scan, sleep.
-# [providers.macos.vz.prepare]
+# CI profile for "bivouac image build" (vz providers). Omitted, every group is off.
+# macOS groups: siri, spotlight, widgets, media, personal, updates, telemetry,
+# crash_dialogs, time_machine, xprotect_scan, sleep.
+# Linux groups: updates, snap, telemetry, indexing, firmware, maintenance, hardware.
+# [providers.macos.image]
 # keep = ["spotlight"]                         # groups to leave on
-# disable_services = ["user/com.example.agent"] # extra launchd jobs: user/<label> or system/<label>
+# disable_services = ["user/com.example.agent"] # macOS user/<label> or system/<label>; Linux system/<unit>
 # enable_services = ["user/com.apple.BiomeAgent"]
-# settle_timeout = "15m"                       # per boot, waiting for the guest to go idle
+# settle_timeout = "15m"                       # macOS: per boot, waiting for the guest to go idle
 `
 
 func (c Cache) loopback() bool {

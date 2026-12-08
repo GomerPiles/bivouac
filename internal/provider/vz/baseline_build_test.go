@@ -188,11 +188,11 @@ func TestHistoricalFactoryPinsAreReadableButRefuseNewAdmission(t *testing.T) {
 }
 func TestBuildGuidanceNamesProviderAndCustomTarget(t *testing.T) {
 	got := BaselineBuildCommand("custom", "linux", true)
-	want := "bivouac vz build-baseline --provider linux --replace custom"
+	want := "bivouac image build --provider linux --replace custom"
 	if got != want {
 		t.Fatalf("guidance = %q", got)
 	}
-	if got := BaselineBuildCommand(vzrecipe.DefaultName, "it's linux", false); got != `bivouac vz build-baseline --provider 'it'\''s linux'` {
+	if got := BaselineBuildCommand(vzrecipe.DefaultName, "it's linux", false); got != `bivouac image build --provider 'it'\''s linux'` {
 		t.Fatalf("quoted guidance = %q", got)
 	}
 }

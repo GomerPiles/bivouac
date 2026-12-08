@@ -32,8 +32,8 @@ func TestDoctorVZSlotsApplyOnlyToDarwinGuests(t *testing.T) {
 func TestDoctorMissingDefaultLinuxBaselineBuildGuidance(t *testing.T) {
 	cfg := config.VZ{Baseline: vzrecipe.DefaultName, GuestOS: "linux", Helper: "/opt/bivouac/linux-helper"}
 	failed := false
-	doctorVZBaseline(t.TempDir(), "fixture", cfg, vz.GuestRuntime{OS: "linux", Helper: cfg.Helper}, func(level, name, detail string) {
-		if level != "FAIL" || name != "baseline fixture" || detail != "default Linux baseline is missing; run `bivouac vz build-baseline --provider fixture`" {
+	doctorVZBaseline(t.TempDir(), "fixture", config.Provider{Type: "vz", VZ: &cfg}, vz.GuestRuntime{OS: "linux", Helper: cfg.Helper}, func(level, name, detail string) {
+		if level != "FAIL" || name != "baseline fixture" || detail != "default Linux baseline is missing; run `bivouac image build --provider fixture`" {
 			t.Fatal("doctor guidance differs", detail)
 		}
 		failed = true

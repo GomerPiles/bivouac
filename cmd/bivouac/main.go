@@ -47,8 +47,10 @@ Setup:
   config validate     check the config file   (also: config example, config path)
   secret set          store a credential-store item from a file or stdin
   secret check        report whether an item exists   (also: secret delete)
-  vz build-baseline   build the pinned Linux ARM64 runner baseline (macOS)
-  vz prepare          make a CI-tuned, prewarmed copy of an imported macOS baseline
+  image build         build or refresh a provider's CI-tuned baseline (vz: Linux
+                      builds, macOS prepares an imported baseline; --config: HCS)
+  image inspect       show a baseline's provenance and profile (--config: HCS)
+  image cleanup       recover interrupted image builds (--config --build ID: HCS)
   vz import           copy a Tart-format VM into the VM store as a baseline
   vz list             show guests bivouac owns and guests it does not
   vz cleanup          delete orphaned guests that carry bivouac's own metadata
@@ -56,7 +58,6 @@ Setup:
   vmhost install      register the optional VM host service (elevated; also: uninstall)
   vmhost start|stop   start or stop the installed service without elevation
   vmhost status       service state and VM host limits
-  image build|inspect|cleanup prepare or inspect a direct HCS image (elevated)
   crosvm validate     credential-free Linux GPU/lifecycle/recovery test
   crosvm build-image  prepare and cleanly capture an independent Linux image
   crosvm cleanup      retry one exact recorded native validation instance
@@ -118,8 +119,8 @@ func dispatch(ctx context.Context, cmd string, args []string) error {
 	if cmd == "vmhost" {
 		return vmhostCmd(ctx, args, os.Stdout)
 	}
-	if cmd == "image" {
-		return imageCmd(ctx, args, os.Stdout)
+	if cmd == "image" && hcsImageArgs(args) {
+		return hcsImageCmd(ctx, args, os.Stdout)
 	}
 	if cmd == "guest-agent" {
 		if runtime.GOOS != "windows" && len(args) != 0 {
@@ -203,6 +204,8 @@ func dispatch(ctx context.Context, cmd string, args []string) error {
 		return e.secretCmd(ctx, args)
 	case "vz":
 		return e.vzCmd(ctx, args)
+	case "image":
+		return e.imageCmd(ctx, args, os.Stdout)
 	case "version":
 		fmt.Println("bivouac", version())
 		return nil

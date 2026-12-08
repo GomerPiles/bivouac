@@ -10,65 +10,162 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/GomerPiles/bivouac/internal/config"
+	"github.com/GomerPiles/bivouac/internal/guesttune"
 	"github.com/GomerPiles/bivouac/internal/vm"
 	"github.com/GomerPiles/bivouac/internal/vzbuild"
 	"github.com/GomerPiles/bivouac/internal/vzrecipe"
 )
 
-func (e env) vzBuildBaseline(ctx context.Context, args []string) error {
-	o := vzbuild.Options{Layout: e.layout}
-	var providerName string
-	fs := flag.NewFlagSet("vz build-baseline", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	fs.StringVar(&o.Recipe, "recipe", "", "")
-	fs.StringVar(&providerName, "provider", "", "")
-	fs.StringVar(&o.Helper, "helper", "", "")
-	fs.StringVar(&o.Image, "image", "", "")
-	fs.StringVar(&o.RunnerArchive, "runner-archive", "", "")
-	fs.IntVar(&o.DiskGB, "disk-gb", 0, "")
-	fs.IntVar(&o.CPU, "cpu", 0, "")
-	fs.IntVar(&o.MemoryGB, "memory-gb", 0, "")
-	fs.BoolVar(&o.Replace, "replace", false, "")
-	if err := fs.Parse(args); err != nil || fs.NArg() > 1 {
-		return errUsage
+const imageUsage = `usage: bivouac image build [--provider NAME] [--replace] [TARGET]
+         macOS: [--source BASELINE]
+         Linux: [--recipe NAME] [--helper PATH] [--image FILE] [--runner-archive FILE] [--disk-gb N] [--cpu N] [--memory-gb N]
+       bivouac image inspect [--provider NAME] [BASELINE]
+       bivouac image cleanup
+       bivouac image build|inspect|cleanup --config FILE ...   (HCS image factory)`
+
+// imageCmd builds, inspects and cleans up provider baselines. Each backend
+// keeps its own mechanism; the command, profile config and provenance are
+// shared.
+func (e env) imageCmd(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return errors.New(imageUsage)
 	}
-	if fs.NArg() == 1 {
-		o.Name = fs.Arg(0)
-	}
-	if providerName != "" && o.Helper != "" {
-		return errors.New("choose --provider or --helper")
-	}
-	if o.Helper != "" {
-		// Explicit helper dispatch needs no host config or GitHub credentials.
-		var err error
-		o.Helper, err = filepath.Abs(o.Helper)
-		if err != nil {
-			return err
+	switch args[0] {
+	case "build":
+		return e.imageBuild(ctx, args[1:], out)
+	case "inspect":
+		return e.imageInspect(args[1:], out)
+	case "cleanup":
+		if len(args) != 1 {
+			return errors.New(imageUsage)
 		}
-	} else {
-		cfg, err := e.loadConfig("")
-		if err != nil {
-			return err
+		warnings, err := vzbuild.Cleanup(ctx, e.layout)
+		for _, w := range warnings {
+			_, _ = fmt.Fprintf(out, "retained: %v\n", w)
 		}
-		if providerName == "" {
-			for _, name := range cfg.ProviderNames() {
-				p := cfg.Providers[name]
-				if p.Type == "vz" && p.VZ != nil && p.VZ.RunnerOS() == "linux" {
-					if providerName != "" {
-						return errors.New("multiple Linux VZ providers; select --provider or --helper")
-					}
-					providerName = name
-				}
+		if err == nil {
+			_, err = fmt.Fprintln(out, "no interrupted image build remains")
+			if len(warnings) != 0 {
+				err = errors.New("unrecognized factory state was retained")
 			}
 		}
-		p, ok := cfg.Providers[providerName]
-		if !ok || p.Type != "vz" || p.VZ == nil || p.VZ.RunnerOS() != "linux" {
-			return errors.New("select a Linux VZ --provider or supply --helper")
+		return err
+	}
+	return errors.New(imageUsage)
+}
+
+// imageProvider resolves --provider, or the only provider whose images take
+// a profile.
+func imageProvider(cfg *config.Config, name string) (string, config.Provider, error) {
+	if name == "" {
+		var names []string
+		for _, n := range cfg.ProviderNames() {
+			if cfg.Providers[n].ImageOS() != "" {
+				names = append(names, n)
+			}
 		}
-		o.Helper = p.VZ.Helper
-		o.Network = p.VZ.Network
-		if o.Name == "" {
-			o.Name = p.VZ.Baseline
+		if len(names) != 1 {
+			return "", config.Provider{}, fmt.Errorf("select --provider (image providers: %s)", listOrNone(names))
+		}
+		name = names[0]
+	}
+	p, ok := cfg.Providers[name]
+	switch {
+	case !ok:
+		return "", p, fmt.Errorf("no provider %q", name)
+	case p.Type == "hcs":
+		return "", p, errors.New("HCS images come from the VM host's administrator image config: bivouac image build --config FILE")
+	case p.Type == "crosvm":
+		return "", p, errors.New("crosvm images are built with bivouac crosvm build-image")
+	case p.ImageOS() == "":
+		return "", p, fmt.Errorf("%s providers have no image build", p.Type)
+	}
+	return name, p, nil
+}
+
+type imageBuildFlags struct {
+	provider, source string
+	replace          bool
+	linux            vzbuild.Options
+}
+
+func parseImageBuild(args []string) (imageBuildFlags, string, error) {
+	var f imageBuildFlags
+	fs := flag.NewFlagSet("image build", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&f.provider, "provider", "", "")
+	fs.BoolVar(&f.replace, "replace", false, "")
+	fs.StringVar(&f.source, "source", "", "")
+	fs.StringVar(&f.linux.Recipe, "recipe", "", "")
+	fs.StringVar(&f.linux.Helper, "helper", "", "")
+	fs.StringVar(&f.linux.Image, "image", "", "")
+	fs.StringVar(&f.linux.RunnerArchive, "runner-archive", "", "")
+	fs.IntVar(&f.linux.DiskGB, "disk-gb", 0, "")
+	fs.IntVar(&f.linux.CPU, "cpu", 0, "")
+	fs.IntVar(&f.linux.MemoryGB, "memory-gb", 0, "")
+	if err := fs.Parse(args); err != nil || fs.NArg() > 1 {
+		return f, "", errUsage
+	}
+	return f, fs.Arg(0), nil
+}
+
+func (f imageBuildFlags) linuxOnly() bool {
+	o := f.linux
+	return o.Recipe != "" || o.Helper != "" || o.Image != "" || o.RunnerArchive != "" || o.DiskGB != 0 || o.CPU != 0 || o.MemoryGB != 0
+}
+
+func (e env) imageBuild(ctx context.Context, args []string, out io.Writer) error {
+	f, target, err := parseImageBuild(args)
+	if err != nil {
+		return err
+	}
+	if f.provider != "" && f.linux.Helper != "" {
+		return errors.New("choose --provider or --helper")
+	}
+	if f.linux.Helper != "" {
+		// Explicit helper dispatch needs no host config or GitHub credentials
+		// and applies the default Linux profile.
+		if f.source != "" {
+			return errors.New("--source applies to macOS baselines")
+		}
+		return e.linuxImage(ctx, f, "", target, out)
+	}
+	cfg, err := e.loadConfig("")
+	if err != nil {
+		return err
+	}
+	name, p, err := imageProvider(cfg, f.provider)
+	if err != nil {
+		return err
+	}
+	f.provider = name
+	switch p.ImageOS() {
+	case "linux":
+		if f.source != "" {
+			return errors.New("--source applies to macOS baselines")
+		}
+		f.linux.Helper, f.linux.Network, f.linux.Profile = p.VZ.Helper, p.VZ.Network, p.Image.Options()
+		if target == "" {
+			target = p.VZ.Baseline
+		}
+		return e.linuxImage(ctx, f, p.VZ.Baseline, target, out)
+	case "darwin":
+		if f.linuxOnly() {
+			return errors.New("--recipe, --helper, --image, --runner-archive, --disk-gb, --cpu and --memory-gb apply to Linux baselines")
+		}
+		return e.macOSImage(ctx, f, p, target, out)
+	}
+	return fmt.Errorf("%s providers have no image build", p.Type)
+}
+
+func (e env) linuxImage(ctx context.Context, f imageBuildFlags, configured, target string, out io.Writer) error {
+	o := f.linux
+	o.Layout, o.Name, o.Replace = e.layout, target, f.replace
+	if o.Helper != "" {
+		var err error
+		if o.Helper, err = filepath.Abs(o.Helper); err != nil {
+			return err
 		}
 	}
 	if err := vzbuild.Build(ctx, o); err != nil {
@@ -85,66 +182,43 @@ func (e env) vzBuildBaseline(ctx context.Context, args []string) error {
 		}
 		o.Name = r.DefaultBaseline
 	}
-	fmt.Printf("built baseline %q in %s\n", o.Name, e.layout.VMs)
-	return nil
+	_, err := fmt.Fprintf(out, "built baseline %q in %s\n", o.Name, e.layout.VMs)
+	if err == nil && f.provider != "" && o.Name != configured && configured != "" {
+		_, err = fmt.Fprintf(out, "set providers.%s.vz.baseline = %q and restart the daemon to use it\n", f.provider, o.Name)
+	}
+	return err
 }
 
-// vzPrepare prepares a macOS baseline with the provider's CI profile.
-func (e env) vzPrepare(ctx context.Context, args []string) error {
-	var providerName, source string
-	var replace bool
-	fs := flag.NewFlagSet("vz prepare", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	fs.StringVar(&providerName, "provider", "", "")
-	fs.StringVar(&source, "source", "", "")
-	fs.BoolVar(&replace, "replace", false, "")
-	if err := fs.Parse(args); err != nil || fs.NArg() > 1 {
-		return errors.New("usage: bivouac vz prepare [--provider NAME] [--source BASELINE] [--replace] [TARGET]")
+// macOSImage prepares an imported macOS baseline with the provider's profile.
+func (e env) macOSImage(ctx context.Context, f imageBuildFlags, p config.Provider, target string, out io.Writer) error {
+	if target == "" {
+		target = p.VZ.Baseline
 	}
-	cfg, err := e.loadConfig("")
-	if err != nil {
-		return err
-	}
-	if providerName == "" {
-		for _, name := range cfg.ProviderNames() {
-			p := cfg.Providers[name]
-			if p.Type == "vz" && p.VZ != nil && p.VZ.RunnerOS() == "darwin" {
-				if providerName != "" {
-					return errors.New("multiple macOS VZ providers; select --provider")
-				}
-				providerName = name
-			}
-		}
-	}
-	p, ok := cfg.Providers[providerName]
-	if !ok || p.Type != "vz" || p.VZ == nil || p.VZ.RunnerOS() != "darwin" {
-		return errors.New("select a macOS VZ --provider")
-	}
-	target := p.VZ.Baseline
-	if fs.NArg() == 1 {
-		target = fs.Arg(0)
-	}
-	source, err = prepareSource(vm.Store(e.layout.VMs), source, target)
+	source, err := prepareSource(vm.Store(e.layout.VMs), f.source, target)
 	if err != nil {
 		return err
 	}
 	o := vzbuild.PrepareOptions{
-		Layout: e.layout, Source: source, Target: target, Replace: replace,
-		Profile: p.VZ.Prepare.Options(), CPU: p.VZ.CPU, MemoryGB: p.VZ.MemoryGB,
-		Network: p.VZ.Network, SettleTimeout: p.VZ.Prepare.SettleTimeout.Duration, Progress: os.Stdout,
+		Layout: e.layout, Source: source, Target: target, Replace: f.replace,
+		Profile: p.Image.Options(), CPU: p.VZ.CPU, MemoryGB: p.VZ.MemoryGB,
+		Network: p.VZ.Network, SettleTimeout: p.Image.SettleTimeout.Duration, Progress: out,
 	}
 	rep, err := vzbuild.Prepare(ctx, o)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("prepared %q from %q (macOS %s): off %s; kept %s\n", target, source, rep.OSBuild, listOrNone(rep.Plan.Off), listOrNone(rep.Plan.Keep))
+	if _, err = fmt.Fprintf(out, "prepared %q from %q (macOS %s): off %s; kept %s\n", target, source, rep.OSBuild, listOrNone(rep.Plan.Off), listOrNone(rep.Plan.Keep)); err != nil {
+		return err
+	}
 	if len(rep.StillRunning) > 0 {
-		fmt.Printf("still running after reboot (System Integrity Protection may keep them): %s\n", strings.Join(rep.StillRunning, ", "))
+		if _, err = fmt.Fprintf(out, "still running after reboot (System Integrity Protection may keep them): %s\n", strings.Join(rep.StillRunning, ", ")); err != nil {
+			return err
+		}
 	}
 	if target != p.VZ.Baseline {
-		fmt.Printf("set providers.%s.vz.baseline = %q and restart the daemon to use it\n", providerName, target)
+		_, err = fmt.Fprintf(out, "set providers.%s.vz.baseline = %q and restart the daemon to use it\n", f.provider, target)
 	}
-	return nil
+	return err
 }
 
 // prepareSource defaults the source to the one a prepared target records, so
@@ -160,9 +234,76 @@ func prepareSource(store vm.Store, source, target string) (string, error) {
 	case err != nil:
 		return "", err
 	case m.Prepared == nil:
-		return "", fmt.Errorf("baseline %q is imported, and imported baselines are never replaced; prepare it into a new name: bivouac vz prepare --source %s %s-ci", target, target, target)
+		return "", fmt.Errorf("baseline %q is imported, and imported baselines are never replaced; prepare it into a new name: bivouac image build --source %s %s-ci", target, target, target)
 	}
 	return m.Prepared.Source, nil
+}
+
+// imageInspect reports a baseline's provenance and whether it carries the
+// provider's configured profile.
+func (e env) imageInspect(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("image inspect", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	providerName := fs.String("provider", "", "")
+	if err := fs.Parse(args); err != nil || fs.NArg() > 1 {
+		return errUsage
+	}
+	cfg, err := e.loadConfig("")
+	if err != nil {
+		return err
+	}
+	name, p, err := imageProvider(cfg, *providerName)
+	if err != nil {
+		return err
+	}
+	baseline := p.VZ.Baseline
+	if fs.NArg() == 1 {
+		baseline = fs.Arg(0)
+	}
+	m, err := vm.ReadManifest(vm.Store(e.layout.VMs).Dir(baseline))
+	if err != nil {
+		return err
+	}
+	lines := []string{fmt.Sprintf("baseline %s (%s/%s, provider %s)", baseline, m.OS, m.Arch, name)}
+	switch {
+	case m.Build != nil:
+		lines = append(lines, fmt.Sprintf("built from recipe %s, helper %s", m.Build.Recipe, m.Build.HelperSHA256[:12]))
+	case m.Prepared != nil:
+		lines = append(lines, fmt.Sprintf("prepared from %s on macOS %s", m.Prepared.Source, m.Prepared.OSBuild))
+	default:
+		lines = append(lines, "imported")
+	}
+	level, detail := profileState(m, p)
+	lines = append(lines, fmt.Sprintf("profile: %s (%s)", detail, strings.ToLower(level)))
+	_, err = fmt.Fprintln(out, strings.Join(lines, "\n"))
+	return err
+}
+
+// profileState compares a baseline's recorded image profile with the
+// provider's configured one. Untuned baselines work; they do more background
+// work in every guest.
+func profileState(m vm.Manifest, p config.Provider) (string, string) {
+	plan, err := guesttune.Resolve(m.OS, p.Image.Options())
+	if err != nil {
+		return "FAIL", err.Error()
+	}
+	var digest, origin string
+	switch {
+	case m.Prepared != nil:
+		digest, origin = m.Prepared.ProfileSHA256, fmt.Sprintf("prepared from %q", m.Prepared.Source)
+	case m.Build != nil && m.Build.ProfileSHA256 != "":
+		digest, origin = m.Build.ProfileSHA256, "built"
+	case m.Build != nil:
+		return "WARN", "built before image profiles; rebuild with bivouac image build --replace"
+	case m.OS == "darwin":
+		return "WARN", "imported, not prepared: each guest repeats first-boot background work; see bivouac image build"
+	default:
+		return "WARN", "imported without the image profile; bivouac image build makes a tuned baseline"
+	}
+	if digest != plan.SHA256() {
+		return "WARN", origin + " with a different profile; rerun bivouac image build --replace"
+	}
+	return "PASS", origin + " with the configured profile"
 }
 
 func listOrNone(s []string) string {

@@ -10,12 +10,24 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/GomerPiles/bivouac/internal/imagefactory"
 	"github.com/GomerPiles/bivouac/internal/redact"
 )
 
-func imageCmd(ctx context.Context, args []string, out io.Writer) error {
+// hcsImageArgs reports whether an image command names an administrator HCS
+// image factory config, which needs neither host config nor the daemon home.
+func hcsImageArgs(args []string) bool {
+	for _, a := range args {
+		if a == "-config" || a == "--config" || strings.HasPrefix(a, "-config=") || strings.HasPrefix(a, "--config=") {
+			return true
+		}
+	}
+	return false
+}
+
+func hcsImageCmd(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 || (args[0] != "build" && args[0] != "inspect" && args[0] != "cleanup") {
 		return errUsage
 	}
