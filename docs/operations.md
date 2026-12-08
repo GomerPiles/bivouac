@@ -256,8 +256,9 @@ This procedure does not authorize a cutover or a live validation run.
 
 ## Direct HCS image factory
 
-`bivouac image build` prepares an agent image for the `hcs` provider from a
-SHA-256-pinned Windows installation ISO. `bivouac image inspect` hashes and
+`bivouac image build --config FILE` prepares an agent image for the `hcs`
+provider from a SHA-256-pinned Windows installation ISO. `bivouac image inspect
+--config FILE` hashes and
 inventories that ISO, lists images and reports the selected image as JSON,
 without native mounts, disks or HCS calls. Both run elevated in the foreground.
 Build drives HCS directly and attaches no network adapter. Neither touches
@@ -814,23 +815,23 @@ Intelligence, media and update agents. Derive a CI-tuned, prewarmed copy and
 point the provider at it:
 
 ```bash
-bivouac vz prepare --source ci-macos ci-macos-ci
+bivouac image build --source ci-macos ci-macos-ci
 ```
 
 Then set `baseline = "ci-macos-ci"` and restart. Preparing boots the copy twice
 (about 5 minutes) with the provider's CPU/memory and network, so it uses
 one macOS VM slot; the daemon may keep running. Choose what stays on in
-`[providers.<name>.vz.prepare]`: `keep` names profile groups to leave alone
+`[providers.<name>.image]`: `keep` names profile groups to leave alone
 (listed by `bivouac config example`), `disable_services`/`enable_services` take
 `user/<label>` or `system/<label>`, and `settle_timeout` bounds each idle wait
 (default 15m). The command prints services still running after the second
 boot. After changing the profile or updating the source baseline, `doctor`
-warns; rebuild with `bivouac off` then `bivouac vz prepare --replace ci-macos-ci`
+warns; rebuild with `bivouac off` then `bivouac image build --replace ci-macos-ci`
 (the source is remembered), or prepare a new name and switch to it. The
 profile relies on SIP being off in the guest, as it is in supported baselines.
 
 **Linux ARM64 runners on vz.** Use
-[`bivouac vz build-baseline`](#preparing-a-linux-arm64-runner-baseline) to build
+[`bivouac image build`](#preparing-a-linux-arm64-runner-baseline) to build
 the pinned default image, or import your own stopped, prepared Tart-format image
 with `--runner-dir /opt/actions-runner`. Both require the matching non-root guest
 agent and root-owned prepared helper with the `vz-dhcp` profile. Configure the
@@ -1593,7 +1594,7 @@ signed host binary. No Tart or other host installs are needed:
 
 ```sh
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o linux-arm64 ./cmd/bivouac
-bivouac vz build-baseline --provider linux   # or --helper ./linux-arm64 without a config
+bivouac image build --provider linux   # or --helper ./linux-arm64 without a config
 ```
 
 `--provider` may be omitted with exactly one Linux vz provider; it supplies the
@@ -1603,6 +1604,13 @@ cloud disk (`release-20261017`) and Actions runner 2.338.2 by size and SHA-256.
 Inputs are kept by digest in the home's `baseline-inputs` and reverified before
 reuse; `--image FILE` and `--runner-archive FILE` supply local copies. Packages
 still come from Ubuntu's repositories, so builds are verified, not reproducible.
+
+The provider's `[providers.<name>.image]` profile masks background units in the
+image: groups `updates` (apt timers, unattended upgrades), `snap`, `telemetry`,
+`indexing`, `firmware`, `maintenance` and `hardware`. Name groups to leave on in
+`keep`, and add or exempt units with `disable_services`/`enable_services`
+(`system/<unit>`). After a profile change `doctor` warns; rebuild with
+`--replace`. `bivouac image inspect` shows a baseline's provenance and profile.
 
 Defaults: 64 GiB sparse disk (`--disk-gb` 16..512), 4 CPU/4 GiB build VM
 (`--cpu`, `--memory-gb`). Free space must cover one full disk plus inputs. The

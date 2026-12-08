@@ -136,7 +136,7 @@ Open:
   from guests and privileged containers, and crash/loss/accounting tests.
 - Production cutover from Tartelet.
 
-`bivouac vz prepare` ran live in an isolated home on a clone of the
+`bivouac image build` prepared a macOS baseline live in an isolated home on a clone of the
 production macOS 27 baseline (4 CPUs, 8 GiB): 4 min 50 s, first boot settled
 in 3 min 23 s, second in 26 s, no disabled service still running. Fresh clones,
 compared back to back (4 CPUs, 8 GiB), used 553 s of host VM CPU in their
@@ -172,7 +172,7 @@ and Darwin providers under one controller, network changes during a job, and
 private-peer probes remain open. The Linux-only provisioning and runtime tests
 run in hosted Ubuntu CI, not in local macOS checks.
 
-`bivouac vz build-baseline` built the default baseline live on Apple Silicon
+`bivouac image build` built the default Linux baseline live on Apple Silicon
 from the pinned qcow2 disk and runner archive, in an isolated home with no
 host installs: 9 min including downloads, 2 min with verified cached inputs.
 The NoCloud seed ran provisioning from its mounted ISO, the receipt disk carried
@@ -185,6 +185,19 @@ the fixture again. After a helper change, `doctor` named the stale baseline
 and the printed `--replace` command rebuilt it in under 2 min. Not run live: a scale-set job on the built image, timeout
 and failed-stage reporting, and the publish-collision and swap crash windows,
 which have offline coverage. Deny-list consolidation remains open.
+
+The Linux image profile was built live with the default groups (1 min 52 s with
+cached inputs) and compared on fresh clones (4 CPUs, 4 GiB) in an isolated home.
+Linux boots were already light: 5–6 s of host VM CPU in the first 4 min and
+the agent ready in under 6 s, untuned, tuned, or from a six-week-old baseline.
+The profile removes later background work instead: running services fell from
+18 to 13 (no ModemManager, multipathd, udisks2, unattended-upgrades or snapd),
+and all 15 scheduled update, index, trim, scrub, firmware, sysstat and MOTD
+timers were masked, and the Linux fixture passed on two cold clones. Untuned clones of the aged baseline had fstrim, motd-news,
+apt-daily-upgrade and fwupd-refresh due within 25 min of boot. Docker and
+public HTTPS worked on the tuned clone. `image inspect` and `doctor` reported
+untuned, pre-profile and drifted profiles. Not run live: a scale-set job on a
+tuned Linux baseline.
 
 ## Shared Linux runtime
 
