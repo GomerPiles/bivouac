@@ -3,6 +3,7 @@ package vzbuild
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -251,21 +252,21 @@ func (f *factory) recoverInputs(dir string) error {
 
 // advisoryTarget runs before any input/download or build work. Publication
 // repeats it while holding the daemon lock for the complete replacement.
-func (f *factory) advisoryTarget(name string, replace bool) error {
+func (f *factory) advisoryTarget(name string, replace, prepared bool) error {
 	if !replace {
 		if _, err := os.Lstat(f.store.Dir(name)); errors.Is(err, os.ErrNotExist) {
 			return nil
 		} else if err != nil {
 			return err
 		}
-		return errors.New("baseline target already exists; factory-built targets require --replace")
+		return errors.New("baseline target already exists; replacing a factory-built or prepared target requires --replace")
 	}
 	lock, err := f.daemon.Acquire()
 	if err != nil {
 		return errors.New("--replace requires this home's daemon to be stopped")
 	}
 	defer func() { _ = lock.Release() }()
-	_, err = f.replaceGuard(name)
+	_, err = f.replaceGuard(name, prepared)
 	return err
 }
 func (f *factory) recoverRecord(ctx context.Context, r factoryRecord) error {
@@ -310,15 +311,22 @@ func (f *factory) recoverRecord(ctx context.Context, r factoryRecord) error {
 	}
 	return syncDir(f.dir)
 }
-func (f *factory) replaceGuard(name string) (identity, error) {
+
+// replaceGuard admits replacing only a target the same kind of factory run
+// produced: a recipe build or a macOS preparation. Imported baselines stay.
+func (f *factory) replaceGuard(name string, prepared bool) (identity, error) {
 	path := f.store.Dir(name)
 	id, err := fileIdentity(path)
 	if err != nil {
 		return identity{}, err
 	}
 	m, err := vm.ReadManifest(path)
-	if err != nil || m.Build == nil {
-		return identity{}, errors.New("--replace requires an existing factory-built baseline; imported baselines are never replaced")
+	if err != nil || (!prepared && m.Build == nil) || (prepared && m.Prepared == nil) {
+		kind := "factory-built"
+		if prepared {
+			kind = "prepared"
+		}
+		return identity{}, fmt.Errorf("--replace requires an existing %s baseline; imported baselines are never replaced", kind)
 	}
 	if pid, err := vm.Holder(path); err != nil || pid != 0 {
 		return identity{}, errors.New("cannot replace a locked baseline")
@@ -336,7 +344,7 @@ func (f *factory) publish(r *factoryRecord, replace bool) error {
 			return errors.New("--replace requires this home's daemon to be stopped")
 		}
 		defer func() { _ = daemonLock.Release() }()
-		r.Old, err = f.replaceGuard(r.Target)
+		r.Old, err = f.replaceGuard(r.Target, r.Source != "")
 		if err != nil {
 			return err
 		}

@@ -15,6 +15,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/config"
 	"github.com/GomerPiles/bivouac/internal/dnsproxy"
 	"github.com/GomerPiles/bivouac/internal/github"
+	"github.com/GomerPiles/bivouac/internal/guesttune"
 	"github.com/GomerPiles/bivouac/internal/hostinfo"
 	"github.com/GomerPiles/bivouac/internal/install"
 	"github.com/GomerPiles/bivouac/internal/macnetwork"
@@ -312,5 +313,25 @@ func doctorVZBaseline(store, name string, t config.VZ, guest vz.GuestRuntime, ad
 		add("FAIL", "machine "+name, err.Error())
 	} else {
 		add("PASS", "baseline "+name, fmt.Sprintf("%q in %s: guest agent protocol %d, runner in %s", t.Baseline, store, m.Guest.AgentVersion, m.Guest.RunnerDir))
+		if guest.OS == "darwin" {
+			level, detail := preparedState(m, t.Prepare)
+			add(level, "prepared "+name, detail)
+		}
 	}
+}
+
+// preparedState compares a macOS baseline's preparation with the configured
+// CI profile. Unprepared baselines work; they boot slower.
+func preparedState(m vm.Manifest, profile config.VZPrepare) (string, string) {
+	plan, err := guesttune.PlanMacOS(profile.Options())
+	if err != nil {
+		return "FAIL", err.Error()
+	}
+	switch {
+	case m.Prepared == nil:
+		return "WARN", "imported, not prepared: each guest repeats first-boot background work; see bivouac vz prepare"
+	case m.Prepared.ProfileSHA256 != plan.SHA256():
+		return "WARN", fmt.Sprintf("prepared from %q with a different profile; rerun bivouac vz prepare --replace", m.Prepared.Source)
+	}
+	return "PASS", fmt.Sprintf("prepared from %q on macOS %s with the configured profile", m.Prepared.Source, m.Prepared.OSBuild)
 }

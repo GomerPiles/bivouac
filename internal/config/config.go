@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GomerPiles/bivouac/internal/guesttune"
 	"github.com/GomerPiles/bivouac/internal/vzrecipe"
 
 	"github.com/BurntSushi/toml"
@@ -201,6 +202,26 @@ type VZ struct {
 	// BootstrapShare is an optional host directory shared read-only into the
 	// guest (as /Volumes/My Shared Files/bivouac). Empty means no share.
 	BootstrapShare string `toml:"bootstrap_share"`
+	// Prepare is the CI profile `bivouac vz prepare` applies to a macOS
+	// baseline. Omitted, every group is turned off.
+	Prepare VZPrepare `toml:"prepare"`
+}
+
+// VZPrepare selects what `bivouac vz prepare` turns off in a macOS image.
+type VZPrepare struct {
+	// Keep lists profile groups to leave on (see guesttune.MacOSGroups).
+	Keep []string `toml:"keep"`
+	// DisableServices and EnableServices name extra launchd jobs as
+	// user/<label> or system/<label>; enabling overrides a group.
+	DisableServices []string `toml:"disable_services"`
+	EnableServices  []string `toml:"enable_services"`
+	// SettleTimeout bounds each wait for the guest to go idle (default 15m).
+	SettleTimeout Duration `toml:"settle_timeout"`
+}
+
+// Options returns the profile selection.
+func (p VZPrepare) Options() guesttune.Options {
+	return guesttune.Options{Keep: p.Keep, DisableServices: p.DisableServices, EnableServices: p.EnableServices}
 }
 
 // RunnerOS includes the default for programmatically constructed configs.
@@ -583,9 +604,18 @@ func (c *Config) Validate() error {
 				if p.VZ.HostVMLimit != 0 || p.VZ.ForeignSlots != 0 {
 					errs = append(errs, fmt.Errorf("provider %q: Linux runners prohibit host_vm_limit and foreign_slots", name))
 				}
+				if q := p.VZ.Prepare; len(q.Keep)+len(q.DisableServices)+len(q.EnableServices) != 0 || q.SettleTimeout.Duration != 0 {
+					errs = append(errs, fmt.Errorf("provider %q: vz.prepare applies only to macOS runners", name))
+				}
 			case "darwin":
 				if p.VZ.Helper != "" {
 					errs = append(errs, fmt.Errorf("provider %q: vz.helper is only used by Linux runners", name))
+				}
+				if err := p.VZ.Prepare.Options().Validate(); err != nil {
+					errs = append(errs, fmt.Errorf("provider %q: vz.prepare: %w", name, err))
+				}
+				if t := p.VZ.Prepare.SettleTimeout.Duration; t < 0 || t > 2*time.Hour {
+					errs = append(errs, fmt.Errorf("provider %q: vz.prepare.settle_timeout must be 0 (15m) up to 2h", name))
 				}
 			default:
 				errs = append(errs, fmt.Errorf("provider %q: vz.guest_os must be darwin or linux", name))
@@ -761,6 +791,15 @@ foreign_slots = 1            # leave one macOS guest slot for Tartelet during va
 # display = { width = 1920, height = 1080, ppi = 144 }
 # disk_sync = "none"         # skip host flushes; guests are deleted after one job
 # nested_virtualization = true  # Linux guests on M3 or newer; also [providers.macos.vz.containers.machine]
+
+# CI profile for "bivouac vz prepare" (macOS runners). Omitted, every group is off:
+# siri, spotlight, widgets, media, personal, updates, telemetry, crash_dialogs,
+# time_machine, xprotect_scan, sleep.
+# [providers.macos.vz.prepare]
+# keep = ["spotlight"]                         # groups to leave on
+# disable_services = ["user/com.example.agent"] # extra launchd jobs: user/<label> or system/<label>
+# enable_services = ["user/com.apple.BiomeAgent"]
+# settle_timeout = "15m"                       # per boot, waiting for the guest to go idle
 `
 
 func (c Cache) loopback() bool {

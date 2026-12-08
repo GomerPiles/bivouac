@@ -471,18 +471,18 @@ func TestRecoveryReportsUnknownStateAndContinues(t *testing.T) {
 	if _, err := os.Stat(unknown); err != nil {
 		t.Fatal("unknown directory removed")
 	}
-	if err := f.advisoryTarget("unrelated", false); err != nil {
+	if err := f.advisoryTarget("unrelated", false, false); err != nil {
 		t.Fatal("unknown state blocked another target", err)
 	}
 }
 func TestAdvisoryTargetPreconditionsAndHistoricalReplace(t *testing.T) {
 	f := factoryFixture(t)
-	if err := f.advisoryTarget("missing", true); err == nil {
+	if err := f.advisoryTarget("missing", true, false); err == nil {
 		t.Fatal("replacement of missing target accepted")
 	}
 	path := f.store.Dir("imported")
 	buildManifestFixture(t, path, false)
-	if f.advisoryTarget("imported", true) == nil || f.advisoryTarget("imported", false) == nil {
+	if f.advisoryTarget("imported", true, false) == nil || f.advisoryTarget("imported", false, false) == nil {
 		t.Fatal("existing import precondition missed")
 	}
 	path = f.store.Dir("old")
@@ -497,7 +497,7 @@ func TestAdvisoryTargetPreconditionsAndHistoricalReplace(t *testing.T) {
 	if err := vm.WriteManifest(path, m); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.advisoryTarget("old", true); err != nil {
+	if err := f.advisoryTarget("old", true, false); err != nil {
 		t.Fatal("stale baseline cannot be replaced", err)
 	}
 	lock, err := f.daemon.Acquire()
@@ -505,7 +505,7 @@ func TestAdvisoryTargetPreconditionsAndHistoricalReplace(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = lock.Release() }()
-	if f.advisoryTarget("old", true) == nil {
+	if f.advisoryTarget("old", true, false) == nil {
 		t.Fatal("advisory daemon check missed held lock")
 	}
 }

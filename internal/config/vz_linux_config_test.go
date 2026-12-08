@@ -111,3 +111,30 @@ func TestVZDNSAgreementIncludesLinuxButSlotsDoNot(t *testing.T) {
 		t.Fatal("Darwin providers escaped slot agreement", err)
 	}
 }
+
+func TestVZPrepareProfile(t *testing.T) {
+	c, err := Parse([]byte(strings.Replace(Example, "foreign_slots = 1", "foreign_slots = 1\n\n[providers.macos.vz.prepare]\nkeep = [\"spotlight\"]\ndisable_services = [\"user/com.example.agent\"]\nsettle_timeout = \"20m\"\n", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := c.Providers["macos"].VZ.Prepare
+	if p.SettleTimeout.Minutes() != 20 || p.Keep[0] != "spotlight" {
+		t.Fatalf("%+v", p)
+	}
+	for _, bad := range []VZPrepare{
+		{Keep: []string{"bluetooth"}},
+		{DisableServices: []string{"com.apple.x"}},
+		{SettleTimeout: Duration{-1}},
+		{SettleTimeout: Duration{3 * 3600e9}},
+	} {
+		c.Providers["macos"].VZ.Prepare = bad
+		if c.Validate() == nil {
+			t.Errorf("%+v accepted", bad)
+		}
+	}
+	l := linuxVZConfig(t)
+	l.Providers["macos"].VZ.Prepare = VZPrepare{Keep: []string{"siri"}}
+	if l.Validate() == nil {
+		t.Fatal("Linux accepted a macOS prepare profile")
+	}
+}

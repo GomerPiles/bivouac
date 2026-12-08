@@ -54,7 +54,7 @@ func Build(ctx context.Context, o Options) (result error) {
 		log.Warn("factory recovery retained state", "reason", warning)
 	}
 	f.archived = nil // prior recovered logs do not belong to the new build
-	if err = f.advisoryTarget(o.Name, o.Replace); err != nil {
+	if err = f.advisoryTarget(o.Name, o.Replace, false); err != nil {
 		return err
 	}
 
