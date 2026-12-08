@@ -818,7 +818,7 @@ bivouac vz prepare --source ci-macos ci-macos-ci
 ```
 
 Then set `baseline = "ci-macos-ci"` and restart. Preparing boots the copy twice
-(about 10–30 minutes) with the provider's CPU/memory and network, so it uses
+(about 5 minutes) with the provider's CPU/memory and network, so it uses
 one macOS VM slot; the daemon may keep running. Choose what stays on in
 `[providers.<name>.vz.prepare]`: `keep` names profile groups to leave alone
 (listed by `bivouac config example`), `disable_services`/`enable_services` take

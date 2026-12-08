@@ -99,9 +99,8 @@ var MacOSGroups = []Group{
 	},
 	{
 		Name:    "updates",
-		Summary: "automatic macOS and App Store update checks and downloads (softwareupdate still works)",
+		Summary: "automatic macOS and App Store update downloads and installs (softwareupdate still works)",
 		Commands: []Command{
-			{Sudo: true, Argv: []string{"softwareupdate", "--schedule", "off"}},
 			{Sudo: true, Argv: []string{"defaults", "write", softwareUpdatePrefs, "AutomaticCheckEnabled", "-bool", "false"}},
 			{Sudo: true, Argv: []string{"defaults", "write", softwareUpdatePrefs, "AutomaticDownload", "-bool", "false"}},
 			{Sudo: true, Argv: []string{"defaults", "write", softwareUpdatePrefs, "ConfigDataInstall", "-bool", "false"}},

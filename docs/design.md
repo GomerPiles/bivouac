@@ -772,8 +772,8 @@ side of a crash without deleting the published target.
 through the same journal; its record names a `source` instead of a recipe. It
 APFS-clones the stopped source (fresh MAC, provider CPU/memory), boots it with
 the rootless network, applies the `internal/guesttune` profile as fixed argv
-(`launchctl disable`, `defaults`, `pmset`, `mdutil`, `tmutil`,
-`softwareupdate`), and waits for the guest to settle (three `top` samples at
+(`launchctl disable`, `defaults`, `pmset`, `mdutil`, `tmutil`),
+and waits for the guest to settle (three `top` samples at
 least 90% idle, bounded by `settle_timeout`). A second boot proves the disables
 persisted, lets first-boot indexing finish, and records services still running.
 Each boot ends with an in-guest `shutdown -h`, so the published disk is clean

@@ -136,6 +136,20 @@ Open:
   from guests and privileged containers, and crash/loss/accounting tests.
 - Production cutover from Tartelet.
 
+`bivouac vz prepare` ran live in an isolated home on a clone of the
+production macOS 27 baseline (4 CPUs, 8 GiB): 4 min 50 s, first boot settled
+in 3 min 23 s, second in 26 s, no disabled service still running. Fresh clones,
+compared back to back (4 CPUs, 8 GiB), used 553 s of host VM CPU in their
+first 4 min from the imported baseline (with the per-boot Shortcuts tool
+reindex) and 130 s from the prepared one (no reindex). Agent readiness was
+30 s and 33 s, and the first `xcrun` lookup took 13 s and 2 s. On the prepared clone, Xcode,
+`xcrun`, simulator runtimes, ad-hoc `codesign`, keychains and public HTTPS
+worked; Spotlight indexing, Time Machine, sleep and crash dialogs were off.
+`softwareupdate --schedule` still reports checking on (its `off` has no
+effect on this macOS); download and install preferences are off. Not run:
+a scale-set job on a prepared baseline, `--replace` while the daemon holds
+clones, and SIP-enabled guests.
+
 Linux ARM64 runner guests on vz use rootless networking, non-root agent checks,
 pinned prepared helpers, the VZ DHCP runtime profile and the host cache.
 Validated live on Apple Silicon:
