@@ -808,6 +808,27 @@ launchd's default low-priority I/O throttling. Install the updated plist during
 offline image preparation and shut down cleanly before importing the image;
 rebuilding the host binary does not update existing baseline LaunchAgents.
 
+**Prepared macOS baseline.** Fresh clones of an imported baseline spend their
+first minutes rebuilding the Shortcuts tool index and running Siri, Apple
+Intelligence, media and update agents. Derive a CI-tuned, prewarmed copy and
+point the provider at it:
+
+```bash
+bivouac vz prepare --source ci-macos ci-macos-ci
+```
+
+Then set `baseline = "ci-macos-ci"` and restart. Preparing boots the copy twice
+(about 10–30 minutes) with the provider's CPU/memory and network, so it uses
+one macOS VM slot; the daemon may keep running. Choose what stays on in
+`[providers.<name>.vz.prepare]`: `keep` names profile groups to leave alone
+(listed by `bivouac config example`), `disable_services`/`enable_services` take
+`user/<label>` or `system/<label>`, and `settle_timeout` bounds each idle wait
+(default 15m). The command prints services still running after the second
+boot. After changing the profile or updating the source baseline, `doctor`
+warns; rebuild with `bivouac off` then `bivouac vz prepare --replace ci-macos-ci`
+(the source is remembered), or prepare a new name and switch to it. The
+profile relies on SIP being off in the guest, as it is in supported baselines.
+
 **Linux ARM64 runners on vz.** Use
 [`bivouac vz build-baseline`](#preparing-a-linux-arm64-runner-baseline) to build
 the pinned default image, or import your own stopped, prepared Tart-format image

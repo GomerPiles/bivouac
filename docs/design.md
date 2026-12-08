@@ -768,6 +768,28 @@ again under the daemon exclusive lock through `RENAME_SWAP` and retired cleanup.
 Old/new identities journaled before publication let recovery recognize either
 side of a crash without deleting the published target.
 
+`bivouac vz prepare` derives a CI-tuned macOS baseline from an imported one
+through the same journal; its record names a `source` instead of a recipe. It
+APFS-clones the stopped source (fresh MAC, provider CPU/memory), boots it with
+the rootless network, applies the `internal/guesttune` profile as fixed argv
+(`launchctl disable`, `defaults`, `pmset`, `mdutil`, `tmutil`,
+`softwareupdate`), and waits for the guest to settle (three `top` samples at
+least 90% idle, bounded by `settle_timeout`). A second boot proves the disables
+persisted, lets first-boot indexing finish, and records services still running.
+Each boot ends with an in-guest `shutdown -h`, so the published disk is clean
+and prewarmed; clones then skip the per-boot full Shortcuts tool reindex.
+The profile groups (`siri`, `spotlight`, `widgets`, `media`, `personal`,
+`updates`, `telemetry`, `crash_dialogs`, `time_machine`, `xprotect_scan`,
+`sleep`) are all applied unless named in `keep`; `disable_services` and
+`enable_services` adjust single `user/`/`system/` launchd labels. Groups leave
+Xcode, simulators, codesign, keychains, the network stack and the agent alone.
+The manifest's `prepared` block records the source, profile SHA-256, kept groups
+and guest build; only a prepared target may be replaced by `prepare --replace`,
+and imported baselines never are. `doctor` warns when the configured macOS
+baseline is unprepared or its profile digest differs from config.
+`launchctl disable` persists only while SIP is off, as in the supported
+baselines.
+
 The runner package is baked into the baseline; `doctor` reports its version.
 A host-cached package copied at boot is a later option if baseline updates
 lag runner releases.
