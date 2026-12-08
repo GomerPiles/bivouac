@@ -36,7 +36,7 @@ type Manifest struct {
 	MacOS *MacOSPlatform `json:"macos,omitempty"`
 	Guest Guest          `json:"guest"`
 	Build *Build         `json:"build,omitempty"`
-	// Prepared is set on a macOS baseline `bivouac vz prepare` captured.
+	// Prepared is set on a macOS baseline `bivouac image build` prepared.
 	Prepared *Prepared `json:"prepared,omitempty"`
 }
 

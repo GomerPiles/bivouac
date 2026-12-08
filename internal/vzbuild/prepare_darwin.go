@@ -52,7 +52,7 @@ func Prepare(ctx context.Context, o PrepareOptions) (rep PrepareReport, result e
 	if o.SettleTimeout < 0 {
 		return rep, errors.New("invalid settle timeout")
 	}
-	plan, err := guesttune.PlanMacOS(o.Profile)
+	plan, err := guesttune.MacOS().Plan(o.Profile)
 	if err != nil {
 		return rep, err
 	}
@@ -287,7 +287,7 @@ func settle(ctx context.Context, run guestExec, timeout time.Duration) (time.Dur
 	start := time.Now()
 	quiet := 0
 	for {
-		out, err := run(ctx, guesttune.TopArgv, nil, 64<<10)
+		out, err := run(ctx, guesttune.TopArgv(), nil, 64<<10)
 		if err != nil {
 			return time.Since(start), false, fmt.Errorf("sampling guest CPU: %w", err)
 		}

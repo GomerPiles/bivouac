@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/GomerPiles/bivouac/internal/guesttune"
 	"github.com/GomerPiles/bivouac/internal/linuxguest"
 	"github.com/GomerPiles/bivouac/internal/vzrecipe"
 )
@@ -23,8 +24,8 @@ runcmd:
   - [systemd-run, --no-block, --unit=bivouac-provision, --property=Type=oneshot, --property=After=cloud-final.service, --property=SuccessAction=poweroff, --property=FailureAction=poweroff, --property=StandardInput=file:/run/bivouac-seed/provision.json, --property=StandardOutput=file:/dev/disk/by-id/virtio-bivouac-receipt, --property=StandardError=null, /run/bivouac-seed/helper, guest, linux, provision]
 `
 
-func seedFiles(r vzrecipe.Recipe, helper, runner ISOFile) ([]ISOFile, error) {
-	req := linuxguest.ProvisionRequest{Recipe: r.Name, RunnerArchive: "/run/bivouac-seed/runner.tar.gz", RunnerSHA256: r.Runner.SHA256}
+func seedFiles(r vzrecipe.Recipe, plan guesttune.Plan, helper, runner ISOFile) ([]ISOFile, error) {
+	req := linuxguest.ProvisionRequest{Recipe: r.Name, RunnerArchive: "/run/bivouac-seed/runner.tar.gz", RunnerSHA256: r.Runner.SHA256, Mask: guesttune.Labels(plan.Disable), Enable: guesttune.Labels(plan.Enable)}
 	b, err := json.Marshal(req)
 	if err != nil {
 		return nil, err

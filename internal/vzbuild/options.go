@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/GomerPiles/bivouac/internal/config"
+	"github.com/GomerPiles/bivouac/internal/guesttune"
 	"github.com/GomerPiles/bivouac/internal/paths"
 	"github.com/GomerPiles/bivouac/internal/vzrecipe"
 )
@@ -16,6 +17,10 @@ type Options struct {
 	DiskGB, CPU, MemoryGB int
 	Replace               bool
 	Network               config.VZNetwork
+	// Profile selects the image profile's systemd units.
+	Profile guesttune.Options
+
+	plan guesttune.Plan
 }
 
 func (o *Options) prepare() (vzrecipe.Recipe, int64, error) {
@@ -48,6 +53,9 @@ func (o *Options) prepare() (vzrecipe.Recipe, int64, error) {
 		return r, 0, err
 	}
 	o.Network = o.Network.WithDefaults()
+	if o.plan, err = guesttune.Linux().Plan(o.Profile); err != nil {
+		return r, 0, err
+	}
 	disk, err := vzrecipe.DiskBytes(o.DiskGB)
 	return r, disk, err
 }

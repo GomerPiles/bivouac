@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/GomerPiles/bivouac/internal/guesttune"
+
 	"github.com/GomerPiles/bivouac/internal/vzrecipe"
 )
 
@@ -19,6 +21,9 @@ type ProvisionRequest struct {
 	Recipe        string `json:"recipe"`
 	RunnerArchive string `json:"runner_archive"`
 	RunnerSHA256  string `json:"runner_sha256"`
+	// Mask and Enable are the image profile's systemd units.
+	Mask   []string `json:"mask,omitempty"`
+	Enable []string `json:"enable,omitempty"`
 }
 
 // ProvisionRecipeName is shared with host configuration and the factory registry.
@@ -41,8 +46,8 @@ func provisionRecipes() []provisionRecipe {
 
 func DecodeProvisionRequest(input io.Reader) (ProvisionRequest, error) {
 	var request ProvisionRequest
-	data, err := io.ReadAll(io.LimitReader(input, 4097))
-	if err != nil || len(data) > 4096 {
+	data, err := io.ReadAll(io.LimitReader(input, 16385))
+	if err != nil || len(data) > 16384 {
 		return request, errors.New("provision request exceeds bound")
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
@@ -52,10 +57,28 @@ func DecodeProvisionRequest(input io.Reader) (ProvisionRequest, error) {
 		len(request.RunnerArchive) > 1024 || request.RunnerArchive == "/" || !path.IsAbs(request.RunnerArchive) || path.Clean(request.RunnerArchive) != request.RunnerArchive || strings.ContainsAny(request.RunnerArchive, "\x00\r\n\\") {
 		return request, errors.New("invalid bounded provision request")
 	}
+	if err := validUnits(request.Mask, request.Enable); err != nil {
+		return request, err
+	}
 	if _, err := selectProvisionRecipe(request.Recipe, "linux", "arm64", 0, "ubuntu", "24.04"); err != nil {
 		return request, err
 	}
 	return request, nil
+}
+
+// validUnits accepts at most 256 distinct profile units, none both masked and
+// enabled.
+func validUnits(lists ...[]string) error {
+	seen := map[string]bool{}
+	for _, list := range lists {
+		for _, u := range list {
+			if !guesttune.ValidUnit(u) || seen[u] || len(seen) == 256 {
+				return errors.New("invalid image profile units")
+			}
+			seen[u] = true
+		}
+	}
+	return nil
 }
 
 func selectProvisionRecipe(name, osName, arch string, uid int, distro, version string) (provisionRecipe, error) {

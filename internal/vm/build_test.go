@@ -18,7 +18,7 @@ func TestManifestBuildProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.Build = &Build{Recipe: r.Name, SourceURL: r.Source.URLs[0], SourceSHA256: r.Source.SHA256, RunnerURL: r.Runner.URLs[0], RunnerSHA256: r.Runner.SHA256, HelperSHA256: strings.Repeat("a", 64), HostSHA256: strings.Repeat("b", 64), DiskBytes: 64 * vzrecipe.GiB}
+	m.Build = &Build{Recipe: r.Name, SourceURL: r.Source.URLs[0], SourceSHA256: r.Source.SHA256, RunnerURL: r.Runner.URLs[0], RunnerSHA256: r.Runner.SHA256, HelperSHA256: strings.Repeat("a", 64), HostSHA256: strings.Repeat("b", 64), DiskBytes: 64 * vzrecipe.GiB, ProfileSHA256: strings.Repeat("e", 64), Keep: []string{"snap"}}
 	b, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)
@@ -26,7 +26,7 @@ func TestManifestBuildProvenance(t *testing.T) {
 	if _, err := parseManifest(b); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"recipe-shape", "source", "source-hash", "runner", "runner-hash", "helper", "host", "disk"} {
+	for _, kind := range []string{"recipe-shape", "source", "source-hash", "runner", "runner-hash", "helper", "host", "disk", "profile", "keep", "keep-without-profile"} {
 		t.Run(kind, func(t *testing.T) {
 			copyM := m
 			build := *m.Build
@@ -48,6 +48,12 @@ func TestManifestBuildProvenance(t *testing.T) {
 				build.HostSHA256 = ""
 			case "disk":
 				build.DiskBytes = 512*vzrecipe.GiB + 1
+			case "profile":
+				build.ProfileSHA256 = "bad"
+			case "keep":
+				build.Keep = []string{"Snap!"}
+			case "keep-without-profile":
+				build.ProfileSHA256 = ""
 			}
 			if copyM.validate() == nil {
 				t.Fatal("invalid provenance accepted")
@@ -59,6 +65,7 @@ func TestManifestBuildProvenance(t *testing.T) {
 	m.Build.SourceSHA256 = strings.Repeat("c", 64)
 	m.Build.RunnerSHA256 = strings.Repeat("d", 64)
 	m.Guest.AgentVersion++
+	m.Build.ProfileSHA256, m.Build.Keep = "", nil
 	if err := m.validate(); err != nil {
 		t.Fatal("historical build became unreadable", err)
 	}

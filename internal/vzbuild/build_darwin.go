@@ -17,6 +17,7 @@ import (
 
 	"github.com/GomerPiles/bivouac/internal/control"
 	"github.com/GomerPiles/bivouac/internal/guestagent"
+	"github.com/GomerPiles/bivouac/internal/guesttune"
 	"github.com/GomerPiles/bivouac/internal/linuxguest"
 	"github.com/GomerPiles/bivouac/internal/provider/vz"
 	"github.com/GomerPiles/bivouac/internal/redact"
@@ -157,7 +158,7 @@ func Build(ctx context.Context, o Options) (result error) {
 	if err = vm.WriteManifest(buildDir, manifest); err != nil {
 		return err
 	}
-	if err = writeSeed(buildDir, r, o.Helper, helperDigest, runner); err != nil {
+	if err = writeSeed(buildDir, r, o.plan, o.Helper, helperDigest, runner); err != nil {
 		return err
 	}
 	receipt := filepath.Join(buildDir, "receipt.img")
@@ -195,7 +196,10 @@ func Build(ctx context.Context, o Options) (result error) {
 	if err = vm.CreateEFIStore(filepath.Join(buildDir, vm.NVRAMFile)); err != nil {
 		return err
 	}
-	manifest.Build = &vm.Build{Recipe: r.Name, SourceURL: r.Source.URLs[0], SourceSHA256: r.Source.SHA256, RunnerURL: r.Runner.URLs[0], RunnerSHA256: r.Runner.SHA256, HelperSHA256: helperDigest, HostSHA256: hostDigest, DiskBytes: diskBytes}
+	manifest.Build = &vm.Build{Recipe: r.Name, SourceURL: r.Source.URLs[0], SourceSHA256: r.Source.SHA256, RunnerURL: r.Runner.URLs[0], RunnerSHA256: r.Runner.SHA256, HelperSHA256: helperDigest, HostSHA256: hostDigest, DiskBytes: diskBytes, ProfileSHA256: o.plan.SHA256()}
+	if len(o.plan.Keep) != 0 {
+		manifest.Build.Keep = o.plan.Keep
+	}
 	if err = vm.WriteManifest(buildDir, manifest); err != nil {
 		return err
 	}
@@ -271,7 +275,7 @@ func hashHostExecutable(path string) (string, error) {
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
-func writeSeed(dir string, r vzrecipe.Recipe, helper, helperHash, runner string) error {
+func writeSeed(dir string, r vzrecipe.Recipe, plan guesttune.Plan, helper, helperHash, runner string) error {
 	helperFile, err := os.Open(helper)
 	if err != nil {
 		return err
@@ -288,7 +292,7 @@ func writeSeed(dir string, r vzrecipe.Recipe, helper, helperHash, runner string)
 	defer func() { _ = runnerFile.Close() }()
 	// Hash the exact bytes streamed into the ISO, catching a changed source file.
 	hh, rh := sha256.New(), sha256.New()
-	files, err := seedFiles(r, ISOFile{Size: helperStat.Size(), Reader: io.TeeReader(helperFile, hh)}, ISOFile{Size: r.Runner.Size, Reader: io.TeeReader(runnerFile, rh)})
+	files, err := seedFiles(r, plan, ISOFile{Size: helperStat.Size(), Reader: io.TeeReader(helperFile, hh)}, ISOFile{Size: r.Runner.Size, Reader: io.TeeReader(runnerFile, rh)})
 	if err != nil {
 		return err
 	}

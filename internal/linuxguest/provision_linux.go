@@ -344,6 +344,21 @@ func (p provisioner) provision(ctx context.Context, request ProvisionRequest, he
 	if _, err := p.run(ctx, "/usr/bin/systemctl", []string{"enable", "--now", "docker.service"}, nil); err != nil {
 		return empty, err
 	}
+	// The image profile applies at the next boot; masks also stop D-Bus and
+	// timer activation.
+	if len(request.Mask) != 0 {
+		if _, err := p.run(ctx, "/usr/bin/systemctl", append([]string{"mask"}, request.Mask...), nil); err != nil {
+			return empty, err
+		}
+	}
+	if len(request.Enable) != 0 {
+		if _, err := p.run(ctx, "/usr/bin/systemctl", append([]string{"unmask"}, request.Enable...), nil); err != nil {
+			return empty, err
+		}
+		if _, err := p.run(ctx, "/usr/bin/systemctl", append([]string{"enable"}, request.Enable...), nil); err != nil {
+			return empty, err
+		}
+	}
 	for _, query := range [][]string{{"ps", "--all", "--quiet"}, {"image", "ls", "--quiet"}, {"volume", "ls", "--quiet"}} {
 		output, err := p.run(ctx, "/usr/bin/docker", query, nil)
 		if err != nil || len(bytes.TrimSpace(output)) != 0 {
