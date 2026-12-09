@@ -3,16 +3,19 @@ package vzbuild
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/GomerPiles/bivouac/internal/guesttune"
 	"github.com/GomerPiles/bivouac/internal/linuxguest"
 	"github.com/GomerPiles/bivouac/internal/vzrecipe"
 )
 
 func TestSeedContentAndGuestRequest(t *testing.T) {
 	r := vzrecipe.Registry()[0]
-	files, err := seedFiles(r, ISOFile{Size: 6, Reader: strings.NewReader("helper")}, ISOFile{Size: 6, Reader: strings.NewReader("runner")})
+	plan, _ := guesttune.Linux().Plan(guesttune.Options{Keep: []string{"snap"}})
+	files, err := seedFiles(r, plan, ISOFile{Size: 6, Reader: strings.NewReader("helper")}, ISOFile{Size: 6, Reader: strings.NewReader("runner")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +39,8 @@ runcmd:
 		t.Fatal("seed differs")
 	}
 	request, err := linuxguest.DecodeProvisionRequest(bytes.NewReader(read["provision.json"]))
-	if err != nil || request.Recipe != linuxguest.ProvisionRecipeName || request.RunnerSHA256 != r.Runner.SHA256 || request.RunnerArchive != "/run/bivouac-seed/runner.tar.gz" {
+	if err != nil || request.Recipe != linuxguest.ProvisionRecipeName || request.RunnerSHA256 != r.Runner.SHA256 || request.RunnerArchive != "/run/bivouac-seed/runner.tar.gz" ||
+		!slices.Equal(request.Mask, guesttune.Labels(plan.Disable)) || slices.Contains(request.Mask, "snapd.service") || len(request.Enable) != 0 {
 		t.Fatal("guest request differs", err)
 	}
 }

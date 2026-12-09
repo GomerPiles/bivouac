@@ -85,7 +85,7 @@ func provisionFilesystemFixture(t *testing.T) (provisioner, *provisionRecorder, 
 			t.Fatal(err)
 		}
 	}
-	request := ProvisionRequest{Recipe: provisionRecipes()[0].name, RunnerArchive: "/tmp/runner with spaces;$(literal).tar.gz", RunnerSHA256: hash}
+	request := ProvisionRequest{Recipe: provisionRecipes()[0].name, RunnerArchive: "/tmp/runner with spaces;$(literal).tar.gz", RunnerSHA256: hash, Mask: []string{"apt-daily.timer", "snapd.service"}, Enable: []string{"fstrim.timer"}}
 	helper := provisionHelperFixture()
 	recorder.respond = func(binary string, args []string, input []byte) ([]byte, error) {
 		if binary == "/usr/bin/cloud-init" && args[0] == "status" {
@@ -162,7 +162,7 @@ func TestProvisionFilesystemAndFixedCommandFlow(t *testing.T) {
 		}
 	}
 	all := strings.Join(joined, "\n")
-	for _, want := range []string{"/usr/sbin/usermod --append --groups docker bivouac", "/usr/bin/systemctl disable ssh.service", "/usr/bin/systemctl disable ssh.socket", "/usr/bin/cloud-init clean --logs --seed", "/usr/sbin/netplan generate", provisionStage + " guest linux prepare-image"} {
+	for _, want := range []string{"/usr/sbin/usermod --append --groups docker bivouac", "/usr/bin/systemctl mask apt-daily.timer snapd.service", "/usr/bin/systemctl unmask fstrim.timer", "/usr/bin/systemctl enable fstrim.timer", "/usr/bin/systemctl disable ssh.service", "/usr/bin/systemctl disable ssh.socket", "/usr/bin/cloud-init clean --logs --seed", "/usr/sbin/netplan generate", provisionStage + " guest linux prepare-image"} {
 		if !strings.Contains(all, want) {
 			t.Fatal("missing recipe step", want)
 		}

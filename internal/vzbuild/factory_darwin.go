@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/GomerPiles/bivouac/internal/control"
+	"github.com/GomerPiles/bivouac/internal/paths"
 	"github.com/GomerPiles/bivouac/internal/vm"
 	"golang.org/x/sys/unix"
 )
@@ -376,4 +377,19 @@ func (f *factory) publish(r *factoryRecord, replace bool) error {
 		return err
 	}
 	return syncDir(f.dir)
+}
+
+// Cleanup recovers interrupted factory work now instead of before the next
+// build. It returns the reasons for any state it had to retain.
+func Cleanup(ctx context.Context, layout paths.Layout) ([]error, error) {
+	f, err := openFactory(layout.VMs, control.Files{Dir: layout.State})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.lock.Close() }()
+	f.logs = layout.Logs
+	if err = f.recover(ctx); err != nil {
+		return f.warnings, err
+	}
+	return f.warnings, f.recoverInputs(layout.BaselineInputs)
 }

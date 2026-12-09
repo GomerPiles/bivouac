@@ -12,7 +12,7 @@ import (
 
 func TestImageCommandUsage(t *testing.T) {
 	for _, args := range [][]string{nil, {"plan"}, {"build"}, {"inspect"}, {"inspect", "--config", "file.json", "--build", "id"}, {"cleanup", "--config", "file.json"}, {"build", "--config", "file.json", "--build", "id"}, {"build", "--config", "file.json", "extra"}} {
-		if err := imageCmd(context.Background(), args, io.Discard); !errors.Is(err, errUsage) {
+		if err := hcsImageCmd(context.Background(), args, io.Discard); !errors.Is(err, errUsage) {
 			t.Fatalf("image usage rejected incorrectly: %v", args)
 		}
 	}

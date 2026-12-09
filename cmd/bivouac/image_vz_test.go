@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,14 +18,14 @@ func TestBuildBaselineExplicitHelperDispatchBeforeConfig(t *testing.T) {
 	e := env{layout: paths.Layout{Config: filepath.Join(dir, "missing-config")}}
 	// Unknown recipe fails before any build I/O. A config load would produce a
 	// missing-config error instead, so this test cannot accidentally launch a VM.
-	err := e.vzCmd(context.Background(), []string{"build-baseline", "--helper", "./helper", "--recipe", "unknown"})
+	err := e.imageCmd(context.Background(), []string{"build", "--helper", "./helper", "--recipe", "unknown"}, io.Discard)
 	if err == nil || err.Error() != "unknown Linux VZ baseline recipe" {
 		t.Fatal("explicit helper attempted config load", err)
 	}
-	if err := e.vzCmd(context.Background(), []string{"build-baseline", "--provider", "linux", "--helper", "./helper"}); err == nil || !strings.Contains(err.Error(), "choose --provider or --helper") {
+	if err := e.imageCmd(context.Background(), []string{"build", "--provider", "linux", "--helper", "./helper"}, io.Discard); err == nil || !strings.Contains(err.Error(), "choose --provider or --helper") {
 		t.Fatal("ambiguous helper source accepted", err)
 	}
-	if err := e.vzCmd(context.Background(), []string{"build-baseline", "--bad-flag"}); !errors.Is(err, errUsage) {
+	if err := e.imageCmd(context.Background(), []string{"build", "--bad-flag"}, io.Discard); !errors.Is(err, errUsage) {
 		t.Fatal("unknown flag accepted", err)
 	}
 }

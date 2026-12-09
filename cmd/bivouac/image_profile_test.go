@@ -19,21 +19,37 @@ func preparedManifest(sha string) vm.Manifest {
 	}
 }
 
-func TestPreparedState(t *testing.T) {
-	plan, err := guesttune.PlanMacOS(guesttune.Options{})
+func TestProfileState(t *testing.T) {
+	plan, err := guesttune.MacOS().Plan(guesttune.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if level, _ := preparedState(preparedManifest(plan.SHA256()), config.VZPrepare{}); level != "PASS" {
+	macOS := config.Provider{Type: "vz", VZ: &config.VZ{}}
+	if level, _ := profileState(preparedManifest(plan.SHA256()), macOS); level != "PASS" {
 		t.Fatal("matching profile not accepted", level)
 	}
-	if level, detail := preparedState(preparedManifest(plan.SHA256()), config.VZPrepare{Keep: []string{"siri"}}); level != "WARN" || !strings.Contains(detail, "--replace") {
+	kept := macOS
+	kept.Image = config.Image{Keep: []string{"siri"}}
+	if level, detail := profileState(preparedManifest(plan.SHA256()), kept); level != "WARN" || !strings.Contains(detail, "--replace") {
 		t.Fatal("changed profile not reported", level, detail)
 	}
 	m := preparedManifest(plan.SHA256())
 	m.Prepared = nil
-	if level, detail := preparedState(m, config.VZPrepare{}); level != "WARN" || !strings.Contains(detail, "vz prepare") {
+	if level, detail := profileState(m, macOS); level != "WARN" || !strings.Contains(detail, "image build") {
 		t.Fatal("unprepared baseline not reported", level, detail)
+	}
+	linux := config.Provider{Type: "vz", VZ: &config.VZ{GuestOS: "linux"}}
+	lplan, _ := guesttune.Linux().Plan(guesttune.Options{})
+	built := vm.Manifest{OS: "linux", Build: &vm.Build{ProfileSHA256: lplan.SHA256()}}
+	if level, _ := profileState(built, linux); level != "PASS" {
+		t.Fatal("built Linux profile not accepted", level)
+	}
+	built.Build.ProfileSHA256 = ""
+	if level, detail := profileState(built, linux); level != "WARN" || !strings.Contains(detail, "--replace") {
+		t.Fatal("pre-profile build not reported", level, detail)
+	}
+	if level, _ := profileState(vm.Manifest{OS: "linux"}, linux); level != "WARN" {
+		t.Fatal("imported Linux baseline not reported", level)
 	}
 }
 
@@ -60,7 +76,7 @@ func TestPrepareSource(t *testing.T) {
 	if s, err := prepareSource(store, "", "ci"); err != nil || s != "imported" {
 		t.Fatal("recorded source not reused", s, err)
 	}
-	if _, err := prepareSource(store, "", "imported"); err == nil || !strings.Contains(err.Error(), "--source imported imported-ci") {
+	if _, err := prepareSource(store, "", "imported"); err == nil || !strings.Contains(err.Error(), "image build --source imported imported-ci") {
 		t.Fatal("imported target not redirected", err)
 	}
 }

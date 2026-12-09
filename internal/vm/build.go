@@ -20,6 +20,10 @@ type Build struct {
 	HelperSHA256 string `json:"helper_sha256"`
 	HostSHA256   string `json:"host_sha256"`
 	DiskBytes    int64  `json:"disk_bytes"`
+	// ProfileSHA256 and Keep record the image profile; builds that predate
+	// profiles omit them.
+	ProfileSHA256 string   `json:"profile_sha256,omitempty"`
+	Keep          []string `json:"keep,omitempty"`
 }
 
 func validDigest(s string) bool {
@@ -34,7 +38,8 @@ func (b Build) validate(m Manifest) error {
 	// Historical pins and guest protocol versions remain readable. Only new
 	// baseline admission compares their values with this executable's registry.
 	if b.Recipe == "" || len(b.Recipe) > 100 || strings.ContainsFunc(b.Recipe, func(c rune) bool { return !strings.ContainsRune("abcdefghijklmnopqrstuvwxyz0123456789.-", c) }) ||
-		!provenanceURL(b.SourceURL) || !provenanceURL(b.RunnerURL) || !validDigest(b.SourceSHA256) || !validDigest(b.RunnerSHA256) || !validDigest(b.HelperSHA256) || !validDigest(b.HostSHA256) || b.DiskBytes < 16*vzrecipe.GiB || b.DiskBytes > 512*vzrecipe.GiB || b.DiskBytes%vzrecipe.GiB != 0 || m.OS != "linux" {
+		!provenanceURL(b.SourceURL) || !provenanceURL(b.RunnerURL) || !validDigest(b.SourceSHA256) || !validDigest(b.RunnerSHA256) || !validDigest(b.HelperSHA256) || !validDigest(b.HostSHA256) || b.DiskBytes < 16*vzrecipe.GiB || b.DiskBytes > 512*vzrecipe.GiB || b.DiskBytes%vzrecipe.GiB != 0 || m.OS != "linux" ||
+		(b.ProfileSHA256 != "" || b.Keep != nil) && !validProfile(b.ProfileSHA256, b.Keep) {
 		return errors.New("invalid Linux baseline build provenance")
 	}
 	return nil

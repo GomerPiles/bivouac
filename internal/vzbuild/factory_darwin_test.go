@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -345,7 +346,7 @@ func TestFactoryCloneRetainsProvenanceAndPublicCloneRejectsHiddenNames(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.Build == nil || *before.Build != *after.Build || before.MAC == after.MAC {
+	if after.Build == nil || !reflect.DeepEqual(before.Build, after.Build) || before.MAC == after.MAC {
 		t.Fatal("factory clone lost provenance or reused MAC")
 	}
 	// A published baseline's ordinary runner clones retain the same provenance.
@@ -356,7 +357,7 @@ func TestFactoryCloneRetainsProvenanceAndPublicCloneRejectsHiddenNames(t *testin
 		t.Fatal(err)
 	}
 	ordinary, err := vm.ReadManifest(f.store.Dir("bivouac-test-fixture"))
-	if err != nil || ordinary.Build == nil || *ordinary.Build != *before.Build {
+	if err != nil || ordinary.Build == nil || !reflect.DeepEqual(ordinary.Build, before.Build) {
 		t.Fatal("runner clone lost provenance", err)
 	}
 }

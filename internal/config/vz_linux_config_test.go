@@ -112,29 +112,40 @@ func TestVZDNSAgreementIncludesLinuxButSlotsDoNot(t *testing.T) {
 	}
 }
 
-func TestVZPrepareProfile(t *testing.T) {
-	c, err := Parse([]byte(strings.Replace(Example, "foreign_slots = 1", "foreign_slots = 1\n\n[providers.macos.vz.prepare]\nkeep = [\"spotlight\"]\ndisable_services = [\"user/com.example.agent\"]\nsettle_timeout = \"20m\"\n", 1)))
+func TestImageProfile(t *testing.T) {
+	c, err := Parse([]byte(strings.Replace(Example, "foreign_slots = 1", "foreign_slots = 1\n\n[providers.macos.image]\nkeep = [\"spotlight\"]\ndisable_services = [\"user/com.example.agent\"]\nsettle_timeout = \"20m\"\n", 1)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := c.Providers["macos"].VZ.Prepare
+	p := c.Providers["macos"].Image
 	if p.SettleTimeout.Minutes() != 20 || p.Keep[0] != "spotlight" {
 		t.Fatalf("%+v", p)
 	}
-	for _, bad := range []VZPrepare{
+	set := func(c *Config, name string, img Image) {
+		p := c.Providers[name]
+		p.Image = img
+		c.Providers[name] = p
+	}
+	for _, bad := range []Image{
 		{Keep: []string{"bluetooth"}},
 		{DisableServices: []string{"com.apple.x"}},
 		{SettleTimeout: Duration{-1}},
 		{SettleTimeout: Duration{3 * 3600e9}},
 	} {
-		c.Providers["macos"].VZ.Prepare = bad
+		set(c, "macos", bad)
 		if c.Validate() == nil {
 			t.Errorf("%+v accepted", bad)
 		}
 	}
 	l := linuxVZConfig(t)
-	l.Providers["macos"].VZ.Prepare = VZPrepare{Keep: []string{"siri"}}
-	if l.Validate() == nil {
-		t.Fatal("Linux accepted a macOS prepare profile")
+	set(l, "macos", Image{Keep: []string{"snap"}, DisableServices: []string{"system/example.timer"}})
+	if err := l.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []Image{{Keep: []string{"siri"}}, {DisableServices: []string{"user/x.service"}}, {SettleTimeout: Duration{60e9}}} {
+		set(l, "macos", bad)
+		if l.Validate() == nil {
+			t.Errorf("Linux accepted %+v", bad)
+		}
 	}
 }

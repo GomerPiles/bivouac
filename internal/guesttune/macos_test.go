@@ -7,11 +7,11 @@ import (
 )
 
 func TestPlanMacOSDefaultsTurnEveryGroupOff(t *testing.T) {
-	p, err := PlanMacOS(Options{})
+	p, err := MacOS().Plan(Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Keep) != 0 || !slices.Equal(p.Off, MacOSGroupNames()) {
+	if len(p.Keep) != 0 || !slices.Equal(p.Off, MacOS().GroupNames()) {
 		t.Fatalf("keep %v off %v", p.Keep, p.Off)
 	}
 	if !slices.Contains(p.Disable, Service{"user", "com.apple.siriactionsd"}) || !slices.Contains(p.Disable, Service{"system", "com.apple.XProtect.daemon.scan"}) {
@@ -27,7 +27,7 @@ func TestPlanMacOSDefaultsTurnEveryGroupOff(t *testing.T) {
 }
 
 func TestPlanMacOSKeepAndServiceOverrides(t *testing.T) {
-	p, err := PlanMacOS(Options{
+	p, err := MacOS().Plan(Options{
 		Keep:            []string{"spotlight", "sleep"},
 		DisableServices: []string{"user/com.example.agent", "user/com.apple.chronod"},
 		EnableServices:  []string{"user/com.apple.BiomeAgent"},
@@ -64,16 +64,16 @@ func TestPlanMacOSRejects(t *testing.T) {
 		{EnableServices: []string{"system/a", "system/a"}},
 		{DisableServices: []string{"user/a"}, EnableServices: []string{"user/a"}},
 	} {
-		if _, err := PlanMacOS(o); err == nil {
+		if _, err := MacOS().Plan(o); err == nil {
 			t.Errorf("%+v accepted", o)
 		}
 	}
 }
 
 func TestPlanSHA256TracksProfile(t *testing.T) {
-	a, _ := PlanMacOS(Options{})
-	b, _ := PlanMacOS(Options{})
-	c, _ := PlanMacOS(Options{Keep: []string{"siri"}})
+	a, _ := MacOS().Plan(Options{})
+	b, _ := MacOS().Plan(Options{})
+	c, _ := MacOS().Plan(Options{Keep: []string{"siri"}})
 	if a.SHA256() != b.SHA256() || a.SHA256() == c.SHA256() || len(a.SHA256()) != 64 {
 		t.Fatal("profile fingerprint is not stable and specific")
 	}

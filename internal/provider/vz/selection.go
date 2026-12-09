@@ -108,7 +108,7 @@ func BaselineBuildCommand(name, provider string, replace bool) string {
 		}
 		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 	}
-	command := "bivouac vz build-baseline"
+	command := "bivouac image build"
 	if provider != "" {
 		command += " --provider " + quote(provider)
 	}
