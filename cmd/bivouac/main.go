@@ -48,6 +48,7 @@ Setup:
   secret set          store a credential-store item from a file or stdin
   secret check        report whether an item exists   (also: secret delete)
   vz build-baseline   build the pinned Linux ARM64 runner baseline (macOS)
+  vz prepare          make a CI-tuned, prewarmed copy of an imported macOS baseline
   vz import           copy a Tart-format VM into the VM store as a baseline
   vz list             show guests bivouac owns and guests it does not
   vz cleanup          delete orphaned guests that carry bivouac's own metadata

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/GomerPiles/bivouac/internal/vm"
 	"github.com/GomerPiles/bivouac/internal/vzrecipe"
 )
 
@@ -23,9 +24,12 @@ type identity struct {
 func (i identity) empty() bool { return i == identity{} }
 
 type factoryRecord struct {
-	Owner    string   `json:"owner"`
-	ID       string   `json:"build_id"`
+	Owner string `json:"owner"`
+	ID    string `json:"build_id"`
+	// Recipe names a Linux recipe build; Source instead names the imported
+	// macOS baseline a preparation clones. Exactly one is set.
 	Recipe   string   `json:"recipe"`
+	Source   string   `json:"source,omitempty"`
 	Target   string   `json:"target"`
 	BuildDir string   `json:"build_dir"`
 	GateDir  string   `json:"gate_dir"`
@@ -48,13 +52,8 @@ func validID(id string) bool {
 	return true
 }
 func validTarget(name string) error {
-	if name == "" || len(name) > 100 || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "bivouac-") {
+	if !vm.ValidBaselineName(name) {
 		return errors.New("invalid baseline target name")
-	}
-	for _, c := range name {
-		if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.", c) {
-			return errors.New("invalid baseline target name")
-		}
 	}
 	return nil
 }
@@ -62,7 +61,11 @@ func (r factoryRecord) validate() error {
 	if r.Owner != factoryOwner || !validID(r.ID) || validTarget(r.Target) != nil || r.BuildDir != ".build-"+r.ID || r.GateDir != ".gate-"+r.ID {
 		return errors.New("unrecognized factory record")
 	}
-	if _, err := vzrecipe.Lookup(r.Recipe); err != nil {
+	if r.Source != "" {
+		if r.Recipe != "" || validTarget(r.Source) != nil || r.Source == r.Target {
+			return errors.New("unrecognized factory preparation source")
+		}
+	} else if _, err := vzrecipe.Lookup(r.Recipe); err != nil {
 		return errors.New("unrecognized factory recipe")
 	}
 	switch r.Phase {

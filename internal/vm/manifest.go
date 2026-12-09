@@ -36,6 +36,8 @@ type Manifest struct {
 	MacOS *MacOSPlatform `json:"macos,omitempty"`
 	Guest Guest          `json:"guest"`
 	Build *Build         `json:"build,omitempty"`
+	// Prepared is set on a macOS baseline `bivouac vz prepare` captured.
+	Prepared *Prepared `json:"prepared,omitempty"`
 }
 
 // MacOSPlatform is a macOS VM's hardware model and machine identifier, as
@@ -99,6 +101,11 @@ func (m Manifest) validate() error {
 	}
 	if m.Build != nil {
 		if err := m.Build.validate(m); err != nil {
+			return err
+		}
+	}
+	if m.Prepared != nil {
+		if err := m.Prepared.validate(m); err != nil {
 			return err
 		}
 	}
