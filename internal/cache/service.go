@@ -626,9 +626,9 @@ func (s *Service) createLease(w http.ResponseWriter, r *http.Request) {
 
 // guestFallback counts an archive the guest fetches from GitHub instead: its
 // claim timed out, lost its connection, was refused, got an unusable success
-// or one the preload could not map (table full or outside the endpoint), or a
-// local read failed. The guest reports each download once; the host's own
-// refusal and expiry lines are logs only, so nothing counts twice. Only fixed kinds
+// or one the preload could not map (table full or invalid), or it retried a
+// failed local read directly. The guest reports each download once, in its
+// own counter; the host's refusal and expiry lines are logs only. Only fixed kinds
 // and reasons are accepted, from an authenticated grant, bounded per grant.
 // Reports are best effort: an outage or the bound can drop them.
 func (s *Service) guestFallback(w http.ResponseWriter, r *http.Request) {
@@ -657,6 +657,10 @@ func (s *Service) guestFallback(w http.ResponseWriter, r *http.Request) {
 	admitted := ok && g.fallbacks < maxFallbackReports
 	if admitted {
 		g.fallbacks++
+		if body.Kind == "lease" {
+			g.summary.Archives.GuestFallbacks++
+			s.summary.Archives.GuestFallbacks++
+		}
 		s.grants[token] = g
 	}
 	s.mu.Unlock()
@@ -669,9 +673,7 @@ func (s *Service) guestFallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Kind == "lease" {
-		// The guest is downloading this archive from GitHub: an uncounted size.
 		s.log.Warn("cache lease bypassed by guest", "guest", g.name, "reason", body.Reason)
-		s.recordTransfer(token, false, cacheBypass, 0, false)
 	} else {
 		// Counted only in logs: the upload may already be counted as relayed.
 		s.log.Warn("cache upload claim bypassed by guest", "guest", g.name, "reason", body.Reason)

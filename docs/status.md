@@ -467,8 +467,8 @@ went straight to GitHub (37-108 s against under 1 s local) without any count,
 though its object was stored. Once the guest's 2.5 s lease claim bound expired
 during the host's upstream HEAD (`reason=canceled`); the other cases left no
 host line, consistent with the same timeout but unconfirmed. Guests now wait a
-host-issued 10 s for the whole claim and report each lease fallback, which
-counts as a bypass. Covered by unit tests; not yet deployed or
+host-issued 10 s for the whole claim and report each lease fallback, counted
+as `guest_fallbacks`. Covered by unit tests; not yet deployed or
 validated live.
 
 The cause of a downstream project's earlier Linux release miss and two archive

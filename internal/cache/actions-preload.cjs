@@ -19,7 +19,8 @@ const servicePath = '/twirp/github.actions.results.api.v1.CacheService/';
 const relays = new Map(), downloads = new Map();
 const maxMappings = 4096;
 function remember(map, prefix, source, url) {
-  const local = new URL(url);
+  let local;
+  try { local = new URL(url); } catch { return false; }
   if (local.origin !== endpoint.origin || !local.pathname.startsWith(prefix) ||
       (!map.has(local.pathname) && map.size >= maxMappings)) return false;
   map.set(local.pathname, {source, direct: false});
@@ -166,6 +167,11 @@ https.request = function(input, options, callback) {
   const download = local && ['GET', 'HEAD'].includes(String(opts.method || 'GET').toUpperCase()) && downloads.get(path);
   const mapping = relay || download;
   if (mapping && mapping.direct) toUpstream(opts, mapping.source);
+  // Report a download's fallback once, when its first direct request starts.
+  if (download && download.direct && !download.reported) {
+    download.reported = true;
+    report('lease', 'read');
+  }
   const relayed = relay && !relay.direct;
   const cached = download && !download.direct;
   // The official action can log the relay ID in debug output, so the host also
@@ -192,10 +198,7 @@ https.request = function(input, options, callback) {
     if (cacheCreate) inspect(response, ['signed_upload_url', 'signedUploadUrl'], '/upload', (source, url) => remember(relays, '/upload/', source, url));
     if (relayed && response.statusCode === 503 && response.headers['x-bivouac-relay'] === 'unavailable') relay.direct = true;
     if (cached) {
-      const failed = () => {
-        if (!download.direct) report('lease', 'read');
-        download.direct = true;
-      };
+      const failed = () => { download.direct = true; };
       response.prependOnceListener('error', failed);
       response.prependOnceListener('aborted', failed);
       response.prependOnceListener('close', () => { if (!response.complete) failed(); });
@@ -209,9 +212,6 @@ https.request = function(input, options, callback) {
   };
   const request = original.call(https, opts, cb ? response => { observe(response); cb(response); } : undefined);
   if (!cb && (cacheLookup || cacheCreate || relayed || cached)) request.prependOnceListener('response', observe);
-  if (relayed || cached) request.prependListener('error', () => {
-    if (cached && !mapping.direct) report('lease', 'read');
-    mapping.direct = true;
-  });
+  if (relayed || cached) request.prependListener('error', () => { mapping.direct = true; });
   return request;
 };
