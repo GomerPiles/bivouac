@@ -2,9 +2,13 @@ package vz
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -34,6 +38,7 @@ func TestLinuxBaselineAdmissionBuildMessagesAndHelperFreshness(t *testing.T) {
 	}
 	m.Guest.Sudo = false
 	m.Build = &vm.Build{Recipe: recipe.Name, SourceURL: recipe.Source.URLs[0], SourceSHA256: recipe.Source.SHA256, RunnerURL: recipe.Runner.URLs[0], RunnerSHA256: recipe.Runner.SHA256, HelperSHA256: strings.Repeat("a", 64), HostSHA256: strings.Repeat("b", 64), DiskBytes: 64 * vzrecipe.GiB}
+	pinDirectBoot(t, p.vmDir(spec.Baseline), &m)
 	if err := vm.WriteManifest(p.vmDir(spec.Baseline), m); err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +55,16 @@ func TestLinuxBaselineAdmissionBuildMessagesAndHelperFreshness(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Build.HelperSHA256 = hash
+	boot := m.Boot
+	m.Boot = nil
+	if err := vm.WriteManifest(p.vmDir(spec.Baseline), m); err != nil {
+		t.Fatal(err)
+	}
+	stale := "baseline build is stale; run `" + BaselineBuildCommand(spec.Baseline, p.name, true) + "`"
+	if _, err := CheckRunnerBaseline(string(p.store), spec.Baseline, p.name, p.runner); err == nil || err.Error() != stale {
+		t.Fatal("factory baseline without direct-boot pins admitted", err)
+	}
+	m.Boot = boot
 	if err := vm.WriteManifest(p.vmDir(spec.Baseline), m); err != nil {
 		t.Fatal(err)
 	}
@@ -162,6 +177,7 @@ func TestHistoricalFactoryPinsAreReadableButRefuseNewAdmission(t *testing.T) {
 			r := vzrecipe.Registry()[0]
 			m.Guest.Sudo = false
 			m.Build = &vm.Build{Recipe: r.Name, SourceURL: r.Source.URLs[0], SourceSHA256: r.Source.SHA256, RunnerURL: r.Runner.URLs[0], RunnerSHA256: r.Runner.SHA256, HelperSHA256: hash, HostSHA256: strings.Repeat("b", 64), DiskBytes: 64 * vzrecipe.GiB}
+			pinDirectBoot(t, p.vmDir(spec.Baseline), &m)
 			if err := vm.WriteManifest(p.vmDir(spec.Baseline), m); err != nil {
 				t.Fatal(err)
 			}
@@ -260,4 +276,17 @@ func TestAgentWaitObservesReadinessPromptly(t *testing.T) {
 	if err := WaitAgent(context.Background(), unavailable, done, func() error { return nil }); err == nil {
 		t.Fatal("stopped helper reported ready")
 	}
+}
+
+// pinDirectBoot gives a factory manifest the kernel-only boot block a current
+// build records, with a matching kernel beside it.
+func pinDirectBoot(t *testing.T, dir string, m *vm.Manifest) {
+	t.Helper()
+	kernel := make([]byte, 4096)
+	copy(kernel[56:], "ARM\x64")
+	if err := os.WriteFile(filepath.Join(dir, vm.KernelFile), kernel, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(kernel)
+	m.Boot = &vm.LinuxBoot{KernelSHA256: hex.EncodeToString(sum[:]), CommandLine: "root=PARTUUID=fae547bb-4216-4aee-853e-91e653bc3459 rootfstype=ext4 rootwait ro quiet cloud-init=disabled"}
 }
