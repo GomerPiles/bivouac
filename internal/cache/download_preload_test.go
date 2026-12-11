@@ -19,6 +19,8 @@ import (
 	"time"
 )
 
+// The half-second pause stands in for extraction, which follows a real
+// restore, so best-effort reports have time to arrive.
 // Mimic a storage SDK retrying the exact rewritten lookup URL, retaining byte
 // ranges after a partial response. Only fixed outcomes leave the Node process.
 const downloadRetryProgram = `const https=require('node:https');
@@ -30,6 +32,7 @@ const finish=complete=>{if(done)return;done=true;resolve({status,complete,data:B
 const r=https.request(url,{method:method,rejectUnauthorized:false,agent:false,headers:{Range:'bytes='+offset+'-',Authorization:'cache-only-private','Proxy-Authorization':'proxy-only-private'}},s=>{status=s.statusCode;s.on('data',c=>chunks.push(c));s.on('end',()=>finish(true));s.on('aborted',()=>finish(false));s.on('error',()=>finish(false));});r.on('error',()=>finish(false));r.end();});
 (async()=>{const url=await rpc();let data=Buffer.alloc(0);for(let n=0;n<4;n++){const r=await get(url,4+data.length);if(r.status===206){data=Buffer.concat([data,r.data]);if(r.complete)break;}}
 if(data.length!==65532||data.some((b,i)=>b!==(i+4)%251))process.exit(2);
+await new Promise(r=>setTimeout(r,500));
 console.log('download recovery verified');})().catch(()=>process.exit(3));`
 
 func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
@@ -39,8 +42,9 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 	}
 	// slow answers the lease after the earlier 2.5 s guest bound but well
 	// within the host-issued one; stalled outlasts its bound, so the guest
-	// reports a bypass. unreported also stalls the report, which must neither
-	// delay the download nor keep Node alive.
+	// reports a bypass, as it does when local reads fail. unreported also
+	// stalls the report, which must neither delay the download nor keep Node
+	// alive.
 	for _, mode := range []string{"cached", "refused", "partial", "expired", "slow", "stalled", "unreported"} {
 		for _, method := range []string{"GET", "get"} {
 			t.Run(mode+"_"+method, func(t *testing.T) {
@@ -49,6 +53,8 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 					payload[i] = byte(i % 251)
 				}
 				var upstreamGets, localGets, reports atomic.Int32
+				var reported atomic.Int64
+				wantReason := map[string]string{"stalled": "timeout", "unreported": "timeout", "refused": "read", "partial": "read", "expired": "read"}[mode]
 				serve := func(w http.ResponseWriter, r *http.Request, partial bool) {
 					offset, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(r.Header.Get("Range"), "bytes="), "-"))
 					if err != nil || offset < 0 || offset >= len(payload) {
@@ -106,10 +112,11 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 						_ = json.NewEncoder(w).Encode(map[string]string{"url": localURL + "/object/fixture"})
 					case "/fallback":
 						var report map[string]string
-						if r.Header.Get("Authorization") != "Bearer guest-only" || json.NewDecoder(r.Body).Decode(&report) != nil || report["kind"] != "lease" || report["reason"] != "timeout" || len(report) != 2 {
+						if r.Header.Get("Authorization") != "Bearer guest-only" || json.NewDecoder(r.Body).Decode(&report) != nil || report["kind"] != "lease" || report["reason"] != wantReason || len(report) != 2 {
 							t.Error("fallback report changed", report)
 						}
 						reports.Add(1)
+						reported.Store(time.Now().UnixNano())
 						if mode == "unreported" {
 							// Trickle: an idle-socket timer alone would never end this.
 							w.WriteHeader(http.StatusOK)
@@ -174,10 +181,11 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 				cmd := exec.CommandContext(ctx, node, "-e", downloadRetryProgram, port, method)
 				cmd.Env = MergeEnvironment(os.Environ(), []string{"NODE_OPTIONS=--require=" + preload, "BIVOUAC_CACHE_CONFIG=" + settings})
 				cmd.Stderr = io.Discard
-				started := time.Now()
 				output, err := cmd.Output()
-				if mode == "unreported" && time.Since(started) > 15*time.Second {
-					t.Fatal("a stalled fallback report kept the guest process alive")
+				// The report's 2 s bound would keep a referenced socket alive
+				// past this; the program itself waits half a second.
+				if at := reported.Load(); mode == "unreported" && at != 0 && time.Since(time.Unix(0, at)) > 1500*time.Millisecond {
+					t.Fatal("a stalled fallback report kept the guest process alive", time.Since(time.Unix(0, at)))
 				}
 				if err != nil || !bytes.Equal(bytes.TrimSpace(output), []byte("download recovery verified")) {
 					t.Fatalf("download retry did not recover intact bytes: deadline=%t local_requests=%d upstream_requests=%d", ctx.Err() != nil, localGets.Load(), upstreamGets.Load())
@@ -188,6 +196,8 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 					expected = 0
 				case "stalled", "unreported":
 					expectedLocal, expectedReports = 0, 1
+				case "refused", "partial", "expired":
+					expectedReports = 1
 				}
 				if localGets.Load() != expectedLocal {
 					t.Fatal("failed local lease was retried instead of its source")

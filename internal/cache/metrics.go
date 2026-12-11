@@ -12,8 +12,8 @@ import (
 // Counters counts resolved GET requests and actual response-body bytes written
 // to clients, including partial transfers. HEAD, service metadata and opaque
 // tunnels are excluded. Bypasses and transfer failures have separate counts.
-// Archive bypasses also count refused leases (with the object size when known)
-// and leases a guest reports abandoning, each of which it fetches from GitHub.
+// Archive bypasses also count lease fallbacks the guest reports, with no
+// delivered bytes: each is an archive it fetches from GitHub.
 type Counters struct {
 	Hits        uint64 `json:"hits"`
 	HitBytes    uint64 `json:"hit_bytes"`
