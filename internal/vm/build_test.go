@@ -76,18 +76,23 @@ func TestManifestBuildProvenance(t *testing.T) {
 }
 func TestFactoryDisksRoundTripAndRefusedByRunnerProof(t *testing.T) {
 	dir := t.TempDir()
-	o := RunOptions{Dir: dir, AgentSocket: filepath.Join(os.TempDir(), "factory.sock"), AgentPort: 1, RootlessNetwork: true, Machine: MachineOptions{SeedDisk: filepath.Join(dir, "seed.iso"), ReceiptDisk: filepath.Join(dir, "receipt.img"), DiskSync: "full"}}
+	o := RunOptions{Dir: dir, AgentSocket: filepath.Join(os.TempDir(), "factory.sock"), AgentPort: 1, RootlessNetwork: true, Machine: MachineOptions{SeedDisk: filepath.Join(dir, "seed.iso"), ReceiptDisk: filepath.Join(dir, "receipt.img"), BootDisk: filepath.Join(dir, "boot.img"), DiskSync: "full"}}
 	got, err := ParseArgs(o.Args())
 	if err != nil || got.Machine != o.Machine {
 		t.Fatal("factory flags changed", err)
 	}
-	for _, kind := range []string{"seed", "receipt", "both"} {
+	for _, kind := range []string{"seed", "receipt", "boot", "all"} {
 		c := o
-		if kind == "seed" {
-			c.Machine.ReceiptDisk = ""
+		if kind != "all" {
+			c.Machine.SeedDisk, c.Machine.ReceiptDisk, c.Machine.BootDisk = "", "", ""
 		}
-		if kind == "receipt" {
-			c.Machine.SeedDisk = ""
+		switch kind {
+		case "seed":
+			c.Machine.SeedDisk = o.Machine.SeedDisk
+		case "receipt":
+			c.Machine.ReceiptDisk = o.Machine.ReceiptDisk
+		case "boot":
+			c.Machine.BootDisk = o.Machine.BootDisk
 		}
 		if proveIsolationArgs(append([]string{"bivouac", "vm", "run"}, c.Args()...), dir, rootnet.PolicyID) == nil {
 			t.Fatal("factory disks accepted by runner proof")

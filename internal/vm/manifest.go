@@ -10,7 +10,8 @@ import (
 	"path/filepath"
 )
 
-// ManifestFile is bivouac's description of a VM, beside its disk and NVRAM.
+// ManifestFile is bivouac's description of a VM, beside its disk and its
+// NVRAM or direct-boot files.
 // It is what bivouac boots from; Tart's config.json is read only on import.
 const ManifestFile = "vm.json"
 
@@ -36,6 +37,8 @@ type Manifest struct {
 	MacOS *MacOSPlatform `json:"macos,omitempty"`
 	Guest Guest          `json:"guest"`
 	Build *Build         `json:"build,omitempty"`
+	// Boot is set on a Linux VM that boots its kernel directly.
+	Boot *LinuxBoot `json:"boot,omitempty"`
 	// Prepared is set on a macOS baseline `bivouac image build` prepared.
 	Prepared *Prepared `json:"prepared,omitempty"`
 }
@@ -101,6 +104,11 @@ func (m Manifest) validate() error {
 	}
 	if m.Build != nil {
 		if err := m.Build.validate(m); err != nil {
+			return err
+		}
+	}
+	if m.Boot != nil {
+		if err := m.Boot.validate(m); err != nil {
 			return err
 		}
 	}

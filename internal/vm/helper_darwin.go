@@ -81,7 +81,7 @@ func RunHelper(ctx context.Context, opts RunOptions, log io.Writer) error {
 	signal.Ignore(syscall.SIGHUP, syscall.SIGPIPE)
 	defer signal.Stop(signals)
 
-	mopts := machineOptions{share: opts.Share, networkFD: -1, networkMTU: opts.Network.WithDefaults().MTU, input: opts.Input, display: opts.Machine.Display.withDefaults(c.Display), diskSync: diskSync, nested: opts.Machine.Nested, seedDisk: opts.Machine.SeedDisk, receiptDisk: opts.Machine.ReceiptDisk}
+	mopts := machineOptions{share: opts.Share, networkFD: -1, networkMTU: opts.Network.WithDefaults().MTU, input: opts.Input, display: opts.Machine.Display.withDefaults(c.Display), diskSync: diskSync, nested: opts.Machine.Nested, seedDisk: opts.Machine.SeedDisk, receiptDisk: opts.Machine.ReceiptDisk, bootDisk: opts.Machine.BootDisk}
 	var networkDone <-chan error
 	var networkUpdates <-chan struct{}
 	var rootNetwork *networkProcess
