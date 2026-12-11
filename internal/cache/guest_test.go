@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -213,4 +214,14 @@ func TestPreparedGuestEnvironmentEndpointAndOutageFallback(t *testing.T) {
 		t.Fatal("removal retained runner environment", err)
 	}
 	closeGuest()
+}
+
+func TestEngineProbeUsesSudoOnlyWithoutSocketAccess(t *testing.T) {
+	want := []string{"/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "info", "--format", "{{.ID}}"}
+	if got := engineProbe(true, "unix:///var/run/docker.sock", "{{.ID}}"); !slices.Equal(got, want) {
+		t.Fatal("direct probe", got)
+	}
+	if got := engineProbe(false, "unix:///var/run/docker.sock", "{{.ID}}"); !slices.Equal(got, append([]string{"/usr/bin/sudo", "-n"}, want...)) {
+		t.Fatal("sudo probe", got)
+	}
 }

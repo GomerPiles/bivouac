@@ -2021,7 +2021,8 @@ cache's SHA-256 checks local integrity; project/tool verification remains intact
 blobs. Grants carry it only for Linux guests (vz and Crosvm), whose adapter
 gives Docker the guest bridge as its HTTPS proxy in a systemd drop-in and
 restarts it before the runner starts; the daemon then trusts the root that
-cache setup put in the system bundle. Setup counts only once `docker info` on the local
+cache setup put in the system bundle. Its `docker info` probes skip sudo when the
+user can reach the socket. Setup counts only once `docker info` on the local
 socket reports an effective HTTPS proxy and `NO_PROXY` that, by Go's proxy
 matching, send both registries through the bridge (daemon.json or flags override the environment). If not, the drop-in is removed and Docker restarted under a
 separate deadline, so pulls go direct; if even that leaves Docker down, the

@@ -857,8 +857,10 @@ validation baseline, reserve CPU/memory, and set `BIVOUAC_EXE`,
 `BIVOUAC_LINUX_HELPER`, `BIVOUAC_VZ_LINUX_BASELINE` and
 `BIVOUAC_VZ_CAPACITY_CONFIRMED=1`. The gated `TestRealLinuxGuest` integration test
 uses two recorded disposable clones and checks virtual DNS, public access, owned
-host-listener denial and privileged-container isolation. It never registers a
-GitHub runner. `TestRealLinuxBootTiming` with `BIVOUAC_VZ_BOOT_BASELINES`
+host-listener denial and privileged-container isolation. With guest sudo it
+also fetches a public GitHub release through the release bridge using curl,
+Python and Git with their default trust, and expects a local hit. It never
+registers a GitHub runner. `TestRealLinuxBootTiming` with `BIVOUAC_VZ_BOOT_BASELINES`
 (comma-separated) times interleaved fresh clones of each from start to agent
 and to readiness (`BIVOUAC_VZ_BOOT_ROUNDS`, default 5;
 `BIVOUAC_VZ_BOOT_DIAG=1` adds the guest's systemd milestones). Tests and
