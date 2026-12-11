@@ -21,6 +21,9 @@ type Fake struct {
 	JITs      []string // runner names that received a JIT config
 	queue     chan *Message
 	stats     Statistics
+	// feeds give named scale sets their own messages and statistics;
+	// every other scale set shares queue and stats.
+	feeds map[string]*feed
 	// FailJIT makes the next GenerateJIT fail.
 	FailJIT     error
 	removeError error
@@ -31,6 +34,63 @@ type Fake struct {
 // NewFake returns an empty fake.
 func NewFake() *Fake {
 	return &Fake{scaleSets: map[string]int{}, labels: map[string][]string{}, Runners: map[int64]string{}, busyRunners: map[int64]error{}, queue: make(chan *Message, 64)}
+}
+
+// feed is one scale set's own message queue, statistics, and call counts.
+type feed struct {
+	queue       chan *Message
+	stats       Statistics
+	polls, acks int
+}
+
+// feed returns the named scale set's own feed, creating it on first use.
+// The caller holds f.mu.
+func (f *Fake) feed(scaleSet string) *feed {
+	if f.feeds == nil {
+		f.feeds = map[string]*feed{}
+	}
+	fd, ok := f.feeds[scaleSet]
+	if !ok {
+		fd = &feed{queue: make(chan *Message, 64)}
+		f.feeds[scaleSet] = fd
+	}
+	return fd
+}
+
+// PushTo queues a message for the named scale set's session only. Create
+// each feed before its session opens; Statistics default as in Push.
+func (f *Fake) PushTo(scaleSet string, m *Message) {
+	f.mu.Lock()
+	fd := f.feed(scaleSet)
+	if m.Statistics == nil {
+		s := fd.stats
+		m.Statistics = &s
+	} else {
+		fd.stats = *m.Statistics
+	}
+	f.mu.Unlock()
+	fd.queue <- m
+}
+
+// SetStatisticsFor sets what the named scale set's idle polls report.
+func (f *Fake) SetStatisticsFor(scaleSet string, s Statistics) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.feed(scaleSet).stats = s
+}
+
+// Polls counts the named scale set's started polls.
+func (f *Fake) Polls(scaleSet string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.feed(scaleSet).polls
+}
+
+// Acks counts the named scale set's acknowledged messages.
+func (f *Fake) Acks(scaleSet string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.feed(scaleSet).acks
 }
 
 // Push queues a message for the next Poll. Statistics default to the fake's
@@ -75,7 +135,14 @@ func (f *Fake) ScaleSetLabels(name string) []string {
 }
 
 // Open implements ScaleSets.
-func (f *Fake) Open(context.Context, int, string) (Session, error) {
+func (f *Fake) Open(_ context.Context, id int, _ string) (Session, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for name, ssID := range f.scaleSets {
+		if ssID == id {
+			return &fakeSession{f: f, scaleSet: name}, nil
+		}
+	}
 	return &fakeSession{f: f}, nil
 }
 
@@ -162,19 +229,40 @@ func (f *Fake) Closed() bool {
 }
 
 type fakeSession struct {
-	f *Fake
+	f        *Fake
+	scaleSet string
+}
+
+// own returns the session's own feed, or nil when it shares the default.
+// The caller holds f.mu.
+func (s *fakeSession) own() *feed {
+	return s.f.feeds[s.scaleSet]
 }
 
 func (s *fakeSession) Poll(ctx context.Context, _, _ int) (*Message, error) {
+	s.f.mu.Lock()
+	queue := s.f.queue
+	if fd := s.own(); fd != nil {
+		fd.polls++
+		queue = fd.queue
+	}
+	s.f.mu.Unlock()
 	select {
-	case m := <-s.f.queue:
+	case m := <-queue:
 		return m, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 }
 
-func (s *fakeSession) Ack(context.Context, int) error { return nil }
+func (s *fakeSession) Ack(context.Context, int) error {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	if fd := s.own(); fd != nil {
+		fd.acks++
+	}
+	return nil
+}
 
 func (s *fakeSession) Acquire(_ context.Context, ids []int64) ([]int64, error) {
 	s.f.mu.Lock()
@@ -187,6 +275,9 @@ func (s *fakeSession) Statistics() *Statistics {
 	s.f.mu.Lock()
 	defer s.f.mu.Unlock()
 	st := s.f.stats
+	if fd := s.own(); fd != nil {
+		st = fd.stats
+	}
 	return &st
 }
 
