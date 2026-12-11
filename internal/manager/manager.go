@@ -315,10 +315,20 @@ func (m *Manager) Phase() string {
 	return m.phase
 }
 
+// notify wakes the control loop and every poller after an instance or
+// runtime change. Callers must not hold m.mu.
 func (m *Manager) notify() {
 	select {
 	case m.events <- struct{}{}:
 	default:
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range m.pollers {
+		select {
+		case p.wake <- struct{}{}:
+		default:
+		}
 	}
 }
 

@@ -27,6 +27,11 @@ type poller struct {
 	// assigned are run IDs the scale set assigned to us and not yet started.
 	assigned     map[int64]bool
 	cleanupSwept map[string]bool
+	// waiting is set when converge left assigned jobs without a guest.
+	// While it holds, every wake (an instance or runtime change that may
+	// free capacity) converges again during the long poll.
+	waiting bool
+	wake    chan struct{}
 }
 
 func (m *Manager) startPollers(ctx context.Context) {
@@ -37,7 +42,7 @@ func (m *Manager) startPollers(ctx context.Context) {
 			continue
 		}
 		pctx, cancel := context.WithCancel(ctx)
-		p := &poller{name: name, cancel: cancel, done: make(chan struct{}), assigned: map[int64]bool{}}
+		p := &poller{name: name, cancel: cancel, done: make(chan struct{}), assigned: map[int64]bool{}, wake: make(chan struct{}, 1)}
 		m.pollers[name] = p
 		go m.poll(pctx, p)
 	}
@@ -133,7 +138,7 @@ func (m *Manager) pollSession(ctx context.Context, p *poller, scaleSet string) (
 		pollCtx, cancelPoll := context.WithTimeout(ctx, pollBound)
 		started := time.Now()
 		log.Info("scale set poll", "capacity", capacity, "last_message_id", lastID)
-		msg, err := sess.Poll(pollCtx, lastID, capacity)
+		msg, err := m.awaitPoll(ctx, pollCtx, sess, p, id, lastID, capacity, lastStats)
 		cancelPoll()
 		result := "empty"
 		if err != nil {
@@ -168,6 +173,33 @@ func (m *Manager) pollSession(ctx context.Context, p *poller, scaleSet string) (
 			return healthy, err
 		}
 		lastID = msg.MessageID
+	}
+}
+
+// awaitPoll runs one long poll. Until it returns, each wake retries launches
+// for assigned jobs that converge left waiting for capacity, so an assignment
+// does not wait for the next poll result. Converging without a message makes
+// no session calls, so it may overlap the poll.
+func (m *Manager) awaitPoll(ctx, pollCtx context.Context, sess github.Session, p *poller, scaleSetID, lastID, capacity int, stats *github.Statistics) (*github.Message, error) {
+	type result struct {
+		msg *github.Message
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		msg, err := sess.Poll(pollCtx, lastID, capacity)
+		done <- result{msg, err}
+	}()
+	for {
+		select {
+		case r := <-done:
+			return r.msg, r.err
+		case <-p.wake:
+			if p.waiting && ctx.Err() == nil {
+				m.o.Log.Debug("capacity may have changed; retrying assigned jobs", "provider", p.name)
+				m.converge(ctx, sess, p, scaleSetID, stats, nil)
+			}
+		}
 	}
 }
 
@@ -276,6 +308,7 @@ func (m *Manager) converge(ctx context.Context, sess github.Session, p *poller, 
 			log.Info("acquired jobs", "requested", len(ids), "acquired", len(got))
 		}
 	}
+	p.waiting = false
 	if stats == nil {
 		return
 	}
@@ -302,6 +335,7 @@ func (m *Manager) converge(ctx context.Context, sess github.Session, p *poller, 
 		have++
 		capacity--
 	}
+	p.waiting = have < want
 	if p.sweep && capacity > 0 {
 		sweeping := false
 		for _, inst := range active {

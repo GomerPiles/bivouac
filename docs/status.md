@@ -201,6 +201,12 @@ passed under the scale set on a tuned baseline with `disk_sync = "none"`: 14
 running services, 2 timers, userspace boot 1.2 s (2.2 s untuned), agent ready
 in 6.6 s as before. Guest 4 KiB `fsync` fell from 9–10 ms (`full`) to 0.05 ms.
 
+Assignments that reach the macOS and Linux vz providers together once left
+the macOS launch waiting about 50 s for its next poll result: the Linux
+clone, not yet proven Linux, held the last Apple slot. Pollers now retry
+waiting assignments whenever capacity may change. A fake-session test covers
+this; the fix is not yet observed live.
+
 ## Shared Linux runtime
 
 The transport-neutral `internal/linuxguest` runtime supplies explicit Crosvm

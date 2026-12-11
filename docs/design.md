@@ -132,6 +132,13 @@ but leave them queued until on. Per message:
    TotalRunningJobs` after a short grace. Each is deregistered before its
    guest stops; a busy rejection keeps it for the job it just received.
 
+Every poll result converges again with the last statistics. When assigned
+jobs are left without a guest for lack of capacity, any instance or runtime
+change wakes that provider's poller to converge during its long poll, so an
+assignment launches as soon as capacity allows rather than at the next poll
+result. Capacity can be zero only briefly, for example while another vz
+provider's Linux clone lacks manifest proof and holds an Apple slot.
+
 A session that ends reconnects after 1 s, doubling to at most a minute
 while sessions fail; one successful poll resets the delay.
 
