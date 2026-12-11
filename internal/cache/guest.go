@@ -121,6 +121,10 @@ func GuestEnvironment(dir string) ([]string, func(), error) {
 	return values, func() { _ = server.Close(); proxy.Close() }, nil
 }
 
+// ErrEngineUnavailable means engine setup failed and the engine could not be
+// restored to its direct configuration either.
+var ErrEngineUnavailable = errors.New("guest container engine unavailable")
+
 // GuestContainerEngine points the guest's container engine at the bridge that
 // GuestEnvironment started, when the grant caches container images. env is
 // GuestEnvironment's result. The engine keeps the setting for the life of the

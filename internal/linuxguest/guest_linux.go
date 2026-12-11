@@ -435,7 +435,9 @@ func linuxListener(ctx context.Context, cfg GuestConfig) error {
 	// The runner starts after Docker restarts with the bridge as its proxy,
 	// so no job pull can race the restart. Failure leaves direct pulls.
 	engineStart := time.Now()
-	if configured, err := cache.GuestContainerEngine(ctx, guestRoot, cacheEnv); err != nil {
+	if configured, err := cache.GuestContainerEngine(ctx, guestRoot, cacheEnv); errors.Is(err, cache.ErrEngineUnavailable) {
+		_, _ = fmt.Fprintln(log, "[bivouac cache] container engine unavailable after failed proxy setup")
+	} else if err != nil {
 		_, _ = fmt.Fprintln(log, "[bivouac cache] container engine proxy unavailable; pulls go upstream")
 	} else if configured {
 		_, _ = fmt.Fprintf(log, "[bivouac cache] container engine setup took %d ms\n", time.Since(engineStart).Milliseconds())

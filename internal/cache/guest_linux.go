@@ -27,28 +27,35 @@ const engineDropIn = "/etc/systemd/system/docker.service.d/bivouac-cache.conf"
 // HTTPS proxy. The daemon reads proxy settings only at start, so it restarts;
 // it trusts the root that cache setup already added to the system bundle. A
 // guest without Docker needs nothing. On failure the drop-in is removed and
-// the daemon restarted without it, so pulls go upstream directly.
+// the daemon restarted without it, under its own deadline, so pulls go
+// upstream directly; ErrEngineUnavailable reports that even that failed.
 func guestEngine(ctx context.Context, dir string, unit []byte) (bool, error) {
 	if _, err := os.Stat("/usr/bin/dockerd"); errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
 	staged := filepath.Join(dir, "cache-engine.conf")
 	if err := os.WriteFile(staged, unit, 0o600); err != nil {
 		return false, errors.New("stage guest engine proxy")
 	}
 	defer func() { _ = os.Remove(staged) }()
-	run := func(args ...string) error {
+	run := func(ctx context.Context, args ...string) error {
 		return exec.CommandContext(ctx, "/usr/bin/sudo", append([]string{"-n"}, args...)...).Run() // #nosec G204 -- Fixed argument arrays; no shell.
 	}
-	if run("/usr/bin/install", "-D", "-m", "0644", staged, engineDropIn) == nil &&
-		run("/usr/bin/systemctl", "daemon-reload") == nil &&
-		run("/usr/bin/systemctl", "restart", "docker.service") == nil {
+	setup, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ok := run(setup, "/usr/bin/install", "-D", "-m", "0644", staged, engineDropIn) == nil &&
+		run(setup, "/usr/bin/systemctl", "daemon-reload") == nil &&
+		run(setup, "/usr/bin/systemctl", "restart", "docker.service") == nil
+	cancel()
+	if ok {
 		return true, nil
 	}
-	_ = run("/usr/bin/rm", "-f", engineDropIn)
-	_ = run("/usr/bin/systemctl", "daemon-reload")
-	_ = run("/usr/bin/systemctl", "restart", "docker.service")
-	return false, errors.New("configure guest engine proxy")
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+	defer cancel()
+	if run(rollback, "/usr/bin/rm", "-f", engineDropIn) == nil &&
+		run(rollback, "/usr/bin/systemctl", "daemon-reload") == nil &&
+		run(rollback, "/usr/bin/systemctl", "restart", "docker.service") == nil &&
+		exec.CommandContext(rollback, "/usr/bin/systemctl", "is-active", "--quiet", "docker.service").Run() == nil {
+		return false, errors.New("configure guest engine proxy")
+	}
+	return false, ErrEngineUnavailable
 }
