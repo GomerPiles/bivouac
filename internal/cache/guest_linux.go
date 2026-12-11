@@ -23,6 +23,9 @@ func guestTrust(ctx context.Context, caFile string) ([]byte, error) {
 
 const engineDropIn = "/etc/systemd/system/docker.service.d/bivouac-cache.conf"
 
+// engineSocket pins probes to this guest's daemon, whatever context is set.
+const engineSocket = "unix:///var/run/docker.sock"
+
 // guestEngine gives the disposable guest's Docker daemon the bridge as its
 // HTTPS proxy. The daemon reads proxy settings only at start, so it restarts;
 // it trusts the root that cache setup already added to the system bundle. A
@@ -51,7 +54,7 @@ func guestEngine(ctx context.Context, dir string, unit []byte, endpoint string) 
 		run(setup, "/usr/bin/systemctl", "restart", "docker.service") == nil
 	if ok {
 		// The effective settings are compared, never logged.
-		out, err := exec.CommandContext(setup, "/usr/bin/sudo", "-n", "/usr/bin/docker", "info", "--format", "{{.HTTPSProxy}}\n{{.NoProxy}}").Output() // #nosec G204 -- Fixed argument array; no shell.
+		out, err := exec.CommandContext(setup, "/usr/bin/sudo", "-n", "/usr/bin/docker", "--host", engineSocket, "info", "--format", "{{.HTTPSProxy}}\n{{.NoProxy}}").Output() // #nosec G204 -- Fixed argument array; no shell.
 		ok = err == nil && engineProxied(string(out), endpoint)
 	}
 	cancel()
@@ -63,7 +66,7 @@ func guestEngine(ctx context.Context, dir string, unit []byte, endpoint string) 
 	if run(rollback, "/usr/bin/rm", "-f", engineDropIn) == nil &&
 		run(rollback, "/usr/bin/systemctl", "daemon-reload") == nil &&
 		run(rollback, "/usr/bin/systemctl", "restart", "docker.service") == nil &&
-		run(rollback, "/usr/bin/docker", "info", "--format", "{{.ID}}") == nil { // The API answers.
+		run(rollback, "/usr/bin/docker", "--host", engineSocket, "info", "--format", "{{.ID}}") == nil { // The local API answers.
 		return false, errors.New("configure guest engine proxy")
 	}
 	return false, ErrEngineUnavailable

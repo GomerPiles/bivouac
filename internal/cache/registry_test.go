@@ -121,7 +121,7 @@ func TestRegistryBlobsAreCachedByDigestAndAuthorizedUpstream(t *testing.T) {
 		}
 	}
 	// A ping, a token and a manifest pass upstream uncounted.
-	for _, path := range []string{"/v2/", "/token?scope=repository:org/one:pull", "/v2/org/one/manifests/latest"} {
+	for _, path := range []string{"/v2/", "/token?scope=repository:org/one:pull", "/v2/org/one/manifests/latest", "/v2/org/blobs/manifests/latest"} {
 		req, _ := http.NewRequest(http.MethodGet, "https://ghcr.io"+path, nil)
 		if response, err := client.Do(req); err != nil {
 			t.Fatal(err)
@@ -366,6 +366,8 @@ func TestGuestEngineProxyMustCoverBothRegistries(t *testing.T) {
 		endpoint + "\n127.0.0.1,localhost,192.0.2.1\n": true,
 		endpoint + "\n": true,
 		endpoint + "\nexample.com,ghcr.io.example\n": true,
+		endpoint + "\nghcr.io:8443,.ghcr.io\n":       true, // Another port; subdomains only.
+		endpoint + "\nghcr\u3002io\n":                false,
 		"http://127.0.0.1:9\n127.0.0.1\n":            false,
 		"\n\n":                                       false,
 		endpoint + "\n127.0.0.1,ghcr.io\n":           false,

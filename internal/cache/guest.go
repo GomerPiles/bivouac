@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"golang.org/x/net/http/httpproxy"
 	"time"
 )
 
@@ -175,26 +177,16 @@ func engineProxyUnit(endpoint, bypass string) ([]byte, error) {
 }
 
 // engineProxied reports whether docker info's effective HTTPS proxy (first
-// line) is endpoint and its effective NO_PROXY (second line) leaves both
-// registries on it. daemon.json or flags can override the drop-in.
+// line) and NO_PROXY (second line) send both registries through endpoint,
+// using Go's own proxy matching, as dockerd does. daemon.json or flags can
+// override the drop-in.
 func engineProxied(info, endpoint string) bool {
 	proxy, bypass, _ := strings.Cut(strings.TrimSpace(info), "\n")
-	if strings.TrimSpace(proxy) != endpoint {
-		return false
-	}
-	for _, rule := range strings.Split(strings.ToLower(bypass), ",") {
-		rule = strings.TrimSpace(rule)
-		if rule == "*" {
+	choose := (&httpproxy.Config{HTTPSProxy: strings.TrimSpace(proxy), NoProxy: strings.TrimSpace(bypass)}).ProxyFunc()
+	for _, registry := range registryHosts() {
+		chosen, err := choose(&url.URL{Scheme: "https", Host: registry})
+		if err != nil || chosen == nil || chosen.String() != endpoint {
 			return false
-		}
-		if host, _, err := net.SplitHostPort(rule); err == nil {
-			rule = host
-		}
-		rule = strings.TrimPrefix(strings.TrimPrefix(rule, "*"), ".")
-		for _, registry := range registryHosts() {
-			if rule != "" && (registry == rule || strings.HasSuffix(registry, "."+rule)) {
-				return false
-			}
 		}
 	}
 	return true

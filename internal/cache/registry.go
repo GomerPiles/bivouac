@@ -53,15 +53,20 @@ func registryRedirect(r *http.Request, via []*http.Request) error {
 // registry's own answer shows that this repository grants the digest.
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-// blobGET reports whether r is a GET for a registry blob, cacheable or not.
-// The image counters cover exactly these requests.
+// blobGET reports whether r is a GET on the registry route
+// /v2/<name>/blobs/<algorithm>:<digest>, cacheable or not. The image counters
+// cover exactly these requests.
 func blobGET(r *http.Request) bool {
 	if r.Method != http.MethodGet || !registryHost(strings.ToLower(r.URL.Hostname())) {
 		return false
 	}
 	path := r.URL.Path
 	i := strings.LastIndex(path, "/blobs/")
-	return strings.HasPrefix(path, "/v2/") && i > len("/v2")
+	if !strings.HasPrefix(path, "/v2/") || i <= len("/v2") {
+		return false
+	}
+	algorithm, digest, ok := strings.Cut(path[i+len("/blobs/"):], ":")
+	return ok && algorithm != "" && digest != "" && !strings.Contains(digest, "/")
 }
 
 // blobDigest returns the lowercase hex SHA-256 named by a plain registry blob
