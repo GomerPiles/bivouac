@@ -131,17 +131,20 @@ func TestCacheConfiguration(t *testing.T) {
 	if explicit, err := Parse([]byte(good + "listen = \"127.0.0.1:8443\"\n")); err != nil || explicit.Cache.Listen != "127.0.0.1:8443" {
 		t.Fatalf("explicit listen not kept: %v", err)
 	}
-	if cfg.Cache.StoreUploads {
-		t.Fatal("upload storage must be opt-in")
+	if !cfg.Cache.StoreUploads || !cfg.Cache.ReleaseProxy {
+		t.Fatalf("vz cache defaults = %+v, want upload storage and release proxy on", cfg.Cache)
 	}
-	if _, err = Parse([]byte(good + "store_uploads = true\n")); err != nil {
-		t.Fatal("enabled upload storage rejected", err)
+	if off, err := Parse([]byte(good + "store_uploads = false\nrelease_proxy = false\n")); err != nil || off.Cache.StoreUploads || off.Cache.ReleaseProxy {
+		t.Fatalf("explicit off not kept: %v", err)
 	}
-	if cfg.Cache.ReleaseProxy {
-		t.Fatal("release interception must be opt-in")
+	if bare, err := Parse([]byte(Example)); err != nil || !bare.Cache.Enabled || !bare.Cache.ReleaseProxy || !bare.Cache.StoreUploads || bare.Cache.MaxGB != 20 {
+		t.Fatalf("omitted [cache] should enable every vz cache feature: %v", err)
 	}
-	if _, err = Parse([]byte(good + "release_proxy = true\n")); err != nil {
-		t.Fatal("enabled release proxy rejected", err)
+	if disabled, err := Parse([]byte(Example + "\n[cache]\nenabled = false\n")); err != nil || disabled.Cache.Enabled || disabled.Cache.ReleaseProxy || disabled.Cache.StoreUploads {
+		t.Fatalf("disabled cache kept features on: %v", err)
+	}
+	if hcs, err := Parse([]byte(hcsExample)); err != nil || !hcs.Cache.Enabled || !hcs.Cache.ReleaseProxy || hcs.Cache.StoreUploads {
+		t.Fatalf("HCS defaults must leave unvalidated upload storage off: %v", err)
 	}
 	for _, bad := range []Cache{{ReleaseProxy: true}, {StoreUploads: true}, {Enabled: true, GuestHost: "not-an-ip", Listen: "0.0.0.0:0", MaxGB: 4, MaxObjectMB: 512}, {Enabled: true, GuestHost: "192.168.64.1", Listen: "bad", MaxGB: 4, MaxObjectMB: 512}, {Enabled: true, GuestHost: "192.168.64.1", Listen: "0.0.0.0:0", MaxGB: 4, MaxObjectMB: 8192}} {
 		cfg.Cache = bad

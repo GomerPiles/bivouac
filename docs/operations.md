@@ -1184,7 +1184,9 @@ and an owner-approved migration plan are complete.
 
 ## Optional transparent caching
 
-Caching is disabled by default. Darwin and Linux runners on macOS use guest-loopback HTTP
+Caching, the release proxy and upload storage are on by default when every
+provider is vz without containers; the block below spells them out, with
+smaller limits. Darwin and Linux runners on macOS use guest-loopback HTTP
 through a fixed cache-only virtual endpoint, with TLS and per-guest capabilities.
 VSOCK remains the port-announcement/lifetime transport; it carries no cache payloads:
 
@@ -1253,8 +1255,8 @@ on Linux. HCS Windows and Crosvm Linux guest adapters are implemented
 and validated for archive and release downloads. Upload validation remains as described above.
 `BIVOUAC_HOME` isolates a cache under that test home.
 
-To revert, finish work with `bivouac off --wait`, set `cache.enabled = false`,
-`cache.release_proxy = false` and `cache.store_uploads = false`, then restart in
+To turn caching off, finish work with `bivouac off --wait`, set
+`cache.enabled = false` (which also turns off the other two), then restart in
 the desired mode. To stop storing saves alone, set `store_uploads = false`. To
 keep Actions acceleration alone, leave `enabled = true` and set
 `release_proxy = false`.
