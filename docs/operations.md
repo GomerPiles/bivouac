@@ -144,11 +144,14 @@ cpu = 4
 memory_gb = 4
 ```
 
-Omit macOS slot, display, share and engine settings. To use your own image,
+Omit macOS slot, display, share and engine settings. Factory baselines record
+guest sudo; one built without it is stale. To use your own image,
 stage the helper and a verified runner archive as root-owned files in a
 disposable Ubuntu 24.04 ARM64 image, run `guest linux provision` as root with a
 `ProvisionRequest` (recipe, archive path, SHA-256) on stdin, shut down cleanly,
-and import with `--runner-dir /opt/actions-runner`. Run `doctor` and the
+and import with `--runner-dir /opt/actions-runner` (add `--sudo` only if the
+runner user has passwordless sudo; without it the guest gets archive caching
+only). Run `doctor` and the
 isolated Linux fixture before using any new baseline.
 
 **Startup timing:** `startup stage` records carry provider, guest, `stage`,
@@ -326,7 +329,9 @@ For Linux guests set `BIVOUAC_EXE`, `BIVOUAC_LINUX_HELPER`,
 `BIVOUAC_VZ_LINUX_BASELINE` and `BIVOUAC_VZ_CAPACITY_CONFIRMED=1`:
 `TestRealLinuxGuest` checks two recorded clones for virtual DNS, public access,
 host-listener denial and privileged-container isolation, and registers no
-runner. `TestRealLinuxBootTiming` with `BIVOUAC_VZ_BOOT_BASELINES`
+runner. With guest sudo it also fetches a public GitHub release through the
+release bridge with curl, Python and Git default trust and expects a local
+hit. `TestRealLinuxBootTiming` with `BIVOUAC_VZ_BOOT_BASELINES`
 (comma-separated) times interleaved fresh clones (`BIVOUAC_VZ_BOOT_ROUNDS`,
 default 5; `BIVOUAC_VZ_BOOT_DIAG=1` adds systemd milestones).
 

@@ -192,6 +192,16 @@ func engineProxied(info, endpoint string) bool {
 	return true
 }
 
+// engineProbe is the argv of one `docker info` read of the guest daemon at
+// host: direct for a user who can reach the socket, otherwise through sudo.
+func engineProbe(direct bool, host, format string) []string {
+	argv := []string{"/usr/bin/docker", "--host", host, "info", "--format", format}
+	if direct {
+		return argv
+	}
+	return append([]string{"/usr/bin/sudo", "-n"}, argv...)
+}
+
 // MergeEnvironment replaces each supplied key; Windows keys are case-insensitive.
 func MergeEnvironment(existing, added []string) []string {
 	var result []string

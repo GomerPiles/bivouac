@@ -442,7 +442,9 @@ manifest records; `doctor` and `image inspect` warn when config differs.
   GiB, default 64) outside the daemon budget. Provisioning uses factory-only
   media and emits a bounded receipt and pinned direct-boot artifacts. A
   disposable clone proves cold boot without factory disks before publication.
-  Admission checks recipe, agent, helper and boot pins.
+  The runner user has passwordless sudo, as on hosted runners, so the manifest
+  records the sudo contract and grants carry release-proxy authority.
+  Admission checks recipe, agent, helper and boot pins and the sudo contract.
   See `internal/vzbuild` and `internal/provider/vz/linux.go`.
 - **Profiles.** Linux masks background units, preserving package management,
   Docker, networking and the agent. macOS prepares an APFS clone with the

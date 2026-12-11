@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func guestTrust(ctx context.Context, caFile string) ([]byte, error) {
@@ -25,6 +27,9 @@ const engineDropIn = "/etc/systemd/system/docker.service.d/bivouac-cache.conf"
 
 // engineSocket pins probes to this guest's daemon, whatever context is set.
 const engineSocket = "unix:///var/run/docker.sock"
+
+// engineSocketPath is engineSocket's file.
+const engineSocketPath = "/var/run/docker.sock"
 
 // guestEngine gives the disposable guest's Docker daemon the bridge as its
 // HTTPS proxy. The daemon reads proxy settings only at start, so it restarts;
@@ -46,6 +51,13 @@ func guestEngine(ctx context.Context, dir string, unit []byte, endpoint string) 
 	run := func(ctx context.Context, args ...string) error {
 		return exec.CommandContext(ctx, "/usr/bin/sudo", append([]string{"-n"}, args...)...).Run() // #nosec G204 -- Fixed argument arrays; no shell.
 	}
+	// Probes need only the API socket. A user in the docker group reaches it
+	// directly; sudo stays for images whose user is not in the group.
+	direct := unix.Access(engineSocketPath, unix.R_OK|unix.W_OK) == nil
+	probe := func(ctx context.Context, format string) *exec.Cmd {
+		argv := engineProbe(direct, engineSocket, format)
+		return exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- Fixed argument array; no shell.
+	}
 	// Setup and rollback together stay well inside the runner's readiness
 	// wait; an idle Docker restart takes seconds.
 	setup, cancel := context.WithTimeout(ctx, 45*time.Second)
@@ -54,7 +66,7 @@ func guestEngine(ctx context.Context, dir string, unit []byte, endpoint string) 
 		run(setup, "/usr/bin/systemctl", "restart", "docker.service") == nil
 	if ok {
 		// The effective settings are compared, never logged.
-		out, err := exec.CommandContext(setup, "/usr/bin/sudo", "-n", "/usr/bin/docker", "--host", engineSocket, "info", "--format", "{{.HTTPSProxy}}\n{{.NoProxy}}").Output() // #nosec G204 -- Fixed argument array; no shell.
+		out, err := probe(setup, "{{.HTTPSProxy}}\n{{.NoProxy}}").Output()
 		ok = err == nil && engineProxied(string(out), endpoint)
 	}
 	cancel()
@@ -66,7 +78,7 @@ func guestEngine(ctx context.Context, dir string, unit []byte, endpoint string) 
 	if run(rollback, "/usr/bin/rm", "-f", engineDropIn) == nil &&
 		run(rollback, "/usr/bin/systemctl", "daemon-reload") == nil &&
 		run(rollback, "/usr/bin/systemctl", "restart", "docker.service") == nil &&
-		run(rollback, "/usr/bin/docker", "--host", engineSocket, "info", "--format", "{{.ID}}") == nil { // The local API answers.
+		probe(rollback, "{{.ID}}").Run() == nil { // The local API answers.
 		return false, errors.New("configure guest engine proxy")
 	}
 	return false, ErrEngineUnavailable

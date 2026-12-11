@@ -228,8 +228,9 @@ func (p *Provider) prepareLinux(ctx context.Context, name string) error {
 }
 
 // CheckLinuxFactoryGate adds capture-specific checks after ordinary readiness.
-// The guest must boot the pinned command line with cloud-init disabled and
-// prove the root filesystem grew to at least 90 percent of the disk.
+// The guest must boot the pinned command line with cloud-init disabled, give the
+// agent's user the passwordless sudo the manifest records, and prove the root
+// filesystem grew to at least 90 percent of the disk.
 func CheckLinuxFactoryGate(ctx context.Context, exec LinuxExecutor, cfg linuxguest.GuestConfig, helper string, diskBytes int64, cmdline string) error {
 	exec = boundedLinuxExec(exec)
 	if err := PrepareLinuxGuest(ctx, exec, cfg, helper); err != nil {
@@ -241,6 +242,9 @@ func CheckLinuxFactoryGate(ctx context.Context, exec LinuxExecutor, cfg linuxgue
 	}
 	if _, err := exec(ctx, []string{"/usr/bin/test", "-f", "/etc/cloud/cloud-init.disabled"}, nil, 128); err != nil {
 		return errors.New("cloud-init disabled marker is missing")
+	}
+	if _, err := exec(ctx, []string{"/usr/bin/sudo", "-n", "/usr/bin/true"}, nil, 128); err != nil {
+		return errors.New("agent user lacks passwordless sudo")
 	}
 	out, err = exec(ctx, []string{"/usr/bin/stat", "-f", "-c", "%S %b", "/"}, nil, 128)
 	if err != nil {
