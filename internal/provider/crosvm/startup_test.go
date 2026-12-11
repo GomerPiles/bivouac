@@ -48,7 +48,7 @@ func (f *startupFixture) Input(_ context.Context, _ string, args []string, input
 	if f.bad {
 		cfg.Name = "foreign"
 	}
-	return json.Marshal(GuestPreparation{Config: cfg, DNSReused: true, TotalMS: 1})
+	return json.Marshal(GuestPreparation{Config: cfg, DNSReused: true, BlockQueue: true, TotalMS: 1})
 }
 func TestPreparedHelperReuseAndFallback(t *testing.T) {
 	for _, kind := range []string{"match", "missing", "different", "transport", "bad-report"} {
@@ -98,13 +98,13 @@ func TestHelperFingerprintIsExactAndBounded(t *testing.T) {
 
 func TestPreparationReportRejectsMismatchAndUnprovenDNS(t *testing.T) {
 	want := GuestConfig{Name: "bivouac-linux-1234abcd", ControllerID: "controller", RunnerDir: "/opt/actions-runner", GPU: true}
-	r := GuestPreparation{Config: want, DNSReused: true, TotalMS: 1}
+	r := GuestPreparation{Config: want, DNSReused: true, BlockQueue: true, TotalMS: 1}
 	r.Config.BootID = "12345678-1234-1234-1234-123456789abc"
 	good, _ := json.Marshal(r)
 	if _, err := decodeGuestPreparation(good, want, true); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"identity", "negative", "overflow", "dns-contradiction", "dns-not-reused", "failed-stage"} {
+	for _, kind := range []string{"identity", "negative", "overflow", "dns-contradiction", "dns-not-reused", "failed-stage", "block-queue"} {
 		bad := r
 		switch kind {
 		case "identity":
@@ -117,6 +117,8 @@ func TestPreparationReportRejectsMismatchAndUnprovenDNS(t *testing.T) {
 			bad.DNSProfileChanged = true
 		case "dns-not-reused":
 			bad.DNSReused = false
+		case "block-queue":
+			bad.BlockQueue = false
 		case "failed-stage":
 			bad.FailedStage = 6
 			bad.DNSFailure = 8

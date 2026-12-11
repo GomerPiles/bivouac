@@ -20,7 +20,10 @@ import (
 
 const Policy = "public-ipv4-v1"
 const gpuOptions = "backend=gfxstream,context-types=gfxstream-vulkan,gles=false,egl=false,vulkan=true,surfaceless=true,external-blob=true,system-blob=true,pci-bar-size=1073741824,displays=[[hidden=true,mode=windowed[800,600]]]"
-const kernelOptions = "root=/dev/vda2 rw console=ttyS0,115200 net.ifnames=0 drm_kms_helper.fbdev_emulation=0"
+
+// One eight-entry virtio-blk queue bounds the guest requests waiting behind
+// Crosvm's serialized QCOW host path; guest preparation tunes the rest.
+const kernelOptions = "root=/dev/vda2 rw console=ttyS0,115200 net.ifnames=0 drm_kms_helper.fbdev_emulation=0 virtio_blk.num_request_queues=1 virtio_blk.queue_depth=8"
 
 // Options select pinned local tools and an immutable generic baseline.
 // No arbitrary launch arguments, host shares, project setup or credentials.
@@ -213,7 +216,7 @@ func Launch(o Options, r Record) (args []string, environment []string, err error
 		return nil, nil, provider.ErrNotOwned
 	}
 	args = []string{"--log-level", "error", "run-mp", "--hypervisor", "whpx", "--name", r.Name, "--cpus", "num-cores=" + strconv.Itoa(r.CPU), "--mem", "size=" + strconv.Itoa(r.MemoryMB),
-		"--block", r.Disk, "--initrd", o.Initrd, "--serial", "type=file,path=" + filepath.Join(r.Directory, "serial.log") + ",num=1,console=true,stdin=false", "--params", kernelOptions}
+		"--block", r.Disk + ",write-through=true", "--initrd", o.Initrd, "--serial", "type=file,path=" + filepath.Join(r.Directory, "serial.log") + ",num=1,console=true,stdin=false", "--params", kernelOptions}
 	if r.GPU {
 		args = append(args, "--gpu", gpuOptions)
 	}

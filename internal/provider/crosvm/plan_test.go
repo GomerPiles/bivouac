@@ -35,7 +35,7 @@ func TestLaunchHasOnlyOwnedDiskAndMandatoryPublicPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(args, r.Disk) || !slices.Contains(args, gpuOptions) || !slices.Contains(environment, "BIVOUAC_SLIRP_POLICY="+Policy) {
+	if !slices.Contains(args, r.Disk+",write-through=true") || !slices.Contains(args, gpuOptions) || !slices.Contains(environment, "BIVOUAC_SLIRP_POLICY="+Policy) {
 		t.Fatal("missing fixed isolation/GPU fields")
 	}
 	for _, argument := range args {
