@@ -158,7 +158,11 @@ func (o *policyObservation) wellFormed() bool {
 
 func (o *policyObservation) verify(quiescence bool) error {
 	if missing := o.Defender.uncovered(); missing != 0 {
-		return fmt.Errorf("missing Defender root exclusion: fixed_volumes=%d uncovered=%d", o.Defender.FixedVolumes, missing)
+		var each strings.Builder
+		for _, e := range o.Defender.Exclusions {
+			fmt.Fprintf(&each, " [listed=%t exit=%d excluded=%t]", e.RootListed, e.CheckExit, e.Excluded)
+		}
+		return fmt.Errorf("missing Defender root exclusion: fixed_volumes=%d uncovered=%d%s", o.Defender.FixedVolumes, missing, each.String())
 	}
 	if b := o.Background; !b.SearchStopped || !b.SearchDisabled || !b.HighPerformance || !b.UTC {
 		return fmt.Errorf("required background controls failed: search_stopped=%t search_disabled=%t high_performance=%t utc=%t", b.SearchStopped, b.SearchDisabled, b.HighPerformance, b.UTC)

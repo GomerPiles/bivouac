@@ -151,7 +151,12 @@ function Read-DefenderPolicy([string]$Mode,[bool]$Apply,[bool]$OfflineTamperWrit
  $tool=Get-DefenderTool $status.AMProductVersion
  $checks=@(foreach($root in $roots){
   # A descendant file avoids accepting an exclusion for only the root itself.
-  $check=Test-DefenderExclusion $tool $root
+  # The engine applies a new exclusion asynchronously; allow it to settle.
+  for($try=0;$try -lt 10;$try++){
+   $check=Test-DefenderExclusion $tool $root
+   if($check.excluded -or !$Apply){break}
+   Start-Sleep -Seconds 3
+  }
   $listed=@($prefs.ExclusionPath | Where-Object {$_ -and $_.TrimEnd('\') -ieq $root.TrimEnd('\')}).Count -gt 0
   @{root_listed=$listed;check_exit=$check.exit;excluded=$check.excluded}
  })

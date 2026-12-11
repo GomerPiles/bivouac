@@ -72,6 +72,7 @@ function Disable-ScheduledTask {param([Parameter(ValueFromPipeline)]$Task) proce
 function Get-DefenderTool($Version){'fixture'}
 function Get-WinEvent($FilterHashtable){if($FilterHashtable.Id -eq 5013){1;2}}
 function New-ExclusionProbe($Root){$Root+'bivouac-exclusion-check.tmp'}
+function Start-Sleep {}
 function Remove-Item {}
 function Invoke-ExclusionCheck($Tool,$Path){
  if($Tool -cne 'fixture' -or $Path -notlike '?:\bivouac-exclusion-check.tmp'){throw 'wrong exclusion check'}
