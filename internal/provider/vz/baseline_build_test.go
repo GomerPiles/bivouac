@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GomerPiles/bivouac/internal/guestagent"
 	"github.com/GomerPiles/bivouac/internal/linuxguest"
 	"github.com/GomerPiles/bivouac/internal/vm"
 	"github.com/GomerPiles/bivouac/internal/vzrecipe"
@@ -209,5 +210,32 @@ func TestSharedAgentWaitKeepsRunnerDeadline(t *testing.T) {
 	}
 	if err := WaitAgent(ctx, exec, nil, func() error { return nil }); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Readiness is observed about one poll after the agent answers, not at the
+// next step of a backoff schedule.
+func TestAgentWaitObservesReadinessPromptly(t *testing.T) {
+	start := time.Now()
+	ready := start.Add(350 * time.Millisecond)
+	probes := 0
+	exec := func(context.Context, []string, io.Reader, int) ([]byte, error) {
+		probes++
+		if time.Now().Before(ready) {
+			return nil, guestagent.ErrUnavailable
+		}
+		return nil, nil
+	}
+	if err := WaitAgent(context.Background(), exec, nil, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if late := time.Since(ready); late > agentPoll+150*time.Millisecond || probes < 3 {
+		t.Fatalf("readiness observed %s late after %d probes", late, probes)
+	}
+	done := make(chan struct{})
+	close(done)
+	unavailable := func(context.Context, []string, io.Reader, int) ([]byte, error) { return nil, guestagent.ErrUnavailable }
+	if err := WaitAgent(context.Background(), unavailable, done, func() error { return nil }); err == nil {
+		t.Fatal("stopped helper reported ready")
 	}
 }

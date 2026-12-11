@@ -80,10 +80,15 @@ func boundedLinuxExec(exec LinuxExecutor) LinuxExecutor {
 	}
 }
 
+// agentPoll is the wait between readiness probes. An unreachable agent fails
+// fast (no socket yet, or no guest vsock listener), so a short fixed interval
+// observes readiness within about one interval instead of quantizing it to a
+// backoff schedule.
+const agentPoll = 100 * time.Millisecond
+
 // WaitAgent is shared by runner readiness and the disposable factory gate.
 func WaitAgent(ctx context.Context, exec LinuxExecutor, done <-chan struct{}, exitError func() error) error {
 	exec = boundedLinuxExec(exec)
-	wait := 500 * time.Millisecond
 	for {
 		select {
 		case <-done:
@@ -100,14 +105,15 @@ func WaitAgent(ctx context.Context, exec LinuxExecutor, done <-chan struct{}, ex
 		if ctx.Err() == nil && !errors.Is(err, guestagent.ErrUnavailable) {
 			return fmt.Errorf("guest agent refused readiness: %w", err)
 		}
-		timer := time.NewTimer(wait)
+		timer := time.NewTimer(agentPoll)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
+		case <-done:
+			timer.Stop()
 		case <-timer.C:
 		}
-		wait = min(wait*2, 3*time.Second)
 	}
 }
 func checkLinuxIdentity(ctx context.Context, exec LinuxExecutor) error {
