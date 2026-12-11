@@ -176,7 +176,7 @@ run in hosted Ubuntu CI, not in local macOS checks.
 from the pinned qcow2 disk and runner archive, in an isolated home with no
 host installs: 9 min including downloads, 2 min with verified cached inputs.
 The NoCloud seed ran provisioning from its mounted ISO, the receipt disk carried
-the success receipt, and the fresh-NVRAM cold gate passed. With `vz.baseline`
+the success receipt, and the cold gate passed. With `vz.baseline`
 omitted, config resolved the default, `doctor` passed, and the Linux fixture
 (with cache) passed on two cold clones. SIGKILL of the builder mid-provisioning
 left its helper running; the next `--replace` build stopped it, removed and
@@ -198,6 +198,20 @@ apt-daily-upgrade and fwupd-refresh due within 25 min of boot. Docker and
 public HTTPS worked on the tuned clone. `image inspect` and `doctor` reported
 untuned, pre-profile and drifted profiles. Not run live: a scale-set job on a
 tuned Linux baseline.
+
+Factory Linux baselines boot the kernel directly. Built live in an isolated
+home (2 min 37 s with cached inputs), the Ubuntu kernel was exported, unpacked
+from zstd zboot and pinned without an initrd; the cold gate and the Linux
+fixture (with cache) passed on two cold clones. `TestRealLinuxBootTiming` timed
+eight interleaved rounds of fresh clones (4 CPUs, 4 GiB, loaded host) of the
+same disk booted by EFI and directly: start to agent median 3.91 s
+(3.78–4.85) for EFI and 2.34 s (2.23–2.98) direct. The guest reported 0.12 s
+kernel and 1.6 s userspace; the agent waits on Docker. The previous code
+reported 6.6 s for EFI because its agent backoff polled at 0.5/1.5/3.5/6.5 s;
+readiness now polls every 100 ms. Without an RTC the guest clock started at
+the baseline's shutdown time and broke the cache's TLS until the host time
+was passed on the command line. Not run live: a scale-set job on a direct-boot
+baseline. Existing Linux baselines are stale and need a `--replace` rebuild.
 
 ## Shared Linux runtime
 
