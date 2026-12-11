@@ -687,7 +687,8 @@ path fits `sun_path` whatever the name.
   manifest `boot` block selects `VZLinuxBootLoader`: the kernel (and initrd,
   if pinned) must be regular files, not links, matching their SHA-256 pins, and the kernel an arm64
   Image. Its command line is the pinned one plus `bivouac.clock=<host Unix
-  ms>`, since a direct boot has no RTC. Without `boot`, EFI boots `nvram.bin`;
+  ms>`, since a direct boot has no RTC. Like `disk.img`, the files must stay
+  unchanged until the framework has read them. Without `boot`, EFI boots `nvram.bin`;
   imported Linux baselines keep that fallback. It holds an fcntl lock on the
   manifest for the VM's life and reads the manifest only through it; the
   provider reads running state and the helper's PID from that lock. A

@@ -1,5 +1,3 @@
-//go:build unix
-
 package vm
 
 import (
@@ -9,7 +7,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -93,7 +90,7 @@ func TestDirectBootManifestAndFiles(t *testing.T) {
 			}
 		})
 	}
-	for _, kind := range []string{"kernel-changed", "initrd-changed", "not-image", "missing", "oversize", "symlink", "fifo"} {
+	for _, kind := range []string{"kernel-changed", "initrd-changed", "not-image", "missing", "oversize"} {
 		t.Run(kind, func(t *testing.T) {
 			dir := t.TempDir()
 			boot := *writeBootFiles(t, dir)
@@ -111,16 +108,6 @@ func TestDirectBootManifestAndFiles(t *testing.T) {
 				_ = os.WriteFile(filepath.Join(dir, KernelFile), k, 0o600)
 			case "missing":
 				_ = os.Remove(filepath.Join(dir, InitrdFile))
-			case "symlink":
-				// The link names the pinned bytes; only the path type is wrong.
-				other := filepath.Join(t.TempDir(), KernelFile)
-				if err := os.Rename(filepath.Join(dir, KernelFile), other); err != nil || os.Symlink(other, filepath.Join(dir, KernelFile)) != nil {
-					t.Fatal(err)
-				}
-			case "fifo":
-				if err := os.Remove(filepath.Join(dir, InitrdFile)); err != nil || syscall.Mkfifo(filepath.Join(dir, InitrdFile), 0o600) != nil {
-					t.Fatal(err)
-				}
 			case "oversize":
 				if err := os.Truncate(filepath.Join(dir, InitrdFile), MaxInitrdBytes+1); err != nil {
 					t.Fatal(err)

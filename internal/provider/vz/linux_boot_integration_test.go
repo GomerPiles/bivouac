@@ -178,7 +178,7 @@ func guestMilestones(ctx context.Context, p *Provider, name string) string {
 		}
 		value := "unknown"
 		if out, err := p.output(ctx, name, argv, nil); err == nil {
-			if us, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); err == nil && us >= 0 {
+			if us, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); err == nil && us >= 0 && us < int64(time.Hour/time.Microsecond) {
 				value = (time.Duration(us) * time.Microsecond).Round(time.Millisecond).String()
 			}
 		}

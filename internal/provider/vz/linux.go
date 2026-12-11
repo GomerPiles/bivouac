@@ -151,6 +151,10 @@ func checkLinuxClock(ctx context.Context, exec LinuxExecutor) error {
 		before := time.Now()
 		out, err := exec(ctx, []string{"/usr/bin/date", "+%s%3N"}, nil, 128)
 		after := time.Now()
+		// A host clock step during the probe makes the wall interval wrong.
+		if step := after.Round(0).Sub(before.Round(0)) - after.Sub(before); step > 10*time.Millisecond || step < -10*time.Millisecond {
+			continue
+		}
 		ms, parseErr := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
 		if err != nil || parseErr != nil {
 			return errors.New("cannot read the Linux guest clock")
@@ -161,10 +165,10 @@ func checkLinuxClock(ctx context.Context, exec LinuxExecutor) error {
 		}
 		// Off by more than the skew plus the round trip is decided either way.
 		if guest.Before(before.Add(-maxClockSkew)) || guest.After(after.Add(maxClockSkew)) {
-			break
+			return errors.New("linux guest clock differs from the host's by more than 5 s")
 		}
 	}
-	return errors.New("linux guest clock differs from the host's by more than 5 s")
+	return errors.New("linux guest clock probe was too slow or unsteady to bound its skew")
 }
 
 // PrepareLinuxGuest verifies identity, pins the helper before execution and
