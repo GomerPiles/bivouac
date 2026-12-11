@@ -71,6 +71,8 @@ func readCounters() (counters, error) {
 	if err != nil {
 		return counters{}, errors.New("physical memory capacity unavailable")
 	}
+	// Available means free plus inactive pages. Activity Monitor's memory
+	// pressure is a different metric.
 	return darwinCounters(ticks[:processors*4], total, uint64(memory[0])+uint64(memory[2]), uint64(page.value))
 }
 

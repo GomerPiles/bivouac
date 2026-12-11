@@ -228,7 +228,8 @@ func (p *Provider) prepareLinux(ctx context.Context, name string) error {
 }
 
 // CheckLinuxFactoryGate adds capture-specific checks after ordinary readiness.
-// The guest must have booted the candidate's pinned kernel command line.
+// The guest must boot the pinned command line with cloud-init disabled and
+// prove the root filesystem grew to at least 90 percent of the disk.
 func CheckLinuxFactoryGate(ctx context.Context, exec LinuxExecutor, cfg linuxguest.GuestConfig, helper string, diskBytes int64, cmdline string) error {
 	exec = boundedLinuxExec(exec)
 	if err := PrepareLinuxGuest(ctx, exec, cfg, helper); err != nil {

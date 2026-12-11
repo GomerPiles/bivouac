@@ -20,7 +20,10 @@ import (
 // Label is the LaunchAgent identifier.
 const Label = "com.gomerpiles.bivouac"
 
-// plistTemplate escapes every value as XML character data.
+// plistTemplate escapes every value as XML character data. It sets
+// ProcessType=Interactive to avoid Background throttling of VM children, which
+// can cause missed guest-agent deadlines.
+// AbandonProcessGroup leaves helpers alive for adoption after a crash.
 var plistTemplate = template.Must(template.New("plist").Funcs(template.FuncMap{"xml": xmlText}).Parse(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">

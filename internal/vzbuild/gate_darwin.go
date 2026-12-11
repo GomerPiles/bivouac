@@ -27,6 +27,9 @@ func (b *gateOutput) Write(p []byte) (int, error) {
 	}
 	return b.Buffer.Write(p)
 }
+
+// coldGate boots a disposable clone without the provisioning disks so final
+// readiness proves the published disk and boot pins on their own.
 func coldGate(ctx context.Context, f *factory, exe, name string, rec factoryRecord, hash string, diskBytes int64, network config.VZNetwork) (result error) {
 	socket, err := f.store.SocketPath(name)
 	if err != nil {
