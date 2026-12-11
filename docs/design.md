@@ -685,7 +685,7 @@ path fits `sun_path` whatever the name.
   rootless network for managed guests, entropy, balloon, vsock; keyboard and
   pointer for Darwin runner guests; no console, audio, or clipboard). A
   manifest `boot` block selects `VZLinuxBootLoader`: the kernel (and initrd,
-  if pinned) must match its SHA-256 pins and the kernel must be an arm64
+  if pinned) must be regular files, not links, matching their SHA-256 pins, and the kernel an arm64
   Image. Its command line is the pinned one plus `bivouac.clock=<host Unix
   ms>`, since a direct boot has no RTC. Without `boot`, EFI boots `nvram.bin`;
   imported Linux baselines keep that fallback. It holds an fcntl lock on the
@@ -820,7 +820,7 @@ factory identity/isolation checks. It requires disabled cloud-init and root
 filesystem size at least 90% of the disk, then is force-stopped and deleted;
 the candidate never boots again. Fsynced exclusive rename publishes it.
 Manifest provenance is structurally validated for retained-clone readability;
-new admission compares current recipe/agent/helper pins and gives an exact build
+new admission compares current recipe/agent/helper pins, requires boot pins, and gives an exact build
 command. Imports omit provenance. Replacement checks run before building and
 again under the daemon exclusive lock through `RENAME_SWAP` and retired cleanup.
 Old/new identities journaled before publication let recovery recognize either

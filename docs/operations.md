@@ -860,7 +860,7 @@ host-listener denial and privileged-container isolation. It never registers a
 GitHub runner. `TestRealLinuxBootTiming` with `BIVOUAC_VZ_BOOT_BASELINES`
 (comma-separated) times interleaved fresh clones of each from start to agent
 and to readiness (`BIVOUAC_VZ_BOOT_ROUNDS`, default 5;
-`BIVOUAC_VZ_BOOT_DIAG=1` logs the guest's systemd timing). Tests and
+`BIVOUAC_VZ_BOOT_DIAG=1` adds the guest's systemd milestones). Tests and
 cross-builds do not establish these live gates.
 
 **Startup timing.** The daemon writes `startup stage`

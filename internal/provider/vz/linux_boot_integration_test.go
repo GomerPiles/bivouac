@@ -99,7 +99,11 @@ func summarize(d []time.Duration) string {
 	for i, v := range d {
 		parts[i] = v.Round(time.Millisecond).String()
 	}
-	return "median " + s[len(s)/2].Round(time.Millisecond).String() + " min " + s[0].Round(time.Millisecond).String() + " max " + s[len(s)-1].Round(time.Millisecond).String() + " [" + strings.Join(parts, " ") + "]"
+	median := s[len(s)/2]
+	if len(s)%2 == 0 {
+		median = (s[len(s)/2-1] + s[len(s)/2]) / 2
+	}
+	return "median " + median.Round(time.Millisecond).String() + " min " + s[0].Round(time.Millisecond).String() + " max " + s[len(s)-1].Round(time.Millisecond).String() + " [" + strings.Join(parts, " ") + "]"
 }
 
 // bootOnce records the clone before creating it and deletes it only after
@@ -153,20 +157,32 @@ func bootOnce(t *testing.T, ctx context.Context, p *Provider, records *state.Sto
 	ready = time.Since(start)
 	t.Logf("round %d %s: clone %s, start to agent %s, start to ready %s", round+1, baseline, cloned.Round(time.Millisecond), agent.Round(time.Millisecond), ready.Round(time.Millisecond))
 	if os.Getenv("BIVOUAC_VZ_BOOT_DIAG") == "1" {
-		for _, argv := range [][]string{
-			{"cat", "/proc/cmdline"},
-			{"sh", "-c", "date -u; timedatectl; ls /dev/rtc* /sys/class/rtc 2>&1; dmesg 2>&1 | grep -i -E 'rtc|clock|time' | head -20; cat /sys/devices/system/clocksource/clocksource0/current_clocksource"},
-			{"systemd-analyze", "time"},
-			{"systemd-analyze", "critical-chain", "bivouac-guest-agent.service"},
-			{"systemd-analyze", "blame", "--no-pager"},
-			{"sh", "-c", "ls -l /boot; grep -E '^CONFIG_(VIRTIO_BLK|VIRTIO_PCI|EXT4_FS|EFI_ZBOOT|VSOCKETS|VIRTIO_VSOCKETS|VIRTIO_NET|KERNEL_[A-Z0-9]+|RD_[A-Z0-9]+)=' /boot/config-$(uname -r); cat /etc/fstab; findmnt -no SOURCE,UUID,PARTUUID /; systemctl cat bivouac-guest-agent.service; cat /etc/initramfs-tools/initramfs.conf | grep -v '^#'"},
-		} {
-			out, err := p.output(ctx, name, argv, nil)
-			if len(out) > 6000 {
-				out = out[:6000]
-			}
-			t.Logf("%s %s:\n%s (err %v)", baseline, strings.Join(argv, " "), out, err)
-		}
+		t.Logf("round %d %s: guest milestones since kernel start: %s", round+1, baseline, guestMilestones(ctx, p, name))
 	}
 	return agent, ready
+}
+
+// guestMilestones reports only systemd's monotonic activation times, parsed
+// as numbers, so no guest text reaches the test log.
+func guestMilestones(ctx context.Context, p *Provider, name string) string {
+	var parts []string
+	for _, probe := range []struct{ label, unit, property string }{
+		{"userspace", "", "UserspaceTimestampMonotonic"},
+		{"docker", "docker.service", "ActiveEnterTimestampMonotonic"},
+		{"agent", "bivouac-guest-agent.service", "ActiveEnterTimestampMonotonic"},
+		{"finish", "", "FinishTimestampMonotonic"},
+	} {
+		argv := []string{"/usr/bin/systemctl", "show", "--value", "--property=" + probe.property}
+		if probe.unit != "" {
+			argv = append(argv, probe.unit)
+		}
+		value := "unknown"
+		if out, err := p.output(ctx, name, argv, nil); err == nil {
+			if us, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); err == nil && us >= 0 {
+				value = (time.Duration(us) * time.Microsecond).Round(time.Millisecond).String()
+			}
+		}
+		parts = append(parts, probe.label+" "+value)
+	}
+	return strings.Join(parts, ", ")
 }

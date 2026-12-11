@@ -204,8 +204,8 @@ home (2 min 37 s with cached inputs), the Ubuntu kernel was exported, unpacked
 from zstd zboot and pinned without an initrd; the cold gate and the Linux
 fixture (with cache) passed on two cold clones. `TestRealLinuxBootTiming` timed
 eight interleaved rounds of fresh clones (4 CPUs, 4 GiB, loaded host) of the
-same disk booted by EFI and directly: start to agent median 3.91 s
-(3.78–4.85) for EFI and 2.34 s (2.23–2.98) direct. The guest reported 0.12 s
+same disk booted by EFI and directly: start to agent median 3.90 s
+(3.78–4.85) for EFI and 2.30 s (2.23–2.98) direct. The guest reported 0.12 s
 kernel and 1.6 s userspace; the agent waits on Docker. The previous code
 reported 6.6 s for EFI because its agent backoff polled at 0.5/1.5/3.5/6.5 s;
 readiness now polls every 100 ms. Without an RTC the guest clock started at
