@@ -131,6 +131,9 @@ func TestCaptureBootPinsUncompressedKernelAndInitrd(t *testing.T) {
 		"truncated-gzip": {func() []byte { z := gzipped(t, image); return z[:len(z)/2] }(), nil},
 		"kernel-pin":     {gzipped(t, image), func(h *linuxguest.BootExport) { h.KernelSHA256 = hexSum([]byte("other")) }},
 		"initrd-pin":     {gzipped(t, image), func(h *linuxguest.BootExport) { h.InitrdSHA256 = hexSum([]byte("other")) }},
+		"unused-initrd-pin": {gzipped(t, image), func(h *linuxguest.BootExport) {
+			h.RootBuiltin, h.InitrdSHA256 = true, hexSum([]byte("other"))
+		}},
 		"oversize-image": {gzipped(t, arm64Image(vm.MaxKernelBytes+1)), nil},
 	} {
 		t.Run(name, func(t *testing.T) {

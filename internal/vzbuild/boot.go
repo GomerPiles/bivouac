@@ -77,14 +77,22 @@ func captureBoot(export, dir string) (*vm.LinuxBoot, error) {
 		return nil, err
 	}
 	boot := &vm.LinuxBoot{KernelSHA256: hex.EncodeToString(kernelSum[:]), CommandLine: bootCommandLine(header)}
+	// The export must match its header even when the initrd goes unused.
+	h := sha256.New()
+	initrd := io.TeeReader(io.NewSectionReader(f, header.InitrdOffset(), header.InitrdSize), h)
+	if header.RootBuiltin {
+		_, err = io.Copy(io.Discard, initrd)
+	} else {
+		err = writeNew(filepath.Join(dir, vm.InitrdFile), initrd)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if hex.EncodeToString(h.Sum(nil)) != header.InitrdSHA256 {
+		return nil, errors.New("boot export initrd differs from its header")
+	}
 	if !header.RootBuiltin {
-		h := sha256.New()
-		if err := writeNew(filepath.Join(dir, vm.InitrdFile), io.TeeReader(io.NewSectionReader(f, header.InitrdOffset(), header.InitrdSize), h)); err != nil {
-			return nil, err
-		}
-		if boot.InitrdSHA256 = hex.EncodeToString(h.Sum(nil)); boot.InitrdSHA256 != header.InitrdSHA256 {
-			return nil, errors.New("boot export initrd differs from its header")
-		}
+		boot.InitrdSHA256 = header.InitrdSHA256
 	}
 	return boot, vm.ValidCommandLine(boot.CommandLine)
 }

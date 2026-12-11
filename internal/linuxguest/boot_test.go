@@ -75,7 +75,7 @@ func TestBootExportHeaderRoundTripAndLayout(t *testing.T) {
 			}
 		})
 	}
-	for _, kind := range []string{"no-newline", "trailing", "unknown-field", "second-value"} {
+	for _, kind := range []string{"no-newline", "trailing", "unknown-field", "second-value", "duplicate-key", "spacing"} {
 		t.Run(kind, func(t *testing.T) {
 			block, _ := bootExportFixture().encode()
 			line := block[:bytes.IndexByte(block, '\n')]
@@ -87,6 +87,13 @@ func TestBootExportHeaderRoundTripAndLayout(t *testing.T) {
 			case "unknown-field":
 				block = make([]byte, bootExportHeader)
 				copy(block, append(append(line[:len(line)-1:len(line)-1], []byte(`,"init":"/bin/sh"}`)...), '\n'))
+			case "duplicate-key":
+				// The decoder keeps the last value; the guest never writes two.
+				block = make([]byte, bootExportHeader)
+				copy(block, append(append([]byte(`{"release":"x",`), line[1:]...), '\n'))
+			case "spacing":
+				block = make([]byte, bootExportHeader)
+				copy(block, append(append([]byte(`{ `), line[1:]...), '\n'))
 			case "second-value":
 				block = make([]byte, bootExportHeader)
 				copy(block, append(append(append([]byte{}, line...), []byte(" {}")...), '\n'))

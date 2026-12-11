@@ -131,5 +131,10 @@ func DecodeBootExport(disk io.ReaderAt, size int64) (BootExport, error) {
 	if d.Decode(&b) != nil || d.Decode(new(any)) != io.EOF {
 		return BootExport{}, errors.New("invalid boot export header")
 	}
-	return b, b.validate()
+	// Only the guest's exact encoding is accepted: no duplicate keys, other
+	// field order or spacing.
+	if canonical, err := b.encode(); err != nil || !bytes.Equal(canonical, block) {
+		return BootExport{}, errors.New("invalid boot export header")
+	}
+	return b, nil
 }
