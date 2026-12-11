@@ -13,8 +13,11 @@ import (
 )
 
 func TestRunnerTaskRegistrationXML(t *testing.T) {
-	start, end := strings.Index(guestSetup, "# Fixed XML"), strings.Index(guestSetup, "$step=60;")
-	if start < 0 || end <= start {
+	start := strings.Index(guestSetup, "# Fixed XML")
+	registration := "Register-RunnerTask $runnerXml"
+	runnerCall := strings.Index(guestSetup, registration)
+	end := runnerCall + len(registration)
+	if start < 0 || runnerCall <= start {
 		t.Fatal("registration block unavailable")
 	}
 	// TASK_CREATE|TASK_DONT_ADD_PRINCIPAL_ACE with an interactive-token logon;
@@ -23,7 +26,6 @@ func TestRunnerTaskRegistrationXML(t *testing.T) {
 		t.Fatal("runner task registration may add a principal entry")
 	}
 	guardStart, guardEnd := strings.Index(guestSetup, "# Check both tasks"), strings.Index(guestSetup, "$principal=New-ScheduledTaskPrincipal")
-	runnerCall := strings.Index(guestSetup, "Register-RunnerTask $runnerXml")
 	if guardStart < 0 || guardEnd <= guardStart || guardEnd > strings.Index(guestSetup, "Register-ScheduledTask") || runnerCall < guardEnd {
 		t.Fatal("task prechecks do not precede both registrations")
 	}

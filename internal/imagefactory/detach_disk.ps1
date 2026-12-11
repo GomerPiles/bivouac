@@ -8,7 +8,7 @@ try{
  if($data.disk -cne (Join-Path $child 'disk.vhdx') -or $marker.build_id -cne $data.instance_id -or $marker.workspace -cne $child){exit 1}
  if((Get-Item -Force -LiteralPath $child).Attributes -band [IO.FileAttributes]::ReparsePoint){exit 1}
  $intents=$data.storage_intents|ConvertFrom-Json
- foreach($entry in @(@('disk.vhdx','child_attach'),@('source.vhdx','base_attach'),@('install.iso','iso_mount'))){
+ foreach($entry in @(@('disk.vhdx','child_attach'),@('base.vhdx','base_attach'),@('install.iso','iso_mount'))){
   $path=Join-Path $child $entry[0]
   if(!$intents.($entry[1])){continue}
   if(!(Test-Path -LiteralPath $path)){continue}
@@ -23,7 +23,7 @@ try{
      foreach($access in @($part.AccessPaths)){
       $owned=$false
       $paths=@()
-      if($entry[0] -eq 'source.vhdx'){
+      if($entry[0] -eq 'base.vhdx'){
        if($intents.windows_access){$paths+='base-windows'}
        if($intents.esp_access){$paths+='base-esp'}
       }else{

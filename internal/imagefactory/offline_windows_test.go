@@ -132,13 +132,8 @@ func TestAgentImageScripts(t *testing.T) {
 			t.Fatal("agent setup missing", token)
 		}
 	}
-	for _, token := range []string{"Remove-FixedService 'AppSandboxAgent'", "Remove-FixedService 'sshd'", "@('/x',$key.PSChildName", "Remove-BoundedTree 'C:\\ProgramData\\ssh'", "bivouac-hcs-ssh-hostkeys"} {
-		if !strings.Contains(guestSpecialize, token) {
-			t.Fatal("specialize removal missing", token)
-		}
-	}
 	for _, script := range []string{guestValidate, imageSanitize, validateEntry, sanitizeEntry} {
-		for _, token := range []string{"ssh", "appsandbox-agent", "gpu_query"} {
+		for _, token := range []string{"remove-windowscapability", "gpu_query"} {
 			if strings.Contains(strings.ToLower(script), token) {
 				t.Fatal("legacy operation remains", token)
 			}

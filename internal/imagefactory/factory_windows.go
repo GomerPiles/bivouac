@@ -228,7 +228,7 @@ func runFactory(ctx context.Context, c Config, log *slog.Logger) (result Manifes
 	if err = r.intent("child_attach", r.save); err != nil {
 		return Manifest{}, err
 	}
-	if err = vhd.CreateDiffVhd(r.disk(), filepath.Join(workspace, "source.vhdx"), 0); err != nil {
+	if err = vhd.CreateDiffVhd(r.disk(), filepath.Join(workspace, "base.vhdx"), 0); err != nil {
 		return Manifest{}, errors.New("cannot create owned differencing disk")
 	}
 	if err = r.intent("inspection_access", r.save); err != nil {
@@ -262,7 +262,7 @@ func runFactory(ctx context.Context, c Config, log *slog.Logger) (result Manifes
 		}
 		// Keep ownership records and the workspace directory private. Only the
 		// VM's payloads need grants; all are checked before any ACL changes.
-		paths := []string{r.disk(), filepath.Join(workspace, "source.vhdx"), filepath.Join(workspace, "vm.vmgs"), filepath.Join(workspace, "vm.vmrs"), filepath.Join(workspace, "setup-private"), filepath.Join(workspace, "setup-private", "setup.iso")}
+		paths := []string{r.disk(), filepath.Join(workspace, "base.vhdx"), filepath.Join(workspace, "vm.vmgs"), filepath.Join(workspace, "vm.vmrs"), filepath.Join(workspace, "setup-private"), filepath.Join(workspace, "setup-private", "setup.iso")}
 		for _, path := range paths {
 			if e = winhost.CheckProtected(path); e != nil {
 				return e
@@ -286,7 +286,7 @@ func runFactory(ctx context.Context, c Config, log *slog.Logger) (result Manifes
 	guardDone := make(chan struct{})
 	go func() { defer close(guardDone); watchResources(guardCtx, c, stopGuard) }()
 	defer func() { stopGuard(nil); <-guardDone }()
-	if err = phase("boot_and_validate", func() error {
+	if err = phase("guest_start", func() error {
 		var e error
 		r.NativeAttempted = true
 		if e = r.save(); e != nil {
@@ -324,24 +324,32 @@ func runFactory(ctx context.Context, c Config, log *slog.Logger) (result Manifes
 		if e = r.save(); e != nil {
 			return e
 		}
-		preparationStarted = true
-		// prepareUntilExit joins the watcher before returning, so exit is
-		// safe to read afterwards.
-		var exit hcs.ExitStatus
-		e = prepareUntilExit(guardCtx, func(ctx context.Context) error {
-			var err error
-			exit, err = system.WaitExit(ctx)
-			return err
-		}, func(ctx context.Context) error { return prepareGuest(ctx, c, r) })
-		if e != nil && exit.ExitType != "" {
-			e = errors.Join(e, fmt.Errorf("guest exit: type=%s status=0x%08x", exitTypeName(exit.ExitType), uint32(exit.Status))) // #nosec G115 -- HRESULT bit pattern.
-		}
-		return e
+		return nil
 	}); err != nil {
 		return Manifest{}, errors.Join(err, context.Cause(guardCtx))
 	}
-	if err = phase("clean_shutdown", func() error {
-		exit, e := system.WaitExit(guardCtx)
+	preparationStarted = true
+	setup := guestSetupSession{record: r, config: c, dial: guestagent.DialHvsock(r.RuntimeID), save: r.save}
+	if err := setup.transition("specialize", "started", 0); err != nil {
+		return Manifest{}, err
+	}
+	// A guest reset is in-place (StopOnReset is unset). The same HCS handle
+	// and runtime ID serve all setup phases. A system exit is always a failure
+	// before the explicit shutdown phase, including during the settle reboot.
+	var exit hcs.ExitStatus
+	err = prepareUntilExit(guardCtx, func(ctx context.Context) error {
+		var e error
+		exit, e = system.WaitExit(ctx)
+		return e
+	}, setup.prepare)
+	if err != nil {
+		if exit.ExitType != "" {
+			err = errors.Join(err, fmt.Errorf("guest exit: type=%s status=0x%08x", exitTypeName(exit.ExitType), uint32(exit.Status))) // #nosec G115 -- HRESULT bit pattern.
+		}
+		return Manifest{}, errors.Join(err, context.Cause(guardCtx))
+	}
+	if err = setup.shutdown(guardCtx, func(ctx context.Context) error {
+		exit, e := system.WaitExit(ctx)
 		if e != nil {
 			return e
 		}
@@ -350,7 +358,7 @@ func runFactory(ctx context.Context, c Config, log *slog.Logger) (result Manifes
 		}
 		system.Close()
 		system = nil
-		return waitAbsent(guardCtx, api, r.Name)
+		return waitAbsent(ctx, api, r.Name)
 	}); err != nil {
 		return Manifest{}, err
 	}
@@ -364,7 +372,7 @@ func runFactory(ctx context.Context, c Config, log *slog.Logger) (result Manifes
 		if e := buildCtx.Err(); e != nil {
 			return e
 		}
-		sourceSize, e := diskSize(filepath.Join(workspace, "source.vhdx"))
+		baseSize, e := diskSize(filepath.Join(workspace, "base.vhdx"))
 		if e != nil {
 			return e
 		}
@@ -372,7 +380,7 @@ func runFactory(ctx context.Context, c Config, log *slog.Logger) (result Manifes
 		if e != nil {
 			return e
 		}
-		space, e := admitSpace(c.ImageRoot, "publication", sourceSize, childSize, true)
+		space, e := admitSpace(c.ImageRoot, "publication", baseSize, childSize, true)
 		r.SpaceChecks = append(r.SpaceChecks, space)
 		if e != nil {
 			return e

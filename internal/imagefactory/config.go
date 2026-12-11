@@ -164,72 +164,42 @@ func GuestName(id string) (string, error) {
 func hashBytes(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
 type Inspection struct {
-	FailureStep           uint32                   `json:"failure_step"`
-	SystemHiveError       uint32                   `json:"system_hive_error"`
-	SoftwareHiveError     uint32                   `json:"software_hive_error"`
-	SystemSetupInProgress uint32                   `json:"system_setup_in_progress"`
-	OOBEInProgress        uint32                   `json:"oobe_in_progress"`
-	SetupPhase            uint32                   `json:"setup_phase"`
-	ImageStateKind        string                   `json:"image_state_kind"`
-	UnattendPointerKind   string                   `json:"unattend_pointer_kind"`
-	AnswerDirectoryEmpty  bool                     `json:"answer_directory_empty"`
-	PantherAnswerPresent  bool                     `json:"panther_answer_present"`
-	PantherAnswer         *AnswerFacts             `json:"panther_answer,omitempty"`
-	AgentPresent          bool                     `json:"agent_present"`
-	AgentSHA256           string                   `json:"agent_sha256,omitempty"`
-	AgentTaskPresent      bool                     `json:"agent_task_present"`
-	RunnerTaskPresent     bool                     `json:"runner_task_present"`
-	VDDPresent            *bool                    `json:"vdd_present,omitempty"`
-	RunnerState           string                   `json:"runner_state"`
-	RunnerResidue         map[string]RunnerResidue `json:"runner_residue"`
-	RunnerVersion         string                   `json:"runner_version,omitempty"`
-	BivouacPresent        bool                     `json:"bivouac_present"`
-	BivouacSubdirectories []string                 `json:"bivouac_subdirectories"`
-	GuestStatePresent     bool                     `json:"guest_state_present"`
-	SAMHiveError          uint32                   `json:"sam_hive_error"`
-	GuestUserExists       *bool                    `json:"guest_user_exists"`
-	GuestSetupStep        uint32                   `json:"guest_setup_step"`
-	GuestSetupFailed      bool                     `json:"guest_setup_failed"`
-	GuestSetupVideo       *SetupVideoStatus        `json:"guest_setup_video,omitempty"`
+	FailureStep               uint32                   `json:"failure_step"`
+	SystemHiveError           uint32                   `json:"system_hive_error"`
+	SoftwareHiveError         uint32                   `json:"software_hive_error"`
+	SystemSetupInProgress     uint32                   `json:"system_setup_in_progress"`
+	OOBEInProgress            uint32                   `json:"oobe_in_progress"`
+	SetupPhase                uint32                   `json:"setup_phase"`
+	ImageStateKind            string                   `json:"image_state_kind"`
+	UnattendPointerKind       string                   `json:"unattend_pointer_kind"`
+	AnswerDirectoryEmpty      bool                     `json:"answer_directory_empty"`
+	PantherAnswerPresent      bool                     `json:"panther_answer_present"`
+	PantherAnswer             *AnswerFacts             `json:"panther_answer,omitempty"`
+	AgentPresent              bool                     `json:"agent_present"`
+	AgentSHA256               string                   `json:"agent_sha256,omitempty"`
+	AgentTaskPresent          bool                     `json:"agent_task_present"`
+	RunnerTaskPresent         bool                     `json:"runner_task_present"`
+	RunnerState               string                   `json:"runner_state"`
+	RunnerResidue             map[string]RunnerResidue `json:"runner_residue"`
+	RunnerVersion             string                   `json:"runner_version,omitempty"`
+	BivouacPresent            bool                     `json:"bivouac_present"`
+	BivouacSubdirectories     []string                 `json:"bivouac_subdirectories"`
+	GuestStatePresent         bool                     `json:"guest_state_present"`
+	SAMHiveError              uint32                   `json:"sam_hive_error"`
+	GuestUserExists           *bool                    `json:"guest_user_exists"`
+	GuestSetupPhase           string                   `json:"guest_setup_phase,omitempty"`
+	GuestSetupNative          *nativeFailure           `json:"guest_setup_native,omitempty"`
+	GuestSetupFailureShutdown *nativeFailure           `json:"guest_setup_failure_shutdown,omitempty"`
+	GuestSetupStep            uint32                   `json:"guest_setup_step"`
+	GuestSetupFailed          bool                     `json:"guest_setup_failed"`
+	GuestSetupVideo           *SetupVideoStatus        `json:"guest_setup_video,omitempty"`
 }
 
 // SetupVideoStatus contains only bounded numeric diagnostics, never device IDs.
 type SetupVideoStatus struct {
-	SpecializeBefore *SetupVideoSnapshot `json:"specialize_before,omitempty"`
-	SpecializeAfter  *SetupVideoSnapshot `json:"specialize_after,omitempty"`
-	FirstLogon       *SetupVideoSnapshot `json:"first_logon,omitempty"`
-	SpecializeEnable *SetupVideoEnable   `json:"specialize_enable,omitempty"`
-	FirstLogonEnable *SetupVideoEnable   `json:"first_logon_enable,omitempty"`
-}
-
-type SetupVideoSnapshot struct {
-	NodeCount uint32           `json:"node_count"`
-	Nodes     []SetupVideoNode `json:"nodes"`
-}
-
-type SetupVideoNode struct {
-	Present              uint32 `json:"present"`
-	ProblemCode          uint32 `json:"problem_code"`
-	DevNodeStatus        uint32 `json:"devnode_status"`
-	ConfigFlagsPresent   uint32 `json:"config_flags_present"`
-	ConfigFlags          uint32 `json:"config_flags"`
-	CSConfigFlagsPresent uint32 `json:"csconfig_flags_present"`
-	CSConfigFlags        uint32 `json:"csconfig_flags"`
-}
-
-type SetupVideoEnable struct {
-	Returned uint32              `json:"returned"`
-	Attempts []SetupVideoAttempt `json:"attempts"`
-}
-
-type SetupVideoAttempt struct {
-	NodeIndex         uint32 `json:"node_index"`
-	FlagsCleared      uint32 `json:"flags_cleared"`
-	PnPUtilStarted    uint32 `json:"pnputil_started"`
-	PnPUtilExitCode   uint32 `json:"pnputil_exit_code"`
-	FallbackAttempted uint32 `json:"fallback_attempted"`
-	FallbackSucceeded uint32 `json:"fallback_succeeded"`
-	Returned          uint32 `json:"returned"`
+	NodeCount   uint32 `json:"node_count"`
+	ProblemCode uint32 `json:"problem_code"`
+	Started     bool   `json:"started"`
 }
 
 // AnswerFacts contains only predicates, never answer-file values or commands.
@@ -300,7 +270,8 @@ type Manifest struct {
 	ValidationSHA256        string               `json:"validation_sha256"`
 	AutologonSHA256         string               `json:"autologon_sha256"`
 	Assets                  map[string]string    `json:"assets"`
-	RunnerVersion           string               `json:"runner_version,omitempty"`
+	RunnerVersion           string               `json:"runner_version"`
+	SSHServerAbsent         bool                 `json:"ssh_server_absent"`
 	Drivers                 []Driver             `json:"drivers"`
 	Revision                string               `json:"vcs_revision"`
 	Started                 time.Time            `json:"started"`

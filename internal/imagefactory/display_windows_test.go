@@ -20,7 +20,7 @@ func TestDisplayMediaAndManifest(t *testing.T) {
 	copyFile := func(_ context.Context, _, _, pin string, _ int64) (int64, string, error) { return 1, pin, nil }
 	run := func(_ context.Context, _ string, input any, _ bool) ([]byte, error) {
 		content := input.(map[string]string)["specialize"]
-		if content != guestVideo+guestSpecialize+disableFirstLogonAnimation || strings.Contains(content, "$display") {
+		if content != setupJournal+guestSpecialize || strings.Contains(content, "$display") {
 			t.Fatal("specialize retained mode selection")
 		}
 		return nil, nil
@@ -53,14 +53,14 @@ func TestFactoryDisplayReportGates(t *testing.T) {
 	if factoryDisplayReportOK(b) == nil {
 		t.Fatal("missing topology accepted")
 	}
-	for key, value := range map[string]any{"topology_valid": true, "active_display_count": 1, "primary_display_count": 1, "primary_width": 1024, "primary_height": 768, "virtual_equals_primary": true, "primary_adapter_kind": 1, "vdd_node_count": 0, "hyperv_video_enabled": true, "hyperv_video_started": true} {
+	for key, value := range map[string]any{"topology_valid": true, "active_display_count": 1, "primary_display_count": 1, "primary_width": 1024, "primary_height": 768, "virtual_equals_primary": true, "primary_adapter_kind": 1, "hyperv_video_enabled": true, "hyperv_video_started": true} {
 		base[key] = value
 	}
 	b, _ = json.Marshal(base)
 	if factoryDisplayReportOK(b) != nil {
 		t.Fatal("synthetic report refused")
 	}
-	for key, value := range map[string]any{"active_display_count": 3, "primary_display_count": 0, "primary_adapter_kind": 2, "vdd_node_count": 1, "hyperv_video_enabled": false, "hyperv_video_started": false, "pixel_readback": false} {
+	for key, value := range map[string]any{"active_display_count": 3, "primary_display_count": 0, "primary_adapter_kind": 3, "hyperv_video_enabled": false, "hyperv_video_started": false, "pixel_readback": false} {
 		previous := base[key]
 		base[key] = value
 		b, _ = json.Marshal(base)
@@ -95,9 +95,6 @@ $invalidKey='\Registry\Machine\'+[char]0
 foreach($case in @(
  @{id='VMBUS\{DA0A7802-0000-0000-0000-000000000000}';expected=1},
  @{id='vmbus\{da0a7802-0000-0000-0000-000000000000}';expected=1},
- @{id='ROOT\APPSANDBOXVDD';expected=2},
- @{id='root\appsandboxvdd';expected=2},
- @{id='ROOT\APPSANDBOXVDD\unmatched';expected=3},
  @{id='PCI\OTHER';expected=3}
 )){
  if($kind.Invoke($null,[object[]]@($case.id,$invalidKey)) -ne $case.expected){exit 8}
@@ -106,9 +103,8 @@ if($kind.Invoke($null,[object[]]@('',$null)) -ne 3 -or $kind.Invoke($null,[objec
 $inputType=[DesktopProbe].GetNestedType('Input',[Reflection.BindingFlags]::NonPublic)
 if([Runtime.InteropServices.Marshal]::SizeOf([Activator]::CreateInstance($inputType)) -ne 40){exit 5}
 $f=[DesktopFacts]::new()
-$f | Add-Member -NotePropertyName vdd_node_count -NotePropertyValue ([uint32]0)
 $json=$f|ConvertTo-Json -Compress
-if($json.Length -gt 4096 -or !($json.Contains('"active_display_count":0')) -or !($json.Contains('"vdd_node_count":0'))){exit 6}
+if($json.Length -gt 4096 -or !($json.Contains('"active_display_count":0'))){exit 6}
 [Console]::Out.Write('compiled')`
 	if got := runTestPS(t, script, input); got != "compiled" {
 		t.Fatal("nested topology probe")

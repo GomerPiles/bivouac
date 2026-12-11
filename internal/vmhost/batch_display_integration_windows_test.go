@@ -43,7 +43,6 @@ func labValidationBootstrapOutput(t *testing.T, shell string) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodedPowerShell(validateBootstrap))
 	temp := t.TempDir()
-	cmd.Env = append(os.Environ(), "PSModuleAnalysisCachePath="+filepath.Join(temp, "ModuleAnalysisCache"), "TEMP="+temp, "TMP="+temp)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 	cmd.Stdin = bytes.NewReader(input)
 	b, err := cmd.Output()
@@ -72,7 +71,7 @@ func labValidationBootstrapOutput(t *testing.T, shell string) {
 	}
 	input = append(binary.LittleEndian.AppendUint32(nil, uint32(len(payload))), payload...) // #nosec G115 -- fixed small fixture.
 	failed := exec.CommandContext(ctx, path, cmd.Args[1:]...)
-	failed.Env, failed.SysProcAttr, failed.Stdin = cmd.Env, cmd.SysProcAttr, bytes.NewReader(input)
+	failed.SysProcAttr, failed.Stdin = cmd.SysProcAttr, bytes.NewReader(input)
 	b, err = failed.Output()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 16 {
@@ -128,7 +127,7 @@ func TestLabDisplayReportGate(t *testing.T) {
 	for name, change := range map[string]func(*render){
 		"multiple displays": func(r *render) { r.ActiveDisplays = 3 }, "no primary": func(r *render) { r.PrimaryDisplays = 0 },
 		"foreground": func(r *render) { r.ProbeForeground = false }, "placement": func(r *render) { r.ProbeOnPrimary = false }, "input": func(r *render) { r.ProbeInput = false }, "hardware render": func(r *render) { r.HardwareD3D11 = false },
-		"VDD primary": func(r *render) { r.AdapterKind = 2 }, "VDD node": func(r *render) { r.VDDNodes = 1 }, "video disabled": func(r *render) { r.HyperVEnabled = false }, "video stopped": func(r *render) { r.HyperVStarted = false },
+		"other primary": func(r *render) { r.AdapterKind = 3 }, "video disabled": func(r *render) { r.HyperVEnabled = false }, "video stopped": func(r *render) { r.HyperVStarted = false },
 	} {
 		t.Run(name, func(t *testing.T) {
 			bad := good

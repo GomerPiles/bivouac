@@ -11,11 +11,11 @@ func TestFactorySetupAssets(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"AppSandboxVDD.dll", "AppSandboxVDD.inf", "AppSandboxVDD.cat", "AppSandboxVDD.sys", "devcon.exe", "DEVCON.EXE", "appsandbox-agent.exe", "appsandbox-input.exe", "appsandbox-displays.exe", "OpenSSH.msi"} {
+	for _, name := range []string{"EXTRA.ZIP", "EXTRA.EXE"} {
 		bad := testConfig()
 		bad.SetupAssets = append(bad.SetupAssets, Asset{Name: name, PinnedFile: PinnedFile{Source: `D:\Assets\` + name, SHA256: bad.ISOSHA256}})
 		if bad.Validate() == nil {
-			t.Fatal("unsupported display tool accepted")
+			t.Fatal("unsupported setup asset accepted")
 		}
 	}
 	b, _ := json.Marshal(c)
@@ -29,7 +29,7 @@ func TestFactorySetupAssets(t *testing.T) {
 	if _, present := fields["display"]; present {
 		t.Fatal("display field retained")
 	}
-	for _, value := range []string{"vdd", "synthetic", ""} {
+	for _, value := range []string{"synthetic", ""} {
 		fields["display"] = value
 		b, _ = json.Marshal(fields)
 		if _, err := DecodeConfig(strings.NewReader(string(b))); err == nil {

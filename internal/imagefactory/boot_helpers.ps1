@@ -307,6 +307,6 @@ function Set-BootStore([string]$Store,$Data){
  $tool=Join-Path $env:SystemRoot 'System32\bcdedit.exe';$number=0
  foreach($command in $commands){
   $number++;$code=Invoke-ImageTool $tool $command
-  if($code -ne 0){Emit-Result @{boot_failure=$true;bcdedit_command=$number;bcdedit_exit=[int64]$code};throw 'store command failed'}
+  if($code -ne 0){Emit-Result @{boot_failure=$true;bcdedit_command=$number;bcdedit_exit=[int64]$code;native=$script:nativeFailure};throw 'store command failed'}
  }
 }

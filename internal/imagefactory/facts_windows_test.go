@@ -14,7 +14,7 @@ import (
 func filesystemFacts(t *testing.T, root string) Inspection {
 	t.Helper()
 	data, _ := json.Marshal(map[string]string{"root": root})
-	script := "$ErrorActionPreference='Stop';" + (videoFacts + offlineFiles) + `
+	script := "$ErrorActionPreference='Stop';" + offlineFiles + `
 $d=[Console]::In.ReadToEnd()|ConvertFrom-Json;$f=@{};try{Read-FactoryFiles $d.root $f}catch{[Console]::Out.WriteLine($_.Exception.GetType().Name+":"+$_.InvocationInfo.ScriptLineNumber+":"+$_.FullyQualifiedErrorId.Split(',')[0]);exit 0}
 [Console]::Out.Write(($f|ConvertTo-Json -Compress -Depth 5))`
 	var facts Inspection
@@ -91,7 +91,7 @@ func TestPantherAnswerFacts(t *testing.T) {
 				}
 			}
 			data, _ := json.Marshal(map[string]string{"root": root, "user": "imageuser"})
-			script := "$ErrorActionPreference='Stop';" + (videoFacts + offlineFiles) + `;$d=[Console]::In.ReadToEnd()|ConvertFrom-Json;$f=@{};Read-PantherAnswerFacts $d.root $d.user $f;[Console]::Out.Write(($f|ConvertTo-Json -Compress -Depth 5))`
+			script := "$ErrorActionPreference='Stop';" + offlineFiles + `;$d=[Console]::In.ReadToEnd()|ConvertFrom-Json;$f=@{};Read-PantherAnswerFacts $d.root $d.user $f;[Console]::Out.Write(($f|ConvertTo-Json -Compress -Depth 5))`
 			result := runTestPS(t, script, data)
 			var facts Inspection
 			if json.Unmarshal([]byte(result), &facts) != nil {
@@ -161,15 +161,15 @@ function Remove-PartitionAccessPath {param($DiskNumber,$PartitionNumber,$AccessP
 }
 function Dismount-DiskImage {param($ImagePath)}
 `
-	script := mocks + (videoFacts + offlineFiles) + inspectDisk[:start] + bindings + inspectDisk[end:]
+	script := mocks + offlineFiles + inspectDisk[:start] + bindings + inspectDisk[end:]
 	path := filepath.Join(workspace, "fake-inspection.ps1")
 	if err := os.WriteFile(path, []byte(script), 0600); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := json.Marshal(map[string]string{"root": root, "instance_id": id, "disk": filepath.Join(workspace, "disk.vhdx"), "guest_user": "imageuser", "windows_guid": "{11111111-1111-1111-1111-111111111111}"})
-	b, err := executeHost(t.Context(), path, data, true)
+	b, err := executeHost(t.Context(), path, data)
 	var facts Inspection
-	if err != nil || json.Unmarshal(b, &facts) != nil || !facts.Eligible() || facts.GuestUserExists != nil || facts.VDDPresent != nil {
+	if err != nil || json.Unmarshal(b, &facts) != nil || !facts.Eligible() || facts.GuestUserExists != nil {
 		t.Fatal("informational hive failure blocked inspection or became a known fact")
 	}
 }

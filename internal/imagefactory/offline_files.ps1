@@ -65,7 +65,7 @@ function Read-FactoryFiles([string]$Root,$Facts) {
   $listener=Join-Path $runner 'bin\Runner.Listener.exe'
   if((Test-Path -LiteralPath $listener -PathType Leaf) -and (Test-OrdinaryFilePath $listener)){
    $version=(Get-Item -LiteralPath $listener).VersionInfo.ProductVersion
-   if($version -match '^\d{1,4}\.\d{1,4}\.\d{1,4}$'){$Facts.runner_version=$version}
+   if($version -cmatch '\A([0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})(?:\+[0-9a-fA-F]{7,64})?\z'){$Facts.runner_version=$Matches[1]}
   }
  }}catch{}
  try{$Facts.bivouac_present=Test-Path -LiteralPath $bivouac}catch{}
@@ -100,17 +100,24 @@ function Read-PantherAnswerFacts([string]$Root,[string]$GuestUser,$Facts){
 }
 
 function Read-SetupStep([string]$Root,$Facts){
- $path=Join-Path $Root 'Windows\Panther\Unattend\setup-step.json'
+ $path=Join-Path $Root 'ProgramData\Bivouac\Image\setup-journal.json'
  if(!(Test-Path -LiteralPath $path)){return}
- foreach($relative in @('Windows','Windows\Panther','Windows\Panther\Unattend','Windows\Panther\Unattend\setup-step.json')){
-  if((Get-Item -Force -LiteralPath (Join-Path $Root $relative)).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'setup path'}
- }
  $item=Get-Item -Force -LiteralPath $path
- if($item.PSIsContainer -or $item.Length -gt 32768){throw 'setup status bound'}
- $status=Get-Content -LiteralPath $path -Raw|ConvertFrom-Json
- if($status.step -isnot [int] -or $status.step -lt 10 -or $status.step -gt 100 -or $status.failed -isnot [bool]){throw 'setup status'}
- $Facts.guest_setup_step=[uint32]$status.step;$Facts.guest_setup_failed=$status.failed
+ if($item.PSIsContainer -or $item.Length -gt 8192 -or !(Test-OrdinaryFilePath $path)){throw 'setup status path or bound'}
+ $status=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+ if($status.failed_step -isnot [int] -or $status.failed_step -lt 0 -or $status.failed_step -gt 100){throw 'setup status'}
+ if($status.phase -notin @('','specialize','oobe','firstlogon','settle-reboot','validate','sanitize','shutdown')){throw 'setup phase'}
+ $Facts.guest_setup_phase=$status.phase
+ $Facts.guest_setup_step=$status.failed_step
+ $Facts.guest_setup_failed=($status.failed_step -ne 0)
  if($null -ne $status.video){
-  $Facts.guest_setup_video=Read-VideoDiagnostics $status.video
+  if($status.video.node_count -isnot [int] -or $status.video.node_count -lt 0 -or $status.video.node_count -gt 32 -or $status.video.problem_code -isnot [int] -or $status.video.problem_code -lt 0 -or $status.video.started -isnot [bool]){throw 'setup video status'}
+  $Facts.guest_setup_video=@{node_count=$status.video.node_count;problem_code=$status.video.problem_code;started=$status.video.started}
+ }
+ foreach($key in @('native','failure_shutdown')){
+  $source=$status.$key
+  if($source -and $source.exit_code -is [int]){
+   $Facts[('guest_setup_'+$key)]=@{exit_code=$source.exit_code;excerpt=$source.excerpt}
+  }
  }
 }

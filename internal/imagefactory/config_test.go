@@ -124,7 +124,7 @@ func TestAnswerAndMediaScripts(t *testing.T) {
 		t.Fatal("XML escaping")
 	}
 	files := mediaScripts()
-	if files["SETUP.PS1"] != videoFacts+guestVideo+guestSetup {
+	if files["SETUP.PS1"] != setupJournal+nativeTool+guestVideo+guestSetup {
 		t.Fatal("setup media lacks video helpers")
 	}
 	for _, name := range []string{"SETUP.PS1", "HCSRUNNER.PS1", "HCSVALIDATE.PS1", "HCSSANITIZE.PS1", "HCSLOGON.PS1", "HCSCHECK.PS1"} {
@@ -146,7 +146,7 @@ func TestScriptConstantsMatchLF(t *testing.T) {
 	if err != nil || string(b) != offlineFiles || strings.ContainsRune(offlineFiles, '\r') {
 		t.Fatal("regenerate LF offline facts script")
 	}
-	for name, content := range map[string]string{"embedded_signatures.ps1": embeddedSignatures, "offline_encryption.ps1": offlineEncryption, "boot_helpers.ps1": bootHelpers, "base_disk.ps1": baseDisk, "offline_payload.ps1": offlinePayload, "make_iso.ps1": makeISO, "runner_extract.ps1": runnerExtract, "guest_setup.ps1": guestSetup, "guest_video.ps1": guestVideo, "video_facts.ps1": videoFacts, "stage_setup.ps1": stageSetup, "guest_specialize.ps1": guestSpecialize, "guest_validate.ps1": guestValidate, "image_sanitize.ps1": imageSanitize, "autologon_secret.ps1": autologonSecret, "inspect_disk.ps1": inspectDisk, "detach_disk.ps1": detachDisk, "runner_check.ps1": runnerCheck} {
+	for name, content := range map[string]string{"embedded_signatures.ps1": embeddedSignatures, "offline_encryption.ps1": offlineEncryption, "boot_helpers.ps1": bootHelpers, "base_disk.ps1": baseDisk, "offline_payload.ps1": offlinePayload, "make_iso.ps1": makeISO, "runner_extract.ps1": runnerExtract, "guest_setup.ps1": guestSetup, "guest_video.ps1": guestVideo, "setup_journal.ps1": setupJournal, "setup_control.ps1": setupControl, "native_tool.ps1": nativeTool, "answer_cleanup.ps1": answerCleanup, "stage_setup.ps1": stageSetup, "guest_specialize.ps1": guestSpecialize, "guest_validate.ps1": guestValidate, "image_sanitize.ps1": imageSanitize, "autologon_secret.ps1": autologonSecret, "inspect_disk.ps1": inspectDisk, "detach_disk.ps1": detachDisk, "runner_check.ps1": runnerCheck} {
 		b, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -157,7 +157,7 @@ func TestScriptConstantsMatchLF(t *testing.T) {
 	}
 }
 func TestManifestPublicFields(t *testing.T) {
-	m := Manifest{BuildID: strings.Repeat("a", 32), GuestName: "bivouac-aaaaaaa", GuestUser: "imageuser", Media: MediaRecord{ISOSHA256: strings.Repeat("b", 64)}, Output: `D:\Images\disk.vhdx`, SHA256: strings.Repeat("c", 64), ProbeSHA256: hashBytes([]byte(guestValidate)), ValidationSHA256: hashBytes([]byte(guestValidate)), AutologonSHA256: hashBytes([]byte(autologonSecret)), Assets: map[string]string{"AGENT.EXE": strings.Repeat("d", 64)}}
+	m := Manifest{RunnerVersion: "2.300.0", SSHServerAbsent: true, BuildID: strings.Repeat("a", 32), GuestName: "bivouac-aaaaaaa", GuestUser: "imageuser", Media: MediaRecord{ISOSHA256: strings.Repeat("b", 64)}, Output: `D:\Images\disk.vhdx`, SHA256: strings.Repeat("c", 64), ProbeSHA256: hashBytes([]byte(guestValidate)), ValidationSHA256: hashBytes([]byte(guestValidate)), AutologonSHA256: hashBytes([]byte(autologonSecret)), Assets: map[string]string{"AGENT.EXE": strings.Repeat("d", 64)}}
 	b, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +166,7 @@ func TestManifestPublicFields(t *testing.T) {
 	if json.Unmarshal(b, &fields) != nil {
 		t.Fatal("manifest JSON")
 	}
-	for _, required := range []string{"prevent_device_encryption", "agent_sha256", "windows_contract", "autologon_account_matches", "agent_task", "runner_task", "build_id", "guest_name", "guest_user", "media", "security", "output", "size", "sha256", "probe_sha256", "validation_sha256", "autologon_sha256", "assets", "drivers", "vcs_revision", "started", "ended", "phase_ms"} {
+	for _, required := range []string{"prevent_device_encryption", "agent_sha256", "windows_contract", "autologon_account_matches", "agent_task", "runner_task", "build_id", "guest_name", "guest_user", "media", "security", "output", "size", "sha256", "probe_sha256", "validation_sha256", "autologon_sha256", "assets", "drivers", "vcs_revision", "started", "ended", "phase_ms", "runner_version", "ssh_server_absent"} {
 		if _, ok := fields[required]; !ok {
 			t.Fatal("missing", required)
 		}

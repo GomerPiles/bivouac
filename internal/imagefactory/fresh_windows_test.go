@@ -31,7 +31,7 @@ func TestFreshOfflineAnswerStaging(t *testing.T) {
 	// The unelevated fixture substitutes its own SID for Administrators so
 	// real DACL protection remains writable/testable without elevating.
 	fragment = strings.Replace(fragment, descriptor, "$testDACL", 1)
-	for _, mode := range []string{"absent", "empty answer", "nonempty answer", "Panther link", "Scripts link", "Panther file"} {
+	for _, mode := range []string{"absent", "empty answer", "nonempty answer", "Panther link", "Panther file"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
@@ -54,11 +54,8 @@ func TestFreshOfflineAnswerStaging(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-			case "Panther link", "Scripts link":
+			case "Panther link":
 				path := filepath.Join(root, `Windows\Panther`)
-				if mode == "Scripts link" {
-					path = filepath.Join(root, `Windows\Setup\Scripts`)
-				}
 				if err := createDriverTestJunction(path, t.TempDir()); err != nil {
 					t.Fatal(err)
 				}
@@ -75,7 +72,7 @@ $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;$testDACL='D:
 try{
 ` + fragment + `
  $ordinary=$true
- foreach($relative in @('Windows\Panther','Windows\Setup\Scripts')){
+ foreach($relative in @('Windows\Panther')){
   $path=Join-Path $mount $relative;$a=Get-Acl -LiteralPath $path;$p=Get-Acl -LiteralPath (Split-Path -Parent $path)
   if(!$a.GetOwner([Security.Principal.SecurityIdentifier]).Equals($p.GetOwner([Security.Principal.SecurityIdentifier])) -or $a.AreAccessRulesProtected -or @($a.Access|Where-Object {!$_.IsInherited}).Count){$ordinary=$false}
  }
@@ -94,6 +91,9 @@ try{
 				t.Fatal("answer staging outcome or guest directory security")
 			}
 			if want {
+				if _, err := os.Stat(filepath.Join(root, "Windows", "Setup", "Scripts")); !os.IsNotExist(err) {
+					t.Fatal("staging created an unused Scripts directory")
+				}
 				for _, file := range []string{"specialize.ps1", "unattend.xml"} {
 					if _, err := os.Stat(filepath.Join(answer, file)); err != nil {
 						t.Fatal(err)
