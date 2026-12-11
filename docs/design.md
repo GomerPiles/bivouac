@@ -1710,6 +1710,27 @@ reservation and are listed as unmanaged. Overlay admission conservatively
 reserves full possible raw-sized growth, metadata, capped native logs and host
 disk headroom.
 
+Crosvm serves the QCOW overlay from one blocking-pool thread under one file
+lock. By default the guest feeds it six 256-entry queues of single-segment
+requests up to 4 MiB. Cached host writes then let one throttled write, or a
+FlushFileBuffers of gigabytes of dirty host cache, hold the lock for seconds
+while guest reads (page-ins, `dlopen`, metadata) wait behind every queued write.
+Jobs saw this as multi-second whole-guest slowdowns with idle vCPUs. The launch
+therefore opens the overlay write-through, using the runtime patch's
+`write-through` block option (`FILE_FLAG_WRITE_THROUGH`). It also limits the
+guest to one eight-entry virtio-blk queue on the kernel command line. Crosvm
+guest preparation sets the root disk to `mq-deadline`, which dispatches reads
+ahead of writes, and to 128 KiB requests, which bound each lock hold. It reads
+both back and fails preparation if either is missing.
+
+Each part was tried alone and rejected:
+- Write-through without the queue bounds made reads worse: the backlog drains
+  at device speed.
+- Guest limits on the cached runtime left about 0.6 s outliers from host
+  flushes.
+- More pool threads did not help, because the lock serializes them.
+- `direct=true` cannot open the unaligned QCOW.
+
 Raw baseline contents are operator-managed and are not hashed. Admission checks
 regular-file size, freezes the configured path and verifies each QCOW overlay's
 exact backing metadata. The runtime, kernel and initrd retain digest checks in

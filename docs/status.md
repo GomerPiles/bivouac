@@ -390,6 +390,25 @@ Validated live:
 - A controller crash mid-job: the supervisor and VM survived and were
   adopted. Off mid-job lets the job finish and cleans up.
 
+Block path, from lab runs only. The guest had 6 CPUs and 8 GiB, under
+saturating 3 GiB sequential writes:
+
+| Probe | Pinned runtime | Write-through runtime, bounded queue |
+|---|---|---|
+| 4K direct reads | 1.3-2.5 s | 110 ms or less |
+| fsync | 6.8 s | 130 ms or less |
+| Library page-in | seconds | about 1.2 s at most |
+
+The vCPU wake-up lateness stayed at 10 ms or less, so no whole-guest pause was
+reproduced. Vulkan device churn caused no stall on its own or under host
+memory pressure.
+
+One run during concurrent heavy host builds still stalled guest writeback for
+over 50 s. The cause is unexplained.
+
+A runtime built from the current patch must be deployed before this
+controller. Its effect on production jobs is unverified.
+
 Prepared-helper/DNS reuse, startup timing and explicit sanitized image capture
 are implemented and validated with trusted workloads. Three fresh 2-CPU/2-GiB
 prepared clones reached readiness in 10.7-12.3 s; two sequential smoke jobs reached
@@ -456,9 +475,9 @@ agent-served runtime. On macOS real smoke jobs emitted numeric start and
 completion CPU, memory and disk summaries; cache hit/miss readback remains
 unverified.
 
-Linux pressure, I/O wait and steal shares and the shared recorder's wake-up
-gap summary have unit coverage only.
-
-The Windows Crosvm host performance report has unit and native test-process
-coverage. Live lab validation, including volume counter access from the
-supervisor account, is pending.
+Linux pressure, I/O wait and steal shares and the recorder's wake-up gaps,
+and the Windows Crosvm host performance report (thread classes, job I/O,
+volume latency and queue depth, supervisor wake-up gaps, deletion summary),
+were validated in a lab Crosvm guest under load (the guest recorder driven
+directly rather than by runner hooks, the supervisor running unelevated).
+Neither has run in a production job yet.
