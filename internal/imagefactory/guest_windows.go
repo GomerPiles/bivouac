@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"reflect"
 	"strings"
 	"time"
@@ -29,15 +28,10 @@ func (b *boundedGuestOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func waitAgent(ctx context.Context, dial guestagent.Dialer, reconnect bool) error {
+func waitAgent(ctx context.Context, dial guestagent.Dialer) error {
 	for {
 		attempt, cancel := context.WithTimeout(ctx, 15*time.Second)
-		connected := false
-		err := guestagent.Run(attempt, func(ctx context.Context) (net.Conn, error) {
-			conn, err := dial(ctx)
-			connected = err == nil
-			return conn, err
-		}, []string{guestagent.WindowsPath, "version"}, nil, io.Discard)
+		err := guestagent.Run(attempt, dial, []string{guestagent.WindowsPath, "version"}, nil, io.Discard)
 		cancel()
 		if err == nil {
 			return nil
@@ -46,12 +40,15 @@ func waitAgent(ctx context.Context, dial guestagent.Dialer, reconnect bool) erro
 		if errors.As(err, &version) {
 			return errors.New("image agent protocol mismatch")
 		}
-		if connected && (!reconnect || !errors.Is(err, guestagent.ErrUnavailable)) {
+		if ctx.Err() != nil {
+			return fmt.Errorf("image agent unavailable: %w", ctx.Err())
+		}
+		if !errors.Is(err, guestagent.ErrUnavailable) && !errors.Is(err, guestagent.ErrFailed) && !errors.Is(err, context.DeadlineExceeded) {
 			return guestCommandError("", nil, err)
 		}
 		select {
 		case <-ctx.Done():
-			return errors.New("image agent unavailable")
+			return fmt.Errorf("image agent unavailable: %w", ctx.Err())
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
@@ -123,7 +120,7 @@ func validateGuest(ctx context.Context, c Config, r *record, dial guestagent.Dia
 	return nil
 }
 
-func sanitizeGuest(ctx context.Context, c Config, r *record, dial guestagent.Dialer, boot int64) error {
+func sanitizeGuest(ctx context.Context, c Config, r *record, dial guestagent.Dialer, boot string) error {
 	data := map[string]any{"name": r.Name, "user": c.GuestUser, "boot": boot, "probe_sha256": r.Manifest.ProbeSHA256, "validation_sha256": r.Manifest.ValidationSHA256, "autologon_sha256": r.Manifest.AutologonSHA256, "sanitize_sha256": hashBytes([]byte(imageSanitize))}
 	// Repeat just before sanitation/publication: preparation facts alone cannot
 	// certify that setup or validation left the installed definitions intact.
@@ -181,13 +178,13 @@ func guestRun(ctx context.Context, dial guestagent.Dialer, script string, data a
 
 func guestReboot(ctx context.Context, dial guestagent.Dialer, request setupControlRequest) error {
 	out, err := guestCommand(ctx, dial, setupEntry, request)
-	if ctx.Err() == nil && errors.Is(err, guestagent.ErrUnavailable) && string(out) == "settle-reboot-scheduled" {
+	if ctx.Err() == nil && (err == nil || errors.Is(err, guestagent.ErrUnavailable)) && string(out) == "settle-reboot-scheduled" {
 		return nil
 	}
 	if err != nil {
 		return guestCommandError(setupEntry, out, err)
 	}
-	return errors.New("planned reboot command returned without disconnect")
+	return errors.New("planned reboot acknowledgement invalid")
 }
 
 func guestCommandError(script string, out []byte, err error) error {
@@ -203,6 +200,12 @@ func guestCommandError(script string, out []byte, err error) error {
 	case validateEntry:
 		if shape := probeFailureShape(out); shape != "" {
 			return fmt.Errorf("%w (%s)", message, shape)
+		}
+	case sanitizeEntry:
+		if exit.Code == 48 {
+			if diagnostic := answerRefusal(out); diagnostic != "" {
+				return fmt.Errorf("%w: %s", message, diagnostic)
+			}
 		}
 	case setupEntry:
 		if exit.Code == 51 {
@@ -221,6 +224,40 @@ func guestCommandError(script string, out []byte, err error) error {
 		}
 	}
 	return message
+}
+
+func answerRefusal(out []byte) string {
+	var fact struct {
+		Root   string `json:"root"`
+		Path   string `json:"path"`
+		Marker string `json:"marker"`
+	}
+	if json.Unmarshal(out, &fact) != nil || len(fact.Path) == 0 || len(fact.Path) > 240 {
+		return ""
+	}
+	switch fact.Root {
+	case "Panther", "Sysprep", "Windows", "System32", "Setup Scripts", "system drive":
+	default:
+		return ""
+	}
+	switch fact.Marker {
+	case "autologon", "password", "unattend", "answer-file":
+	default:
+		return ""
+	}
+	for part := range strings.SplitSeq(fact.Path, "\\") {
+		if part == "" || part == "." || part == ".." {
+			return ""
+		}
+		for i := range len(part) {
+			ch := part[i]
+			if asciiLetter(ch) || ch >= '0' && ch <= '9' || strings.IndexByte("_. -", ch) >= 0 {
+				continue
+			}
+			return ""
+		}
+	}
+	return fmt.Sprintf("answer marker %s in %s file %q", fact.Marker, fact.Root, fact.Path)
 }
 
 func factoryDisplayReportOK(b []byte) error {

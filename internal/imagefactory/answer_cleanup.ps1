@@ -3,6 +3,30 @@ function Assert-SetupPath([string]$Path){
  if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'setup path link'}
  return $item
 }
+function Write-AnswerRefusal([string]$Root,[string]$Relative,[string]$Marker){
+ # Output only bounded path metadata and a fixed marker. The host validates
+ # the same shape before the diagnostic leaves the agent channel.
+ if($Relative.Length -gt 240 -or $Relative -cnotmatch '\A[A-Za-z0-9_. -]+(?:\\[A-Za-z0-9_. -]+)*\z'){return}
+ [Console]::Out.Write((@{root=$Root;path=$Relative;marker=$Marker}|ConvertTo-Json -Compress))
+ [Console]::Out.Flush()
+}
+function Clear-AnswerFile([IO.FileInfo]$File){
+ # A hard link could point at an unrelated file in the guest. Refuse it
+ # before overwriting the unnamed data stream of the staged copy.
+ if($File.LinkType){throw 'answer file link'}
+ $stream=[IO.File]::Open($File.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::None)
+ try{
+  $remaining=$stream.Length
+  if($remaining -gt 64MB){throw 'answer file bound'}
+  $zeros=New-Object byte[] 65536
+  while($remaining -gt 0){
+   $n=[int][Math]::Min($zeros.Length,$remaining)
+   $stream.Write($zeros,0,$n)
+   $remaining-=$n
+  }
+  $stream.Flush($true)
+ }finally{$stream.Dispose()}
+}
 function Clear-SetupAnswers([string]$Windows,[string]$SystemDrive){
  $answerName='^(?:auto)?unattend\.xml(?:\..*)?$'
  $roots=@((Join-Path $Windows 'Panther'),(Join-Path $Windows 'System32\Sysprep'))
@@ -33,13 +57,23 @@ function Clear-SetupAnswers([string]$Windows,[string]$SystemDrive){
  if(Test-Path -LiteralPath $specialize){$owned.Add($specialize)}
  # Setup's answer search also includes the Windows directory and the drive root.
  # A root copy was never staged, so refuse it without deleting it.
- foreach($parent in @($SystemDrive,$Windows,(Join-Path $Windows 'System32'),(Join-Path $Windows 'Setup\Scripts'))){
+ foreach($parent in @(
+  @{path=$SystemDrive;root='system drive'},
+  @{path=$Windows;root='Windows'},
+  @{path=(Join-Path $Windows 'System32');root='System32'},
+  @{path=(Join-Path $Windows 'Setup\Scripts');root='Setup Scripts'}
+ )){
   foreach($name in @('unattend.xml','autounattend.xml')){
-   if(Test-Path -LiteralPath (Join-Path $parent $name)){throw 'unexpected answer file'}
+   if(Test-Path -LiteralPath (Join-Path $parent.path $name)){
+    Write-AnswerRefusal $parent.root $name 'answer-file'
+    throw 'unexpected answer file'
+   }
   }
  }
  foreach($path in $owned){
-  if((Assert-SetupPath $path).PSIsContainer){throw 'answer path is a directory'}
+  $file=Assert-SetupPath $path
+  if($file -isnot [IO.FileInfo]){throw 'answer path is not a file'}
+  if($file.Name -match $answerName){Clear-AnswerFile $file}
   Remove-Item -Force -LiteralPath $path
   if(Test-Path -LiteralPath $path){throw 'answer file remains'}
  }
@@ -52,6 +86,15 @@ function Clear-SetupAnswers([string]$Windows,[string]$SystemDrive){
   # Removing NUL bytes also recognizes ASCII XML identifiers in UTF-16/32,
   # with either byte order. Never send file content to any output stream.
   $text=[Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($file.FullName)).Replace([string][char]0,'')
-  if($text -match '<(?:[^<>\s:/]+:)?(?:AutoLogon|Password|unattend)(?=[\s/>])'){throw 'answer element remains'}
+  if($text -match '<(?:[^<>\s:/]+:)?(AutoLogon|Password|unattend)(?=[\s/>])'){
+   $marker=$Matches[1].ToLowerInvariant()
+   foreach($root in $roots){
+    if($file.FullName.StartsWith(($root+'\'),[StringComparison]::OrdinalIgnoreCase)){
+     Write-AnswerRefusal ([IO.Path]::GetFileName($root)) ($file.FullName.Substring($root.Length+1)) $marker
+     break
+    }
+   }
+   throw 'answer element remains'
+  }
  }
 }

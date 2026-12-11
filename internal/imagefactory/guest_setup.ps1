@@ -18,9 +18,7 @@ try{
  $boot=Get-SetupBoot
  if(!$boot -or $journal.boot -eq $boot){throw 'Windows Setup did not reboot'}
  $accepted=$true
- $oobeMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$journal.completed_ms
- if($oobeMs -lt 0 -or $oobeMs -gt 180000){throw 'OOBE deadline'}
- Complete-SetupPhase $journal 'specialize' 'oobe' $oobeMs $boot
+ Complete-SetupPhase $journal 'specialize' 'oobe' $null $boot
  $budget=[Diagnostics.Stopwatch]::StartNew()
  $step=10
  $base='C:\ProgramData\Bivouac\Image'
@@ -108,14 +106,13 @@ Complete-SetupPhase $journal 'oobe' 'firstlogon' $budget.ElapsedMilliseconds $bo
 Start-ScheduledTask -TaskName 'bivouac-guest-agent'
 exit 0
 }catch{
- if($accepted){
-  Save-SetupFailure $journal $step
-  try{
-   if((Invoke-ImageTool (Join-Path $env:SystemRoot 'System32\shutdown.exe') @('/s','/t','3')) -ne 0){
-    $journal | Add-Member -NotePropertyName failure_shutdown -NotePropertyValue $script:nativeFailure -Force
-    Save-SetupJournal $journal
-   }
-  }catch{}
- }
+ if($accepted){Save-SetupFailure $journal $step}
+ try{
+  $code=Invoke-ImageTool (Join-Path $env:SystemRoot 'System32\shutdown.exe') @('/s','/t','3')
+  if($code -ne 0 -and $accepted){
+   $journal | Add-Member -NotePropertyName failure_shutdown -NotePropertyValue $script:nativeFailure -Force
+   Save-SetupJournal $journal
+  }
+ }catch{}
  exit $step
 }

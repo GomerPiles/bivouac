@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -131,9 +130,22 @@ func TestInspectionPreservesPartialFailure(t *testing.T) {
 }
 
 func TestGuestSetupFailureStep(t *testing.T) {
+	for _, phase := range []string{"specialize", "oobe"} {
+		t.Run(phase, func(t *testing.T) {
+			testGuestSetupFailureStep(t, phase)
+		})
+	}
+}
+
+func testGuestSetupFailureStep(t *testing.T, phase string) {
+	t.Helper()
+	var wantFailedStep uint32
+	if phase == "specialize" {
+		wantFailedStep = 89
+	}
 	root := t.TempDir()
 	journal := filepath.Join(root, "setup-journal.json")
-	checkpoint, _ := json.Marshal(map[string]any{"phase": "specialize", "boot": 1, "completed_ms": time.Now().UnixMilli(), "failed_step": 0})
+	checkpoint, _ := json.Marshal(setupCheckpoint{Phase: phase, Boot: fixtureSpecializeBoot})
 	if err := os.WriteFile(journal, checkpoint, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -141,9 +153,10 @@ func TestGuestSetupFailureStep(t *testing.T) {
 	// The mock shutdown verifies that the checkpoint was saved first.
 	helpers := strings.ReplaceAll(setupJournal, `'C:\ProgramData\Bivouac\Image\setup-journal.json'`, "$fixture")
 	script := "$fixture=[Console]::In.ReadToEnd()|ConvertFrom-Json\n" + helpers + `
-function Get-SetupBoot {return 2}
+function Get-SetupBoot {return '22222222222222222222222222222222'}
 function Complete-SetupPhase {throw 'fixture phase commit failure'}
-function Invoke-ImageTool {
+function Invoke-ImageTool([string]$Path,[string[]]$Arguments) {
+ if($Path -notlike '*\shutdown.exe' -or ($Arguments -join ' ') -ne '/s /t 3'){throw 'unexpected fixture native call'}
  $checkpoint=Open-SetupJournal
  [Console]::Out.WriteLine('BIVOUAC_IMAGE_RESULT')
  [Console]::Out.WriteLine(($checkpoint|ConvertTo-Json -Compress))
@@ -158,7 +171,7 @@ function Invoke-ImageTool {
 	b, err := executeHost(t.Context(), path, input)
 	var scriptErr *HostScriptError
 	var facts setupCheckpoint
-	if !errors.As(err, &scriptErr) || scriptErr.Step != 89 || json.Unmarshal(b, &facts) != nil || facts.FailedStep != 89 || facts.Phase != "specialize" {
+	if !errors.As(err, &scriptErr) || scriptErr.Step != 89 || json.Unmarshal(b, &facts) != nil || facts.FailedStep != wantFailedStep || facts.Phase != phase {
 		t.Fatal("setup failure lost numeric step")
 	}
 }

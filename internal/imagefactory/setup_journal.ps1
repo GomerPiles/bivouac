@@ -1,12 +1,22 @@
 # The Image directory is staged offline with a protected DACL.
 function Get-SetupBoot {
- $os=Get-CimInstance -ClassName Win32_OperatingSystem -OperationTimeoutSec 10
- return $os.LastBootUpTime.ToUniversalTime().Ticks
+ # Setup actions are serialized. The machine hive holds this key in memory
+ # until Windows unloads the hive on restart.
+ $key=[Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\BivouacImageBoot',[Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,[Microsoft.Win32.RegistryOptions]::Volatile)
+ try{
+  $nonce=$key.GetValue('Nonce')
+  if($null -eq $nonce){
+   $nonce=[Guid]::NewGuid().ToString('N')
+   $key.SetValue('Nonce',$nonce,[Microsoft.Win32.RegistryValueKind]::String)
+  }
+  if($nonce -isnot [string] -or $nonce -cnotmatch '\A[0-9a-f]{32}\z'){throw 'setup boot nonce'}
+  return $nonce
+ }finally{$key.Dispose()}
 }
 function Open-SetupJournal {
  $path='C:\ProgramData\Bivouac\Image\setup-journal.json'
  if(!(Test-Path -LiteralPath $path)){
-  return @{phase='';specialize_attempted=$false;specialize_boot=0;boot=0;reboot_from=0;reboots=0;completed_ms=0;steps=[ordered]@{};failed_step=0}
+  return @{phase='';specialize_attempted=$false;specialize_boot='';boot='';reboot_from='';reboots=0;steps=[ordered]@{};failed_step=0}
  }
  $item=Get-Item -Force -LiteralPath $path
  if($item.PSIsContainer -or $item.Length -gt 8192 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'setup journal file'}
@@ -24,18 +34,17 @@ function Save-SetupJournal($Journal){
 function Require-SetupPhase($Journal,[string]$Expected){
  if($Journal.phase -cne $Expected -or $Journal.failed_step){throw 'setup checkpoint mismatch'}
 }
-function Complete-SetupPhase($Journal,[string]$Expected,[string]$Phase,[long]$Elapsed,[long]$Boot){
+function Complete-SetupPhase($Journal,[string]$Expected,[string]$Phase,[Nullable[long]]$Elapsed,[string]$Boot){
  Require-SetupPhase $Journal $Expected
  if($Expected -eq ''){
   $Journal.specialize_boot=$Boot
   $Journal.steps[$Phase]=$Elapsed
- }else{
+ }elseif($null -ne $Elapsed){
   if($Journal.steps.PSObject.Properties[$Phase]){throw 'setup phase already complete'}
   $Journal.steps | Add-Member -NotePropertyName $Phase -NotePropertyValue $Elapsed
  }
  $Journal.boot=$Boot
  $Journal.phase=$Phase
- $Journal.completed_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
  Save-SetupJournal $Journal
 }
 function Save-SetupFailure($Journal,[int]$Step){

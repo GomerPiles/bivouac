@@ -52,7 +52,7 @@ func TestConfig(t *testing.T) {
 	delete(data, "timeout_seconds")
 	b, _ = json.Marshal(data)
 	got, err := DecodeConfig(strings.NewReader(string(b)))
-	if err != nil || got.CPU != 4 || got.MemoryMB != 8192 || got.TimeoutSeconds != 900 || got.EditionID != "Professional" || got.DiskGB != 127 {
+	if err != nil || got.CPU != 4 || got.MemoryMB != 8192 || got.TimeoutSeconds != 1200 || got.EditionID != "Professional" || got.DiskGB != 127 {
 		t.Fatal("defaults", err)
 	}
 	for _, bad := range []string{string(b) + "{}", `{"unexpected":"arbitrary-input"}`, `{"source":"legacy"}`, `{"source_sha256":"legacy"}`, `{"expected_template":"legacy"}`, strings.Repeat("x", 65537)} {

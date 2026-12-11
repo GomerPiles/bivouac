@@ -286,17 +286,20 @@ func runFactory(ctx context.Context, c Config, log *slog.Logger) (result Manifes
 	guardDone := make(chan struct{})
 	go func() { defer close(guardDone); watchResources(guardCtx, c, stopGuard) }()
 	defer func() { stopGuard(nil); <-guardDone }()
+	var bootStart time.Time
 	if err = phase("guest_start", func() error {
+		startCtx, cancelStart := context.WithTimeout(guardCtx, guestStartBudget)
+		defer cancelStart()
 		var e error
 		r.NativeAttempted = true
 		if e = r.save(); e != nil {
 			return e
 		}
-		system, e = api.Create(guardCtx, r.Name, document(c, r))
+		system, e = api.Create(startCtx, r.Name, document(c, r))
 		if e != nil {
 			return e
 		}
-		p, e := system.Properties(guardCtx)
+		p, e := system.Properties(startCtx)
 		if e != nil {
 			return e
 		}
@@ -307,13 +310,14 @@ func runFactory(ctx context.Context, c Config, log *slog.Logger) (result Manifes
 		if e = r.save(); e != nil {
 			return e
 		}
-		if e = system.Start(guardCtx); e != nil {
+		bootStart = time.Now()
+		if e = system.Start(startCtx); e != nil {
 			return e
 		}
-		if e = system.Modify(guardCtx, hcs.AssignDefaultGPU()); e != nil {
+		if e = system.Modify(startCtx, hcs.AssignDefaultGPU()); e != nil {
 			return e
 		}
-		p, e = system.Properties(guardCtx)
+		p, e = system.Properties(startCtx)
 		if e != nil {
 			return e
 		}
@@ -324,12 +328,12 @@ func runFactory(ctx context.Context, c Config, log *slog.Logger) (result Manifes
 		if e = r.save(); e != nil {
 			return e
 		}
-		return nil
+		return startCtx.Err()
 	}); err != nil {
 		return Manifest{}, errors.Join(err, context.Cause(guardCtx))
 	}
 	preparationStarted = true
-	setup := guestSetupSession{record: r, config: c, dial: guestagent.DialHvsock(r.RuntimeID), save: r.save}
+	setup := guestSetupSession{record: r, config: c, dial: guestagent.DialHvsock(r.RuntimeID), save: r.save, bootStart: bootStart}
 	if err := setup.transition("specialize", "started", 0); err != nil {
 		return Manifest{}, err
 	}
@@ -358,6 +362,8 @@ func runFactory(ctx context.Context, c Config, log *slog.Logger) (result Manifes
 		}
 		system.Close()
 		system = nil
+		return nil
+	}, func(ctx context.Context) error {
 		return waitAbsent(ctx, api, r.Name)
 	}); err != nil {
 		return Manifest{}, err

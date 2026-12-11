@@ -70,7 +70,7 @@ func DecodeConfig(r io.Reader) (Config, error) {
 		c.MemoryMB = 8192
 	}
 	if c.TimeoutSeconds == 0 {
-		c.TimeoutSeconds = 900
+		c.TimeoutSeconds = 1200
 	}
 	return c, c.Validate()
 }

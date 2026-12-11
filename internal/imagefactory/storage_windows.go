@@ -25,7 +25,7 @@ import (
 
 type record struct {
 	SetupTransitions []setupTransition `json:"setup_transitions,omitempty"`
-	SetupBoot        int64             `json:"setup_boot,omitempty"`
+	SetupBoot        string            `json:"setup_boot,omitempty"`
 	ServicingBefore  *uint32           `json:"servicing_before,omitempty"`
 	ServicingAfter   *uint32           `json:"servicing_after,omitempty"`
 	GuestSetupPhase  string            `json:"guest_setup_phase,omitempty"`

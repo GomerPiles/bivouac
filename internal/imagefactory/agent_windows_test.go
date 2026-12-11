@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GomerPiles/bivouac/internal/guestagent"
 )
@@ -128,6 +129,9 @@ func answerInstallation(respond func([]string, []byte) ([]byte, int)) func([]str
 func TestFactoryAgentConversation(t *testing.T) {
 	var stages []string
 	r := &record{Name: "bivouac-aaaaaaa", Manifest: Manifest{ProbeSHA256: strings.Repeat("a", 64), ValidationSHA256: strings.Repeat("b", 64), AutologonSHA256: strings.Repeat("c", 64)}}
+	first := setupCheckpoint{Phase: "firstlogon", Boot: fixtureFirstLogonBoot, SpecializeBoot: fixtureSpecializeBoot, Steps: map[string]int64{"specialize": 3, "firstlogon": 3}}
+	zero := uint32(0)
+	settled := setupCheckpoint{Phase: "settle-reboot", Boot: fixtureSettledBoot, SpecializeBoot: fixtureSpecializeBoot, RebootFrom: fixtureFirstLogonBoot, Reboots: 1, ServicingBefore: &zero, ServicingAfter: &zero}
 	dial := fakeFactoryAgent(func(argv []string, input []byte) ([]byte, int) {
 		if slices.Equal(argv, []string{guestagent.WindowsPath, "version"}) {
 			stages = append(stages, "proof")
@@ -151,6 +155,30 @@ func TestFactoryAgentConversation(t *testing.T) {
 			return nil, 18
 		}
 		switch {
+		case payload.Script == setupEntry:
+			action, _ := payload.Data["action"].(string)
+			stages = append(stages, action)
+			switch action {
+			case "firstlogon":
+				b, _ := json.Marshal(first)
+				return b, 0
+			case "reboot":
+				return []byte("settle-reboot-scheduled"), 0
+			case "settled":
+				b, _ := json.Marshal(settled)
+				return b, 0
+			case "validated":
+				cp := settled
+				cp.Phase = "validate"
+				b, _ := json.Marshal(cp)
+				return b, 0
+			case "shutdown":
+				if payload.Data["boot"] != fixtureSettledBoot {
+					return nil, 40
+				}
+				return []byte("shutdown-scheduled"), 0
+			}
+			return nil, 18
 		case payload.Script == validateEntry:
 			stages = append(stages, "validate")
 			if payload.Data["require_setup"] != true || payload.Data["script_sha256"] != r.Manifest.ValidationSHA256 {
@@ -159,6 +187,9 @@ func TestFactoryAgentConversation(t *testing.T) {
 			return []byte(`{"ssh_server_absent":true,"secure_boot":true,"tpm_present":true,"tpm_ready":true,"guest_ready":true,"desktop_ready":true,"hardware_d3d11":true,"presented":true,"pixel_readback":true,"stage":7,"hresult":0,"vendor_id":4098,"device_id":1,"adapter_count":2,"hardware_adapter_count":1,"gpu_device_diagnostics_valid":true,"display_device_count":2,"virtual_render_device_count":1,"virtual_render_problem_code":0,"topology_valid":true,"active_display_count":1,"primary_display_count":1,"primary_width":1024,"primary_height":768,"virtual_equals_primary":true,"primary_adapter_kind":1,"hyperv_video_enabled":true,"hyperv_video_started":true}`), 0
 		case payload.Script == sanitizeEntry:
 			stages = append(stages, "sanitize")
+			if payload.Data["boot"] != fixtureSettledBoot {
+				return nil, 40
+			}
 			return []byte("sanitized"), 0
 		case strings.Contains(payload.Script, "hcs-runner-check.ps1"):
 			stages = append(stages, "runner")
@@ -167,13 +198,24 @@ func TestFactoryAgentConversation(t *testing.T) {
 			return nil, 18
 		}
 	})
-	if err := validateGuest(t.Context(), testConfig(), r, dial); err != nil {
+	session := guestSetupSession{record: r, config: testConfig(), dial: dial, bootStart: time.Now(), save: func() error { return nil }}
+	if err := session.prepare(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := sanitizeGuest(t.Context(), testConfig(), r, dial, 2); err != nil {
+	wait := func(name string, budget time.Duration) func(context.Context) error {
+		return func(ctx context.Context) error {
+			stages = append(stages, name)
+			deadline, ok := ctx.Deadline()
+			if !ok || time.Until(deadline) > budget || time.Until(deadline) < budget-time.Second {
+				return errors.New("wrong shutdown stage deadline")
+			}
+			return nil
+		}
+	}
+	if err := session.shutdown(t.Context(), wait("exit", shutdownExitBudget), wait("absence", shutdownAbsentBudget)); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(stages, []string{"installation", "validate", "runner", "installation", "sanitize"}) || r.Manifest.Topology == nil || r.Manifest.RunnerVersion != "2.300.0" || !r.Manifest.AutologonAccountMatches {
+	if !slices.Equal(stages, []string{"proof", "firstlogon", "reboot", "proof", "settled", "installation", "validate", "runner", "validated", "installation", "sanitize", "shutdown", "exit", "absence"}) || r.Phase != "shutdown" || r.Manifest.Topology == nil || r.Manifest.RunnerVersion != "2.300.0" || !r.Manifest.AutologonAccountMatches {
 		t.Fatal("wrong factory conversation")
 	}
 }

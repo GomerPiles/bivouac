@@ -16,24 +16,32 @@ import (
 	"time"
 )
 
+const (
+	fixtureSpecializeBoot = "11111111111111111111111111111111"
+	fixtureFirstLogonBoot = "22222222222222222222222222222222"
+	fixtureSettledBoot    = "33333333333333333333333333333333"
+)
+
 func TestSetupRebootTransitions(t *testing.T) {
 	for _, tc := range []struct {
 		name, want string
 	}{
 		{"success", ""},
+		{"ack then disconnect", ""},
 		{"unexpected disconnect", "disconnected"},
 		{"same boot", "new boot"},
 		{"wrong checkpoint", "checkpoint invalid"},
 		{"reboot bound", "reboot bound"},
 		{"servicing pending", "mask=2"},
-		{"reboot without disconnect", "without disconnect"},
 		{"unacknowledged disconnect", "disconnected"},
 		{"specialize deadline", "specialize duration"},
+		{"OOBE deadline", "oobe duration"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before, after := uint32(1), uint32(0)
-			first := setupCheckpoint{Phase: "firstlogon", Boot: 2, SpecializeBoot: 1, Steps: map[string]int64{"specialize": 5, "oobe": 10, "firstlogon": 15}}
-			settled := setupCheckpoint{Phase: "settle-reboot", Boot: 3, SpecializeBoot: 1, RebootFrom: 2, Reboots: 1, ServicingBefore: &before, ServicingAfter: &after, Steps: map[string]int64{"settle-reboot": 20}}
+			first := setupCheckpoint{Phase: "firstlogon", Boot: fixtureFirstLogonBoot, SpecializeBoot: fixtureSpecializeBoot, Steps: map[string]int64{"specialize": 5, "firstlogon": 15}}
+			settled := setupCheckpoint{Phase: "settle-reboot", Boot: fixtureSettledBoot, SpecializeBoot: fixtureSpecializeBoot, RebootFrom: fixtureFirstLogonBoot, Reboots: 1, ServicingBefore: &before, ServicingAfter: &after, Steps: first.Steps}
+			bootStart := time.Now().Add(-30 * time.Millisecond)
 			switch tc.name {
 			case "same boot":
 				settled.Boot = first.Boot
@@ -43,8 +51,11 @@ func TestSetupRebootTransitions(t *testing.T) {
 				settled.Reboots++
 			case "specialize deadline":
 				first.Steps["specialize"] = specializeBudget.Milliseconds() + 1
+			case "OOBE deadline":
+				bootStart = time.Now().Add(-oobeBudget - time.Second)
 			}
 			var awaitingReconnect atomic.Bool
+			var settledCalls atomic.Int32
 			dial := fakeFactoryAgent(func(_ []string, input []byte) ([]byte, int) {
 				if len(input) == 0 {
 					return nil, 0
@@ -70,12 +81,15 @@ func TestSetupRebootTransitions(t *testing.T) {
 					if tc.name == "unacknowledged disconnect" {
 						return nil, -1
 					}
-					if tc.name == "reboot without disconnect" {
+					if tc.name != "ack then disconnect" {
+						awaitingReconnect.Store(tc.name == "success")
 						return []byte("settle-reboot-scheduled"), 0
 					}
-					awaitingReconnect.Store(tc.name == "success")
 					return []byte("settle-reboot-scheduled"), -1
 				case "settled":
+					if settledCalls.Add(1) == 1 && tc.name == "success" {
+						return nil, 51
+					}
 					if tc.name == "servicing pending" {
 						return []byte(`{"servicing_reboot_pending":2}`), 46
 					}
@@ -87,7 +101,7 @@ func TestSetupRebootTransitions(t *testing.T) {
 			reconnectRefused := false
 			r := &record{Manifest: Manifest{AutologonSHA256: "fixture-pin"}}
 			var durable []setupTransition
-			s := guestSetupSession{record: r, config: testConfig(), save: func() error {
+			s := guestSetupSession{record: r, config: testConfig(), bootStart: bootStart, save: func() error {
 				durable = slices.Clone(r.SetupTransitions)
 				return nil
 			}, dial: func(ctx context.Context) (net.Conn, error) {
@@ -99,7 +113,7 @@ func TestSetupRebootTransitions(t *testing.T) {
 			}}
 			checkpoint, err := s.firstLogon(t.Context())
 			if err == nil {
-				err = s.phase(t.Context(), "settle-reboot", settleBudget, func(ctx context.Context) error {
+				err = s.phase(t.Context(), "settle-reboot", "reboot-requested", settleBudget, func(ctx context.Context) error {
 					_, err := s.settle(ctx, checkpoint)
 					return err
 				})
@@ -110,8 +124,11 @@ func TestSetupRebootTransitions(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || !reconnectRefused || r.ServicingBefore == nil || *r.ServicingBefore != 1 || r.ServicingAfter == nil || *r.ServicingAfter != 0 {
+			if err != nil || r.ServicingBefore == nil || *r.ServicingBefore != 1 || r.ServicingAfter == nil || *r.ServicingAfter != 0 {
 				t.Fatalf("settle proof failed: %v", err)
+			}
+			if tc.name == "success" && (!reconnectRefused || settledCalls.Load() != 2 || r.Manifest.PhaseMS["settle-reboot"] < 500) {
+				t.Fatal("missing re-dial, same-boot retry, or host-measured settle duration")
 			}
 			var phases []string
 			for _, row := range durable {
@@ -120,7 +137,7 @@ func TestSetupRebootTransitions(t *testing.T) {
 				}
 				phases = append(phases, row.Phase+"/"+row.State)
 			}
-			if !slices.Equal(phases, []string{"specialize/complete", "oobe/complete", "firstlogon/complete", "settle-reboot/started", "settle-reboot/reboot-requested", "settle-reboot/agent-disconnected", "settle-reboot/complete"}) {
+			if !slices.Equal(phases, []string{"specialize/complete", "oobe/complete", "firstlogon/complete", "settle-reboot/reboot-requested", "settle-reboot/reboot-acknowledged", "settle-reboot/complete"}) {
 				t.Fatal("missing or out-of-order transitions")
 			}
 		})
@@ -137,32 +154,32 @@ func TestSetupPhaseDeadlineAndJournalFailure(t *testing.T) {
 		<-ctx.Done()
 		return nil
 	}
-	if err := s.phase(t.Context(), "validate", time.Millisecond, run); ran || !errors.Is(err, saveErr) {
+	if err := s.phase(t.Context(), "validate", "started", time.Millisecond, run); ran || !errors.Is(err, saveErr) {
 		t.Fatal("work started without a durable transition")
 	}
 	s.save = func() error { return nil }
-	if err := s.phase(t.Context(), "validate", time.Millisecond, run); !ran || !errors.Is(err, context.DeadlineExceeded) || r.SetupTransitions[len(r.SetupTransitions)-1].State != "failed" {
+	if err := s.phase(t.Context(), "validate", "started", time.Millisecond, run); !ran || !errors.Is(err, context.DeadlineExceeded) || r.SetupTransitions[len(r.SetupTransitions)-1].State != "failed" {
 		t.Fatal("guest phase deadline did not fail the build")
 	}
 }
 
 func TestGuestJournalAtomicTransitions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "setup-journal.json")
-	input, _ := json.Marshal(map[string]string{"path": path})
+	input, _ := json.Marshal(map[string]string{"path": path, "specialize": fixtureSpecializeBoot, "firstlogon": fixtureFirstLogonBoot})
 	journal := strings.ReplaceAll(setupJournal, `'C:\ProgramData\Bivouac\Image\setup-journal.json'`, "$fixture.path")
 	out := runTestPS(t, "$ErrorActionPreference='Stop'\n"+journal+`
 $fixture=[Console]::In.ReadToEnd()|ConvertFrom-Json
 $j=Open-SetupJournal
 $j.specialize_attempted=$true
 Save-SetupJournal $j
-Complete-SetupPhase $j '' 'specialize' 10 1
+Complete-SetupPhase $j '' 'specialize' 10 $fixture.specialize
 $j=Open-SetupJournal
-Complete-SetupPhase $j 'specialize' 'oobe' 20 2
-try{Complete-SetupPhase $j 'specialize' 'oobe' 30 2;exit 1}catch{}
+Complete-SetupPhase $j 'specialize' 'oobe' $null $fixture.firstlogon
+try{Complete-SetupPhase $j 'specialize' 'oobe' $null $fixture.firstlogon;exit 1}catch{}
 [Console]::Out.Write([IO.File]::ReadAllText($fixture.path))
 `, input)
 	var checkpoint setupCheckpoint
-	if json.Unmarshal([]byte(out), &checkpoint) != nil || checkpoint.Phase != "oobe" || checkpoint.SpecializeBoot != 1 || checkpoint.Boot != 2 || checkpoint.Steps["specialize"] != 10 || checkpoint.Steps["oobe"] != 20 {
+	if json.Unmarshal([]byte(out), &checkpoint) != nil || checkpoint.Phase != "oobe" || checkpoint.SpecializeBoot != fixtureSpecializeBoot || checkpoint.Boot != fixtureFirstLogonBoot || checkpoint.Steps["specialize"] != 10 || len(checkpoint.Steps) != 1 {
 		t.Fatal("guest checkpoint did not persist sequential phases")
 	}
 	if _, err := os.Stat(path + ".new"); !os.IsNotExist(err) {
@@ -185,13 +202,13 @@ func TestFirstLogonSecuresAutologonBeforeReboot(t *testing.T) {
 }
 
 func TestSetupAnswerCleanup(t *testing.T) {
-	for _, tc := range []struct{ name, path, body string }{
-		{"clean", "", ""},
-		{"root answer", "autounattend.xml", "<unattend/>"},
-		{"Panther element", `Windows\Panther\setupact.log`, "<p:AutoLogon />"},
-		{"Sysprep element", `Windows\System32\Sysprep\Panther\other.txt`, "<Password/>"},
-		{"answer under arbitrary name", `Windows\Panther\other.xml`, "<unattend/>"},
-		{"UTF16 element", `Windows\Panther\wide.log`, "<\x00P\x00a\x00s\x00s\x00w\x00o\x00r\x00d\x00/\x00>\x00"},
+	for _, tc := range []struct{ name, path, body, root, relative, marker string }{
+		{name: "clean"},
+		{"root answer", "autounattend.xml", "<unattend/>", "system drive", "autounattend.xml", "answer-file"},
+		{"Panther element", `Windows\Panther\setupact.log`, "fixture-content <p:AutoLogon />", "Panther", "setupact.log", "autologon"},
+		{"Sysprep element", `Windows\System32\Sysprep\Panther\other.txt`, "<Password/>", "Sysprep", `Panther\other.txt`, "password"},
+		{"answer under arbitrary name", `Windows\Panther\other.xml`, "<unattend/>", "Panther", "other.xml", "unattend"},
+		{"UTF16 element", `Windows\Panther\wide.log`, "<\x00P\x00a\x00s\x00s\x00w\x00o\x00r\x00d\x00/\x00>\x00", "Panther", "wide.log", "password"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -202,6 +219,7 @@ func TestSetupAnswerCleanup(t *testing.T) {
 				`Windows\Panther\UnattendGC\autounattend.xml.bak`,
 				`Windows\System32\Sysprep\Panther\unattend.xml`,
 			}
+			answerContent := strings.Repeat("a", 70001) + "<unattend><AutoLogon/></unattend>"
 			for _, name := range append(slices.Clone(answers), tc.path) {
 				if name == "" {
 					continue
@@ -210,7 +228,7 @@ func TestSetupAnswerCleanup(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 					t.Fatal(err)
 				}
-				body := "<unattend><AutoLogon/></unattend>"
+				body := answerContent
 				if name == tc.path {
 					body = tc.body
 				}
@@ -218,11 +236,17 @@ func TestSetupAnswerCleanup(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			input, _ := json.Marshal(map[string]string{"root": root, "windows": windows})
+			input, _ := json.Marshal(map[string]any{"root": root, "windows": windows, "size": len(answerContent)})
 			out := runTestPS(t, "$ErrorActionPreference='Stop'\n"+answerCleanup+`
 $d=[Console]::In.ReadToEnd()|ConvertFrom-Json
+function Remove-Item([string]$LiteralPath,[switch]$Force){
+ $bytes=[IO.File]::ReadAllBytes($LiteralPath)
+ if($bytes.Length -ne $d.size){throw 'answer changed length'}
+ foreach($byte in $bytes){if($byte -ne 0){throw 'answer byte not overwritten'}}
+ Microsoft.PowerShell.Management\Remove-Item -LiteralPath $LiteralPath -Force:$Force
+}
 try{Clear-SetupAnswers $d.windows $d.root;[Console]::Out.Write('clean')}
-catch{[Console]::Out.Write('refused')}
+catch{}
 `, input)
 			if (out == "clean") != (tc.name == "clean") {
 				t.Fatal("answer file or elements escaped sanitation")
@@ -233,8 +257,78 @@ catch{[Console]::Out.Write('refused')}
 						t.Fatal("answer copy survived sanitation")
 					}
 				}
+			} else {
+				var fact struct{ Root, Path, Marker string }
+				diagnostic := answerRefusal([]byte(out))
+				if json.Unmarshal([]byte(out), &fact) != nil || fact.Root != tc.root || fact.Path != tc.relative || fact.Marker != tc.marker || strings.Contains(out, "fixture-content") || diagnostic == "" {
+					t.Fatal("refusal lost sanitized marker and relative path")
+				}
+				dial := fakeFactoryAgent(func([]string, []byte) ([]byte, int) { return []byte(out), 48 })
+				if _, err := guestRun(t.Context(), dial, sanitizeEntry, nil); err == nil || !strings.Contains(err.Error(), diagnostic) {
+					t.Fatal("answer scan refusal lost across agent transport")
+				}
 			}
 		})
+	}
+}
+
+func TestSetupAnswerRefusesHardLinkBeforeOverwrite(t *testing.T) {
+	root := t.TempDir()
+	win := filepath.Join(root, "Windows")
+	panther := filepath.Join(win, "Panther")
+	if err := os.MkdirAll(filepath.Join(win, "System32"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(panther, 0700); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(root, "ordinary.txt")
+	const contents = "ordinary fixture file"
+	if err := os.WriteFile(other, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(other, filepath.Join(panther, "unattend.xml")); err != nil {
+		t.Fatal(err)
+	}
+	input, _ := json.Marshal(map[string]string{"root": root, "windows": win})
+	out := runTestPS(t, "$ErrorActionPreference='Stop'\n"+answerCleanup+`
+$d=[Console]::In.ReadToEnd()|ConvertFrom-Json
+try{Clear-SetupAnswers $d.windows $d.root}catch{[Console]::Out.Write('refused')}
+`, input)
+	body, err := os.ReadFile(other)
+	if out != "refused" || err != nil || string(body) != contents {
+		t.Fatal("sanitation overwrote a hard-linked file")
+	}
+}
+
+func TestAnswerRefusalRejectsUnsafeGuestMetadata(t *testing.T) {
+	for _, raw := range []string{
+		`{"root":"Panther","path":"..\\outside.log","marker":"autologon"}`,
+		`{"root":"Panther","path":"C:\\outside.log","marker":"password"}`,
+		`{"root":"Sysprep","path":"setup.log","marker":"arbitrary output"}`,
+		`{"root":"wrong","path":"setup.log","marker":"unattend"}`,
+		`{"root":"Panther","path":"setup\n.log","marker":"unattend"}`,
+	} {
+		if answerRefusal([]byte(raw)) != "" {
+			t.Fatal("unsafe metadata reached the diagnostic")
+		}
+	}
+}
+
+func TestDefaultTimeoutCoversSetupBudgets(t *testing.T) {
+	c := testConfig()
+	c.TimeoutSeconds = 0
+	b, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err = DecodeConfig(strings.NewReader(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	budgets := guestStartBudget + specializeBudget + oobeBudget + firstLogonBudget + settleBudget + validateBudget + sanitizeBudget + shutdownBudget
+	if time.Duration(c.TimeoutSeconds)*time.Second-budgets < time.Minute {
+		t.Fatal("default timeout does not cover the fixed budgets and margin")
 	}
 }
 

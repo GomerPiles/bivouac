@@ -49,9 +49,7 @@ try{
     exit 43
    }
    [Console]::Out.Write('settle-reboot-scheduled');[Console]::Out.Flush()
-   # Keep this connection open until Windows tears down the interactive session.
-   Start-Sleep -Seconds 40
-   exit 44
+   exit 0
   }
   'settled' {
    Require-SetupPhase $journal 'firstlogon'
@@ -65,7 +63,7 @@ try{
     Write-SetupResult @{servicing_reboot_pending=$pending}
     exit 46
    }
-   Complete-SetupPhase $journal 'firstlogon' 'settle-reboot' ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$journal.completed_ms) $boot
+   Complete-SetupPhase $journal 'firstlogon' 'settle-reboot' $null $boot
    Write-SetupResult $journal
   }
   'validated' {
