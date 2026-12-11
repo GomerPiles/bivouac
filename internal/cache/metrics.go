@@ -90,7 +90,7 @@ func (s *Service) LogSummary() {
 	}
 	d := s.store.Diagnostics()
 	objects, used, reserved := s.store.Stats()
-	s.log.Info("cache store summary", "objects", objects, "stored_bytes", used, "reserved_bytes", reserved, "evictions", d.Evictions, "evicted_bytes", d.EvictedBytes, "invalidations", d.Invalidations, "startup_discarded_files", d.StartupDiscardedFiles)
+	s.log.Info("cache store summary", "objects", objects, "stored_bytes", used, "reserved_bytes", reserved, "evictions", d.Evictions, "evicted_bytes", d.EvictedBytes, "evicted_unread", d.EvictedUnread, "evicted_unread_bytes", d.EvictedUnreadBytes, "invalidations", d.Invalidations, "startup_discarded_files", d.StartupDiscardedFiles)
 }
 
 func (s *Service) serveMetrics(w http.ResponseWriter, r *http.Request) {
