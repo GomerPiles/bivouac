@@ -27,7 +27,12 @@ function checkpoint(value) {
   fs.renameSync(temporary, path.join(root, 'stage.json'));
 }
 
-let storing = false;
+let storing = false, images = false;
+// Public multi-arch images pinned by index digest: one from each cached registry.
+const containerImages = [
+  'ghcr.io/containerd/busybox@sha256:7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c',
+  'docker.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc'
+];
 function check(value, message) {
   if (!value) {
     console.error('Validation check failed: ' + message);
@@ -45,6 +50,7 @@ async function metrics() {
   if (!process.env.BIVOUAC_CACHE_CONFIG) return;
   const b = JSON.parse(fs.readFileSync(process.env.BIVOUAC_CACHE_CONFIG));
   storing = b.store_uploads === true;
+  images = b.container_images === true;
   const response = await get(b.url + '/metrics', {ca: b.ca, agent: false,
     headers: {authorization: 'Bearer ' + b.token}});
   check(response.statusCode === 200, 'metrics status');
@@ -178,8 +184,30 @@ async function releases() {
   check(signatures[0] !== signatures[1], 'release signatures did not rotate');
   console.log('Fresh signed release URLs verified: distinct=true');
 }
+// Pull each image, remove it, and pull it again: the second pull of every
+// blob must be a local hit. A cold host cache makes the first pull misses.
+async function pulls(before) {
+  check(process.platform === 'linux' && images, 'images validation needs a Linux guest with container_images');
+  const timed = async args => { const start = Date.now(); await child('docker', args); return Date.now() - start; };
+  const first = [];
+  for (const image of containerImages) {
+    await timed(['image', 'rm', '--force', image]).catch(() => {});
+    first.push(await timed(['pull', '--quiet', image]));
+  }
+  const cold = await metrics();
+  const blobs = (cold.container_images.hits + cold.container_images.misses) - (before.container_images.hits + before.container_images.misses);
+  check(blobs >= 2 * containerImages.length && cold.container_images.failures === before.container_images.failures, 'container blobs not served by the cache');
+  const second = [];
+  for (const image of containerImages) {
+    await timed(['image', 'rm', '--force', image]);
+    second.push(await timed(['pull', '--quiet', image]));
+  }
+  const warm = await metrics();
+  check(warm.container_images.misses === cold.container_images.misses && warm.container_images.hits - cold.container_images.hits === blobs, 'repeated pulls must be local hits');
+  console.log('Container image pulls passed: blobs=' + blobs + ' first_ms=' + first.join(',') + ' repeat_ms=' + second.join(','));
+}
 async function main() {
-  check(['save', 'restore', 'fallback', 'outage', 'interrupt', 'limited', 'mixed'].includes(mode) && /^[a-z0-9-]{1,64}$/.test(nonce), 'validation inputs');
+  check(['save', 'restore', 'fallback', 'outage', 'interrupt', 'limited', 'mixed', 'images'].includes(mode) && /^[a-z0-9-]{1,64}$/.test(nonce), 'validation inputs');
   check(!fs.existsSync(root), 'fresh guest sentinel');
   fs.mkdirSync(root, {mode: 0o700});
   checkpoint('bundles');
@@ -189,6 +217,10 @@ async function main() {
   if (mode === 'fallback') check(!before, 'cache must be disabled for fallback validation');
   else check(before, 'cache integration missing');
   if (mode === 'limited' || mode === 'interrupt') check(storing, mode + ' validation requires store_uploads');
+  if (mode === 'images') {
+    checkpoint('images');
+    await pulls(before);
+  }
   if (mode === 'outage') {
     checkpoint('release-before-outage');
     await releases();
