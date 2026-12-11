@@ -142,7 +142,8 @@ unserved, which a launched or waiting sweep reduces by one. They never
 recount demand: cached statistics still count a finished job, and a sweep
 that exits without a reported job may have run one. Such changes, a foreign
 VM exiting, and retries within 30 s of a failed instance wait for the next
-poll result.
+poll result. A poll result that arrives during a retry supersedes it
+before the next launch.
 
 A session that ends reconnects after 1 s, doubling to at most a minute
 while sessions fail; one successful poll resets the delay.
@@ -171,7 +172,8 @@ Sweeps are a defensive check for label-routed work. After each session
 open, and whenever a runner starts a run the scale set did not assign,
 bivouac starts a sweep
 runner: a registered runner with no assigned job. While a sweep is pending
-or waiting, no additional assigned-job guests start. The sweep can serve
+or waiting for a job, no additional assigned-job guests start; once it runs
+one, even before the job's identity is known, they may. The sweep can serve
 an assignment received while it boots. A sweep
 that finds nothing retires after `sweep_idle_timeout` (default 90 s);
 one that ran a job is followed by another sweep.

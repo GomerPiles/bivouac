@@ -273,7 +273,7 @@ func TestWakeDoesNotRecountFinishedJobs(t *testing.T) {
 	if err := h.store.Remove("done"); err != nil {
 		t.Fatal(err)
 	}
-	h.m.serveUnserved(ctx, p, 100)
+	h.m.serveUnserved(ctx, p, 100, func() bool { return false })
 	if n := len(h.m.activeFor("macos")); n != 0 {
 		t.Fatalf("wake launched %d guests for a finished job", n)
 	}
@@ -341,4 +341,34 @@ func TestSweepExitWaitsForPollResult(t *testing.T) {
 	}
 	h.gh.PushTo(macSet, &github.Message{MessageID: 2, Statistics: &github.Statistics{TotalAssignedJobs: 1}})
 	h.eventually("guest for the still-assigned job", func() bool { _, a := h.guests(); return len(a) == 1 })
+}
+
+// A ready poll result supersedes the saved count, even when it arrives
+// while the wake checks capacity.
+func TestWakeYieldsToReadyPollResult(t *testing.T) {
+	h := newHarness(t, nil)
+	h.m.accepting.Store(true)
+	p := &poller{name: "macos", assigned: map[int64]bool{}, unserved: 1}
+	h.m.serveUnserved(context.Background(), p, 100, func() bool { return true })
+	if n := len(h.m.activeFor("macos")); n != 0 {
+		t.Fatalf("wake launched %d guests past a ready poll result", n)
+	}
+}
+
+// A sweep running a job, before its identity is reported, no longer holds
+// back the remaining unserved assignments.
+func TestRunningSweepDoesNotBlockUnserved(t *testing.T) {
+	h := newHarnessSweep(t, nil, true)
+	h.m.accepting.Store(true)
+	if err := h.store.Put(&state.Instance{ID: "sweep", Name: "bivouac-macos-sweep", Provider: "macos", Phase: state.PhaseRunning, Sweep: true}); err != nil {
+		t.Fatal(err)
+	}
+	p := &poller{name: "macos", assigned: map[int64]bool{}, unserved: 1}
+	h.m.serveUnserved(context.Background(), p, 100, func() bool { return false })
+	_, assigned := h.guests()
+	h.m.cancelRuns(true)
+	h.m.Wait()
+	if len(assigned) != 1 {
+		t.Fatalf("launched %d guests beside a running sweep, want 1", len(assigned))
+	}
 }
