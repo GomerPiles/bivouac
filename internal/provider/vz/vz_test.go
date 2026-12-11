@@ -292,7 +292,7 @@ func TestLifecycleArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := r.calls[len(r.calls)-1]
-	if got := strings.Join(run, " "); got != "Start input rootless-network bivouac-macos-abc" {
+	if got := strings.Join(run, " "); got != "Start input rootless-network disk-sync=none bivouac-macos-abc" {
 		t.Fatalf("start = %q", got)
 	}
 	if err := p.WaitReady(ctx, spec.Name); err != nil {
@@ -454,6 +454,15 @@ func TestRunnerLaunchCarriesMachineOptions(t *testing.T) {
 	}
 	if got := strings.Join(r.calls[len(r.calls)-1], " "); got != "Start input rootless-network display=1920x1080@144 disk-sync=none "+fixtureName {
 		t.Fatalf("start = %q", got)
+	}
+}
+
+func TestMachineOptionsDefaultToNoDiskSync(t *testing.T) {
+	if got := MachineOptions(config.Machine{}).DiskSync; got != "none" {
+		t.Fatalf("default disk sync = %q, want none", got)
+	}
+	if got := MachineOptions(config.Machine{DiskSync: "full"}).DiskSync; got != "full" {
+		t.Fatalf("configured disk sync = %q, want full", got)
 	}
 }
 

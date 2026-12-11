@@ -737,8 +737,9 @@ path fits `sun_path` whatever the name.
 - Machine options: `[providers.*.vz.machine]` (runner guests) and
   `[providers.*.vz.containers.machine]` (the engine VM) hold typed, validated
   options mapped to framework settings: `display` (width, height, optional
-  ppi; macOS guests), `disk_sync` (`full`, `fsync`, or `none`, which ignores
-  guest flushes and suits only disposable clones), and
+  ppi; macOS guests), `disk_sync` (`none`, the default, ignores guest flushes,
+  which suits clones deleted after one job; `fsync` or `full` keep them;
+  image builds always use `full`), and
   `nested_virtualization`. There is no raw passthrough. Options are checked
   against the baseline's OS when a guest is created: the framework offers
   nesting only to Linux guests (runners or engine VMs, giving their containers
@@ -1913,7 +1914,9 @@ and commit with store files open. An attempt ends after a minute waiting on upst
 total deadline; the fill then resumes from its offset with an If-Match range
 request, up to three times. Upload relays stream every request body to Azure.
 
-`cache.release_proxy` optionally adds a general GitHub release proxy. A
+`cache.enabled` and `cache.release_proxy` default on wherever the cache has a
+transport (not Windows Sandbox or isolated container pairs); setting either
+false opts out. The release proxy is a general GitHub release proxy. A
 loopback bridge in the guest accepts standard HTTP proxy clients and carries
 the guest capability over TLS to the host service. The guest bootstrap installs
 the temporary root in its system keychain and provides trust bundles for curl,
@@ -1972,7 +1975,8 @@ SAS. TLS identities rotate on daemon restart. Existing guests retain their
 upstream paths if their old cache endpoint disappears. This accelerates
 restores; it does not reduce GitHub cache uploads, storage, or metadata calls.
 
-`cache.store_uploads` (default off) keeps a copy of each Actions save, so the
+`cache.store_uploads` (default on when every provider is vz, the only validated
+hosts) keeps a copy of each Actions save, so the
 next restore does not download what was just uploaded. The preload replaces the
 creation response's signed upload URL with a host relay URL. The host sends
 each Put Blob, Put Block and Put Block List to Azure itself, appending only the

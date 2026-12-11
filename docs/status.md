@@ -196,8 +196,10 @@ and all 15 scheduled update, index, trim, scrub, firmware, sysstat and MOTD
 timers were masked, and the Linux fixture passed on two cold clones. Untuned clones of the aged baseline had fstrim, motd-news,
 apt-daily-upgrade and fwupd-refresh due within 25 min of boot. Docker and
 public HTTPS worked on the tuned clone. `image inspect` and `doctor` reported
-untuned, pre-profile and drifted profiles. Not run live: a scale-set job on a
-tuned Linux baseline.
+untuned, pre-profile and drifted profiles. A downstream project's arm64 suite
+passed under the scale set on a tuned baseline with `disk_sync = "none"`: 14
+running services, 2 timers, userspace boot 1.2 s (2.2 s untuned), agent ready
+in 6.6 s as before. Guest 4 KiB `fsync` fell from 9–10 ms (`full`) to 0.05 ms.
 
 ## Shared Linux runtime
 
