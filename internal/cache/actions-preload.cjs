@@ -26,8 +26,32 @@ function remember(map, prefix, source, url) {
   return true;
 }
 
+// A claim waits for the host's answer for the host-issued bound, which exceeds
+// the host's own upstream check. Without an answer the guest goes straight to
+// GitHub and reports why, since only the guest saw it. Host error answers are
+// already logged and counted by the host.
+const claimTimeout = Number.isInteger(config.claim_timeout_ms) && config.claim_timeout_ms > 0 ? config.claim_timeout_ms : 10000;
+function report(kind, reason) {
+  const body = JSON.stringify({kind, reason});
+  const request = original.call(https, new URL('/fallback', endpoint), {
+    method: 'POST', ca: config.ca, agent: false,
+    headers: {'Authorization': `Bearer ${config.token}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body)}
+  }, response => response.resume());
+  request.setTimeout(claimTimeout, () => request.destroy());
+  request.on('error', () => {});
+  request.end(body);
+}
+
 function claim(path, source) {
   return new Promise(resolve => {
+    let settled = false, timer;
+    const finish = (url, reason) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (reason) report(path === '/lease' ? 'lease' : 'upload', reason);
+      resolve(url);
+    };
     const body = JSON.stringify({url: source});
     const request = original.call(https, new URL(path, endpoint), {
       method: 'POST', ca: config.ca, agent: false,
@@ -35,14 +59,17 @@ function claim(path, source) {
     }, response => {
       let data = '';
       response.on('data', chunk => { if (data.length < 16384) data += chunk; });
-      response.on('error', () => resolve(source));
+      response.on('error', () => finish(source, 'transport'));
+      response.on('aborted', () => finish(source, 'transport'));
       response.on('end', () => {
-        try { const parsed = JSON.parse(data); resolve(response.statusCode === 200 && typeof parsed.url === 'string' ? parsed.url : source); }
-        catch { resolve(source); }
+        try { const parsed = JSON.parse(data); finish(response.statusCode === 200 && typeof parsed.url === 'string' ? parsed.url : source); }
+        catch { finish(source); }
       });
     });
-    request.setTimeout(2500, () => request.destroy());
-    request.on('error', () => resolve(source));
+    // One bound for the whole exchange: connect, TLS, the host's upstream
+    // check and the answer. An idle-socket timer would restart on each byte.
+    timer = setTimeout(() => { finish(source, 'timeout'); request.destroy(); }, claimTimeout);
+    request.on('error', () => finish(source, 'transport'));
     request.end(body);
   });
 }

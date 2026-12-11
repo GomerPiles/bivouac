@@ -1282,7 +1282,13 @@ local filesystem failures. `cache fill resumed` names each resume's reason and
 offset. `cache reader left during fill` is a guest that stopped waiting for
 another request's fill, which continues.
 `cache SSH transport ended during requests` names a guest whose transport
-dropped mid-transfer. Keep the cache while investigating; it is evidence.
+dropped mid-transfer.
+A restore without a `cache object served` line went straight to GitHub at
+lease time: look for `cache lease unavailable` (host refusal, with `reason`
+and `elapsed_ms`), `cache lease abandoned by guest` (the guest stopped
+waiting, with `stage` and `elapsed_ms`) and `cache lease bypassed by guest`
+(the guest's own `timeout` or `transport` report). `cache lease slow` marks a
+lease that took over a second but still served locally. Keep the cache while investigating; it is evidence.
 
 A relayed save logs `cache upload relayed` with its `guest`, then
 `cache upload stored` (with `object`), `cache upload not stored` with a

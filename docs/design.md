@@ -1880,7 +1880,14 @@ stores archives, not a second cache-key database. Each new read validates its fr
 an upstream HEAD, including on a local hit; expired or denied capabilities
 cannot expose cached bytes. Object identity excludes URL query credentials.
 A lease request carries only that URL. HEAD on a lease answers from the
-lease's upstream metadata without filling.
+lease's upstream metadata without filling. The upstream HEAD is bounded at 5 s;
+the bootstrap's `claim_timeout_ms` (10 s) bounds the guest's whole lease or
+upload claim, connection included, so a slow but answered lease still serves
+locally. A guest that gets no answer goes straight to GitHub and posts a
+fixed `{kind, reason}` report (`lease`/`upload`, `timeout`/`transport`) to
+`/fallback`; reports are bounded per grant. A refused lease and a reported
+lease fallback each count one archive bypass; the host logs a lease the guest
+abandoned without counting it, since the guest reports it.
 The preload retains each rewritten download's original signed URL only in the
 Node process, with at most 4096 mappings. When full it leaves new lookups public
 instead of discarding an in-flight reader's recovery source. A failed local
@@ -1998,7 +2005,8 @@ response-body bytes accepted by the client writer, including partial ranges.
 Conditional reads can count as hits with zero body bytes. Bypasses and transfer
 failures are separate; failed fills redirected upstream have no observable
 fallback body bytes, and a streamed fill that fails counts its delivered bytes
-as a failed miss. HEAD, cache-service metadata and opaque tunnels are
+as a failed miss. Refused and guest-reported lease fallbacks are archive
+bypasses (refusals carry the object size when known). HEAD, cache-service metadata and opaque tunnels are
 excluded, and concurrent coalesced reads count as hits. Proxy bypass totals
 include uncached forwarded GETs, not only release assets. These are delivered
 bytes, not unique stored bytes, total upstream traffic or a bandwidth benchmark.

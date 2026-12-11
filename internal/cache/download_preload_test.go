@@ -37,14 +37,16 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 	if err != nil {
 		t.Skip("Node needed for the guest adapter")
 	}
-	for _, mode := range []string{"cached", "refused", "partial", "expired"} {
+	// slow answers the lease after the earlier 2.5 s guest bound but within
+	// the host-issued one; stalled outlasts it, so the guest reports a bypass.
+	for _, mode := range []string{"cached", "refused", "partial", "expired", "slow", "stalled"} {
 		for _, method := range []string{"GET", "get"} {
 			t.Run(mode+"_"+method, func(t *testing.T) {
 				payload := make([]byte, 65536)
 				for i := range payload {
 					payload[i] = byte(i % 251)
 				}
-				var upstreamGets, localGets atomic.Int32
+				var upstreamGets, localGets, reports atomic.Int32
 				serve := func(w http.ResponseWriter, r *http.Request, partial bool) {
 					offset, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(r.Header.Get("Range"), "bytes="), "-"))
 					if err != nil || offset < 0 || offset >= len(payload) {
@@ -69,7 +71,9 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 				}
 				upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					upstreamGets.Add(1)
-					if r.URL.Path != "/archive" || r.URL.RawQuery != "sig=fixture" || r.Header.Get("Authorization") != "" || r.Header.Get("Proxy-Authorization") != "" {
+					// After a failed claim the program itself sends its fixed headers upstream.
+					private := mode != "stalled" && (r.Header.Get("Authorization") != "" || r.Header.Get("Proxy-Authorization") != "")
+					if r.URL.Path != "/archive" || r.URL.RawQuery != "sig=fixture" || private {
 						t.Error("fallback changed source or leaked a private header")
 						w.WriteHeader(403)
 						return
@@ -84,7 +88,27 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 						if r.Header.Get("Authorization") != "Bearer guest-only" {
 							t.Error("claim lost guest authentication")
 						}
+						// Consume the claim so the server notices the guest leaving.
+						_, _ = io.Copy(io.Discard, r.Body)
+						switch mode {
+						case "slow":
+							time.Sleep(2700 * time.Millisecond)
+						case "stalled":
+							select {
+							case <-r.Context().Done():
+							case <-time.After(10 * time.Second):
+								t.Error("guest kept waiting past its claim bound")
+							}
+							return
+						}
 						_ = json.NewEncoder(w).Encode(map[string]string{"url": localURL + "/object/fixture"})
+					case "/fallback":
+						var report map[string]string
+						if r.Header.Get("Authorization") != "Bearer guest-only" || json.NewDecoder(r.Body).Decode(&report) != nil || report["kind"] != "lease" || report["reason"] != "timeout" || len(report) != 2 {
+							t.Error("fallback report changed", report)
+						}
+						reports.Add(1)
+						w.WriteHeader(http.StatusNoContent)
 					case "/object/fixture":
 						localGets.Add(1)
 						switch mode {
@@ -116,7 +140,7 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 				preload := filepath.Join(dir, "preload.cjs")
 				settings := filepath.Join(dir, "cache.json")
 				cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: endpoint.Certificate().Raw})
-				data, _ := json.Marshal(Bootstrap{URL: endpoint.URL, Token: "guest-only", CA: string(cert)})
+				data, _ := json.Marshal(Bootstrap{URL: endpoint.URL, Token: "guest-only", CA: string(cert), ClaimTimeoutMS: 3500})
 				if os.WriteFile(preload, Preload(), 0600) != nil || os.WriteFile(settings, data, 0600) != nil {
 					t.Fatal("private fixture unavailable")
 				}
@@ -132,12 +156,18 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 				if err != nil || !bytes.Equal(bytes.TrimSpace(output), []byte("download recovery verified")) {
 					t.Fatalf("download retry did not recover intact bytes: deadline=%t local_requests=%d upstream_requests=%d", ctx.Err() != nil, localGets.Load(), upstreamGets.Load())
 				}
-				if localGets.Load() != 1 {
+				expectedLocal, expected, expectedReports := int32(1), int32(1), int32(0)
+				switch mode {
+				case "cached", "slow":
+					expected = 0
+				case "stalled":
+					expectedLocal, expectedReports = 0, 1
+				}
+				if localGets.Load() != expectedLocal {
 					t.Fatal("failed local lease was retried instead of its source")
 				}
-				expected := int32(1)
-				if mode == "cached" {
-					expected = 0
+				if reports.Load() != expectedReports {
+					t.Fatal("guest fallback report count changed", reports.Load())
 				}
 				if upstreamGets.Load() != expected {
 					t.Fatal("download source retry count changed")
