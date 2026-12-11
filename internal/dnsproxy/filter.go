@@ -22,6 +22,8 @@ func recordSet(rr dns.RR, typ uint16) rrset {
 // Filter runs only with the child's current admission policy. Unknown RDATA is
 // opaque. Unchanged responses retain their exact wire representation; rewritten
 // messages use the codec's record-aware name compression and RFC3597 support.
+// A denied A answer yields NXDOMAIN. AAAA records and SVCB/HTTPS address hints
+// are removed, signatures on changed RRsets dropped, and AD cleared.
 func Filter(raw []byte, q *dns.Msg, allow func(netip.Addr) bool) ([]byte, bool, error) {
 	m, err := ValidateResponse(raw, q)
 	if err != nil {

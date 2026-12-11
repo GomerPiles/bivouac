@@ -108,8 +108,10 @@ func newNetwork(parent context.Context, mac string, o options) (*Network, error)
 	n.wire = newPacketLink(ctx, n.link, dataQueueFrames, controlQueueFrames)
 	// Protocol registration is the extension point for IPv6/ICMP. Keep each
 	// family's link control and socket admission explicit; adding a protocol
-	// here alone must never enable guest egress. Flow ownership uses netip.Addr
-	// so a future admitted IPv6 flow can share the same bounded lifecycle.
+	// here alone must never enable guest egress. IPv6 would need scoped route
+	// admission, NDP/RA and sandbox rights together; ICMP its own admitted
+	// translator. Flow ownership uses netip.Addr so a future admitted IPv6 flow
+	// can share the same bounded lifecycle.
 	n.s = stack.New(stack.Options{NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol, arp.NewProtocol}, TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol}})
 	limit := o.settings.TCPBufferLimit()
 	if err := n.s.SetTransportProtocolOption(tcp.ProtocolNumber, &tcpip.TCPSendBufferSizeRangeOption{Min: tcp.MinBufferSize, Default: limit, Max: limit}); err != nil {
@@ -194,6 +196,9 @@ func (n *Network) track(c net.Conn, a netip.Addr) bool {
 	return true
 }
 func (n *Network) untrack(c net.Conn) { n.mu.Lock(); delete(n.flows, c); n.mu.Unlock(); _ = c.Close() }
+
+// tcp reserves a slot before dialing, so the flow ceiling includes pending
+// handshakes. Cache payloads share it, while CRL streams have reserved slots.
 func (n *Network) tcp(r *tcp.ForwarderRequest) {
 	id := r.ID()
 	var kind cachelink.Kind
@@ -302,6 +307,9 @@ func port(p uint16) string {
 		}
 	}
 }
+
+// udp forwards datagrams on the host IPv4 socket, which handles upstream
+// fragmentation independently of the virtual link. There is no ICMP relay.
 func (n *Network) udp(r *udp.ForwarderRequest) bool {
 	id := r.ID()
 	a := ipv4Addr(id.LocalAddress)
@@ -407,6 +415,8 @@ func (n *Network) udp(r *udp.ForwarderRequest) bool {
 				_, err = guest.Write((*buffer)[:count])
 			}
 			n.udpBuffers.Put(buffer)
+			// Upstream UDP DNS and NTP need only one reply. Virtual DNS has
+			// its own handler and admission budget.
 			if err != nil || id.LocalPort == 53 || id.LocalPort == 123 {
 				break
 			}
@@ -416,6 +426,9 @@ func (n *Network) udp(r *udp.ForwarderRequest) bool {
 	}()
 	return true
 }
+
+// revalidate closes public flows that no longer pass host admission after a
+// route or interface change. Polling leaves a non-atomic observation window.
 func (n *Network) revalidate() {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()

@@ -3,19 +3,14 @@
 The experimental `crosvm` provider runs Linux/amd64 with WHPX and gfxstream
 alongside the HCS Windows provider. It needs no
 administrator token once Windows Hypervisor Platform and the GPU driver are
-installed. The operator approved normal trusted-job cutover after isolated
-validation. Remaining hostile-network tests still require operator review;
-this does not establish isolation for arbitrary untrusted workflows.
+installed. It is not ready for untrusted workflows
+([#65](https://github.com/GomerPiles/bivouac/issues/65)).
 
-The normal manager owns GitHub authentication, budgets and durable lifecycle
-state. A detached Go supervisor owns one native Windows job object containing
-the VM and every device child. Atomic process creation assigns that job before
-execution. Closing its last handle kills the group. Controller restart adopts
-the supervisor; supervisor loss retires the guest. Recovery verifies the
-recorded PID/creation-time/image and the independently journalled named job,
-confirms native processes are absent, then deletes the owned QCOW overlay.
-A PID now held by a process with another creation time or executable name
-proves the recorded one exited (Windows reuses PIDs, notably after reboot).
+Ownership, supervisor lifetime and recovery are described in
+[design](design.md#linux-gpu-provider-on-windows-experimental). Windows reuses
+PIDs, notably after reboot: the same PID with another creation time proves the
+recorded process exited.
+
 The supervisor is started with `CREATE_BREAKAWAY_FROM_JOB`, so a kill-on-close
 job around the controller cannot kill adoptable VMs; if that job forbids
 breakaway, the supervisor starts inside it and the launch log says so.
@@ -69,15 +64,17 @@ rewritten canonically, while envelopes and markers are left as written.
   The supervisor caps `native.log` at 64 MiB and retires the guest once it or
   the directly written `serial.log` reaches 64 MiB (checked once per second).
 
-The tested generic image uses Ubuntu 26.04.1, kernel 7.0.0-30-generic, Docker
-29.9.0, Git 2.53.0 and Runner 2.338.0. Mesa 26.0.8 gfxstream exposes native
-host Vulkan through the virtio render device. Windowed jobs supply their own
+Deploy a runtime built from the current patch (write-through overlay, bounded
+block queue) before this controller
+([#64](https://github.com/GomerPiles/bivouac/issues/64)).
+
+Mesa's gfxstream exposes native host Vulkan through the virtio render device. Windowed jobs supply their own
 Wayland compositor inside the guest/container. The tested presentation path
 copies completed hardware-rendered frames through wl_shm with
 `MESA_VK_WSI_DEBUG=sw`; it does not promise direct display scanout or DMA-BUF
 presentation. There is no emulated Windows desktop in this provider.
 
-## Prepared images and startup measurements
+## Prepared images
 
 Prepared images add the exact selected helper at
 `/usr/local/libexec/bivouac-guest` and persistent public DNS. Readiness verifies
@@ -86,8 +83,7 @@ network policy. A changed helper emits a warning and uses upload; SSH failure
 refuses readiness. Keep the helper binary used to build the image: a rebuild
 can change its hash. Guest prerequisites include `/usr/bin/stat` and
 `/usr/bin/sha256sum`. See [the design contract](design.md#linux-gpu-provider-on-windows-experimental)
-for helper trust, DNS repair and capture rules; [status](status.md#windows-crosvm-linux-gpu-guests)
-records validated results and remaining gates.
+for helper trust, DNS repair and capture rules.
 
 Use an independent options file, root and controller ID for factory work;
 never point it at production ownership state. The credential-free host entry is:
@@ -262,11 +258,7 @@ are redundant; private Windows VM adapter creation/removal and IPv6 changes
 (IPv6 is always dropped) do not alter the frozen boundary. A private address with
 a broad mask extending outside those ranges is included, as are public host
 prefixes. Public-boundary changes still retire the VM. This is not atomic
-protection against a newly added public host interface. Live peer,
-NIC-reconfiguration and interface-transition tests remain required before
-calling this safe for untrusted workflows. A six-endpoint
-host TCP/UDP positive-control comparison passed; a gateway endpoint that was
-unreachable in both modes is not evidence that the new filter blocked it.
-Twelve normal/source-IP/source-MAC/fragmented UDP probes against three owned
-host fixtures all reached an unfiltered control and were denied when filtered.
-See `status.md` for validated behaviour and open gates.
+protection against a newly added public host interface. Filter probes need a
+positive control: an endpoint unreachable with the filter off is no evidence
+that the filter blocked it. Remaining gates are in
+[#65](https://github.com/GomerPiles/bivouac/issues/65).

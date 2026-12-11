@@ -64,8 +64,9 @@ func (r RelayPlan) verify() error {
 }
 
 // RunRelay is a detached supervisor. Guest frames cannot select commands, paths,
-// VM names or host sockets. Transport loss or host network changes retire the
-// recorded pair. This also handles a controller crash during a running job.
+// VM names or host sockets. Transport loss or failed proof retires the pair
+// even after a controller crash. The link's socket policy handles address
+// changes without restarting the relay.
 func RunRelay(ctx context.Context, input io.Reader) error {
 	var r RelayPlan
 	d := json.NewDecoder(io.LimitReader(input, 64<<10))

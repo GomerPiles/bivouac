@@ -23,6 +23,8 @@ func (n *Network) dnsResponse(input []byte) []byte {
 		n.stats.dnsInvalid.Add(1)
 		return nil
 	}
+	// IPv6 is unavailable on the link. Answer AAAA locally with NOERROR
+	// and no records so address selection can still use IPv4.
 	if q.Question[0].Qtype == dns.TypeAAAA {
 		return dnsproxy.Failure(q, dns.RcodeSuccess)
 	}

@@ -16,6 +16,8 @@ func (s Service) Target(uid int) string {
 	return "gui/" + strconv.Itoa(uid) + "/" + s.Label
 }
 
+// macOS 27 ignores softwareupdate --schedule off. Use preferences to
+// suppress automatic downloads and installs.
 const softwareUpdatePrefs = "/Library/Preferences/com.apple.SoftwareUpdate"
 
 // MacOS is the macOS CI profile. Labels come from macOS 27 guests; disabling

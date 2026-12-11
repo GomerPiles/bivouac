@@ -334,6 +334,10 @@ func (f *factory) replaceGuard(name string, prepared bool) (identity, error) {
 	}
 	return id, nil
 }
+
+// publish journals both identities before swapping a replacement, so recovery
+// can distinguish either side of the rename. The daemon lock excludes new
+// clones while the target changes.
 func (f *factory) publish(r *factoryRecord, replace bool) error {
 	r.New = r.Build
 	r.Phase = "publish"

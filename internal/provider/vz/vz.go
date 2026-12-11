@@ -418,8 +418,9 @@ func (p *Provider) installGuestScript(ctx context.Context, name string) error {
 }
 
 // checkSession requires the guest agent, and therefore the runner it starts,
-// to run in the logged-in GUI (Aqua) launchd session. Elsewhere windowed and
-// GPU tests cannot reach the window server.
+// to run in Aqua so jobs can reach the window server. SSH logins land in
+// Background. The guest LaunchAgent uses ProcessType=Interactive to avoid
+// launchd throttling boot I/O.
 func (p *Provider) checkSession(ctx context.Context, name string) error {
 	out, err := p.guest(ctx, name, []string{guestPath, "session"}, nil, 256)
 	if err != nil {

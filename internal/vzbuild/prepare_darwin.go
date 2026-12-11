@@ -314,7 +314,8 @@ func settle(ctx context.Context, run guestExec, timeout time.Duration) (time.Dur
 
 // prepareBoot boots the journaled candidate, runs work through its agent, then
 // shuts the guest down from inside. Only a natural guest stop permits capture;
-// a forced stop or timeout fails the preparation.
+// a forced stop or timeout fails the preparation. Clean shutdown also keeps
+// clones from repeating Shortcuts indexing on boot.
 func (f *factory) prepareBoot(ctx context.Context, exe string, opts vm.RunOptions, rec factoryRecord, work func(context.Context, guestExec) error) (result error) {
 	p, err := startVM(ctx, exe, opts)
 	if err != nil {

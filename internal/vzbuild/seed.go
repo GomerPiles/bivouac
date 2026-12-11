@@ -43,6 +43,8 @@ func seedFiles(r vzrecipe.Recipe, plan guesttune.Plan, helper, runner ISOFile) (
 
 const receiptSize = 1 << 20
 
+// readReceipt requires one bounded result line and a zero tail so incomplete
+// or extraneous writes cannot certify successful provisioning.
 func readReceipt(r io.Reader, helperDigest string) error {
 	b, err := io.ReadAll(io.LimitReader(r, receiptSize+1))
 	if err != nil || len(b) != receiptSize {
