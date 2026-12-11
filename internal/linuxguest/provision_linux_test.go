@@ -135,11 +135,15 @@ func TestProvisionFilesystemAndFixedCommandFlow(t *testing.T) {
 		"etc/systemd/system/bivouac-guest-agent.service.d/runner.conf": []byte(provisionAgentDropin),
 		"etc/systemd/system/bivouac-guest-clock.service":               linuxassets.GuestClockUnit(),
 		"etc/netplan/99-bivouac.yaml":                                  []byte(provisionNetwork),
+		provisionSudoersFile:                                           []byte(provisionSudoers),
 	} {
 		got, err := p.root.ReadFile(name)
 		if err != nil || !bytes.Equal(got, want) {
 			t.Fatal("installed content", name, err)
 		}
+	}
+	if info, err := p.root.Stat(provisionSudoersFile); err != nil || info.Mode().Perm() != 0440 {
+		t.Fatal("sudoers drop-in mode", err)
 	}
 	for _, name := range []string{"root/.ssh/authorized_keys", "home/bivouac/.bash_history", "etc/ssh/ssh_host_ed25519_key", "etc/netplan/50-cloud-init.yaml", strings.TrimPrefix(provisionStage, "/"), "usr/local/libexec/bivouac-provision"} {
 		if _, err := p.root.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
@@ -155,7 +159,7 @@ func TestProvisionFilesystemAndFixedCommandFlow(t *testing.T) {
 	joined := []string{}
 	for i, call := range r.calls {
 		joined = append(joined, strings.Join(call, " "))
-		if call[0] == "sh" || call[0] == "/bin/sh" || strings.Contains(strings.Join(call, " "), "sudoers") {
+		if call[0] == "sh" || call[0] == "/bin/sh" || call[0] == "/usr/bin/sudo" {
 			t.Fatal("shell or sudo provisioning")
 		}
 		if len(r.input[i]) > 0 && call[0] != "/usr/sbin/runuser" && call[0] != provisionStage {
@@ -163,7 +167,7 @@ func TestProvisionFilesystemAndFixedCommandFlow(t *testing.T) {
 		}
 	}
 	all := strings.Join(joined, "\n")
-	for _, want := range []string{"/usr/sbin/usermod --append --groups docker bivouac", "/usr/bin/systemctl mask apt-daily.timer snapd.service", "/usr/bin/systemctl unmask fstrim.timer", "/usr/bin/systemctl enable fstrim.timer", "/usr/bin/systemctl disable ssh.service", "/usr/bin/systemctl disable ssh.socket", "/usr/bin/systemctl enable bivouac-guest-agent.service bivouac-guest-clock.service", "/usr/bin/cloud-init clean --logs --seed", "/usr/sbin/netplan generate", provisionStage + " guest linux prepare-image"} {
+	for _, want := range []string{"/usr/sbin/usermod --append --groups docker bivouac", "/usr/sbin/visudo -c -q -f /" + provisionSudoersFile, "/usr/bin/systemctl mask apt-daily.timer snapd.service", "/usr/bin/systemctl unmask fstrim.timer", "/usr/bin/systemctl enable fstrim.timer", "/usr/bin/systemctl disable ssh.service", "/usr/bin/systemctl disable ssh.socket", "/usr/bin/systemctl enable bivouac-guest-agent.service bivouac-guest-clock.service", "/usr/bin/cloud-init clean --logs --seed", "/usr/sbin/netplan generate", provisionStage + " guest linux prepare-image"} {
 		if !strings.Contains(all, want) {
 			t.Fatal("missing recipe step", want)
 		}

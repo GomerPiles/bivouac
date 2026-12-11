@@ -810,6 +810,11 @@ recorded directory's argv-proven helper and removes owned journal/input temps.
 Unknown state is retained and reported without blocking unrelated builds.
 Bounded host launch logs are archived before cleanup; `doctor` reports leftovers.
 
+The runner user `bivouac` is in the `docker` group and has passwordless sudo
+through a `visudo`-checked drop-in, as on hosted runners; the docker group
+already gives it root in the disposable guest. The manifest records the sudo
+contract, so Linux grants carry release-proxy and container-image authority.
+
 A pure-Go ISO9660/Joliet NoCloud seed supplies the exact helper, pinned runner
 and request on a read-only `bivouac-seed` disk. Fixed list-form commands start a
 nonblocking transient oneshot after cloud-final, with ordinary poweroff on either
@@ -832,12 +837,12 @@ The guest's `bivouac-guest-clock` oneshot sets CLOCK_REALTIME from
 `bivouac.clock` before `time-set.target`. An APFS-cloned gate
 boots without factory disks, proves `/proc/cmdline` is the pinned line plus
 one clock word, sharing Linux readiness/preparation behind separate
-factory identity/isolation checks. It requires disabled cloud-init and root
-filesystem size at least 90% of the disk, then is force-stopped and deleted;
+factory identity/isolation checks. It requires disabled cloud-init, passwordless
+sudo for the agent's user, and root filesystem size at least 90% of the disk, then is force-stopped and deleted;
 the candidate never boots again. Fsynced exclusive rename publishes it.
 Manifest provenance is structurally validated for retained-clone readability;
-new admission compares current recipe/agent/helper pins, requires boot pins, and gives an exact build
-command. Imports omit provenance. Replacement checks run before building and
+new admission compares current recipe/agent/helper pins, requires boot pins and
+the sudo contract, and gives an exact build command. Imports omit provenance. Replacement checks run before building and
 again under the daemon exclusive lock through `RENAME_SWAP` and retired cleanup.
 Old/new identities journaled before publication let recovery recognize either
 side of a crash without deleting the published target.
@@ -2016,7 +2021,8 @@ cache's SHA-256 checks local integrity; project/tool verification remains intact
 blobs. Grants carry it only for Linux guests (vz and Crosvm), whose adapter
 gives Docker the guest bridge as its HTTPS proxy in a systemd drop-in and
 restarts it before the runner starts; the daemon then trusts the root that
-cache setup put in the system bundle. Setup counts only once `docker info` on the local
+cache setup put in the system bundle. Its `docker info` probes skip sudo when the
+user can reach the socket. Setup counts only once `docker info` on the local
 socket reports an effective HTTPS proxy and `NO_PROXY` that, by Go's proxy
 matching, send both registries through the bridge (daemon.json or flags override the environment). If not, the drop-in is removed and Docker restarted under a
 separate deadline, so pulls go direct; if even that leaves Docker down, the

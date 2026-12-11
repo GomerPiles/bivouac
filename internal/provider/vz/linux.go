@@ -241,6 +241,11 @@ func CheckLinuxFactoryGate(ctx context.Context, exec LinuxExecutor, cfg linuxgue
 	if _, err := exec(ctx, []string{"/usr/bin/test", "-f", "/etc/cloud/cloud-init.disabled"}, nil, 128); err != nil {
 		return errors.New("cloud-init disabled marker is missing")
 	}
+	// The manifest records the sudo contract, which release-proxy trust and
+	// the container engine proxy need; the agent's user must hold it.
+	if _, err := exec(ctx, []string{"/usr/bin/sudo", "-n", "/usr/bin/true"}, nil, 128); err != nil {
+		return errors.New("agent user lacks passwordless sudo")
+	}
 	out, err = exec(ctx, []string{"/usr/bin/stat", "-f", "-c", "%S %b", "/"}, nil, 128)
 	if err != nil {
 		return errors.New("cannot verify root filesystem growth")

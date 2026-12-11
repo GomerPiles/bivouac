@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -36,7 +37,7 @@ func TestLinuxBaselineAdmissionBuildMessagesAndHelperFreshness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.Guest.Sudo = false
+	m.Guest.Sudo = true
 	m.Build = &vm.Build{Recipe: recipe.Name, SourceURL: recipe.Source.URLs[0], SourceSHA256: recipe.Source.SHA256, RunnerURL: recipe.Runner.URLs[0], RunnerSHA256: recipe.Runner.SHA256, HelperSHA256: strings.Repeat("a", 64), HostSHA256: strings.Repeat("b", 64), DiskBytes: 64 * vzrecipe.GiB}
 	pinDirectBoot(t, p.vmDir(spec.Baseline), &m)
 	if err := vm.WriteManifest(p.vmDir(spec.Baseline), m); err != nil {
@@ -76,7 +77,7 @@ func TestFactoryGateSharesReadinessAndRequiresRootGrowth(t *testing.T) {
 	cfg := linuxguest.GuestConfig{Profile: linuxguest.VZ, Name: "bivouac-factory-fixture", ControllerID: "factory-fixture", RunnerDir: "/opt/actions-runner"}
 	hash := strings.Repeat("a", 64)
 	const cmdline = "root=UUID=0b0c6a9e-2f4e-4c9b-9a51-7a1d0d6f2a10 ro quiet cloud-init=disabled"
-	for _, kind := range []string{"success", "small-root", "root-overflow", "root-output", "cloud-init", "helper", "root-agent", "profile", "output-bound", "efi-boot", "cmdline-extra", "cmdline-no-clock", "clock-stale", "clock-ahead"} {
+	for _, kind := range []string{"success", "small-root", "root-overflow", "root-output", "cloud-init", "helper", "root-agent", "profile", "output-bound", "efi-boot", "cmdline-extra", "cmdline-no-clock", "clock-stale", "clock-ahead", "sudo"} {
 		t.Run(kind, func(t *testing.T) {
 			calls := 0
 			exec := func(ctx context.Context, args []string, in io.Reader, limit int) ([]byte, error) {
@@ -139,6 +140,11 @@ func TestFactoryGateSharesReadinessAndRequiresRootGrowth(t *testing.T) {
 						return nil, errors.New("missing marker")
 					}
 					return nil, nil
+				case "/usr/bin/sudo":
+					if kind == "sudo" || !slices.Equal(args, []string{"/usr/bin/sudo", "-n", "/usr/bin/true"}) {
+						return nil, errors.New("a password is required")
+					}
+					return nil, nil
 				case "/usr/bin/stat":
 					switch kind {
 					case "small-root":
@@ -163,7 +169,7 @@ func TestFactoryGateSharesReadinessAndRequiresRootGrowth(t *testing.T) {
 }
 
 func TestHistoricalFactoryPinsAreReadableButRefuseNewAdmission(t *testing.T) {
-	for _, kind := range []string{"recipe", "source-url", "source-hash", "runner-url", "runner-hash", "agent"} {
+	for _, kind := range []string{"recipe", "source-url", "source-hash", "runner-url", "runner-hash", "agent", "sudo"} {
 		t.Run(kind, func(t *testing.T) {
 			p, _, spec := linuxProvider(t)
 			m, err := vm.ReadManifest(p.vmDir(spec.Baseline))
@@ -175,7 +181,7 @@ func TestHistoricalFactoryPinsAreReadableButRefuseNewAdmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := vzrecipe.Registry()[0]
-			m.Guest.Sudo = false
+			m.Guest.Sudo = true
 			m.Build = &vm.Build{Recipe: r.Name, SourceURL: r.Source.URLs[0], SourceSHA256: r.Source.SHA256, RunnerURL: r.Runner.URLs[0], RunnerSHA256: r.Runner.SHA256, HelperSHA256: hash, HostSHA256: strings.Repeat("b", 64), DiskBytes: 64 * vzrecipe.GiB}
 			pinDirectBoot(t, p.vmDir(spec.Baseline), &m)
 			if err := vm.WriteManifest(p.vmDir(spec.Baseline), m); err != nil {
@@ -195,6 +201,8 @@ func TestHistoricalFactoryPinsAreReadableButRefuseNewAdmission(t *testing.T) {
 				m.Build.RunnerSHA256 = strings.Repeat("d", 64)
 			case "agent":
 				m.Guest.AgentVersion++
+			case "sudo":
+				m.Guest.Sudo = false
 			}
 			if err := vm.WriteManifest(p.vmDir(spec.Baseline), m); err != nil {
 				t.Fatal("historical manifest unreadable", err)

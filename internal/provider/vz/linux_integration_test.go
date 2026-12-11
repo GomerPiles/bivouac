@@ -326,6 +326,38 @@ with client.open('https://example.com/',timeout=20) as response: assert response
 			t.Fatal("Linux release bridge gate failed", err)
 		}
 	}
+	// Intercepted hosts with each client's default trust: the system store that
+	// cache setup changed, with no bundle variables. A public release is
+	// fetched twice through curl, then by Python and Git; the second fetch
+	// must be a local hit.
+	const interceptProbe = `import hashlib,json,ssl,subprocess,time,urllib.request
+from pathlib import Path
+b=json.loads(Path('/tmp/bivouac-runner/cache-config.json').read_text())
+p=Path('/tmp/bivouac-runner/proxy.env')
+end=time.monotonic()+5
+while not p.exists() and time.monotonic()<end: time.sleep(0.05)
+proxy=p.read_text().splitlines()[0]
+url='https://github.com/cli/cli/releases/download/v2.102.0/gh_2.102.0_checksums.txt'
+digest='afe49e9affa232faa8212aed035417166f6ade9b9470acb53d4dbd28c0504e8d'
+service=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPSHandler(context=ssl.create_default_context(cadata=b['ca'])))
+def releases():
+ with service.open(urllib.request.Request(b['url']+'/metrics',headers={'Authorization':'Bearer '+b['token']}),timeout=3) as response: return json.load(response)['release_proxy']
+before=releases()
+env={'PATH':'/usr/bin:/bin','HOME':'/tmp','https_proxy':proxy,'HTTPS_PROXY':proxy}
+for _ in range(2):
+ body=subprocess.run(['/usr/bin/curl','--fail','--silent','--show-error','--location','--max-time','30',url],env=env,check=True,capture_output=True).stdout
+ assert hashlib.sha256(body).hexdigest()==digest,'curl release bytes differ'
+client=urllib.request.build_opener(urllib.request.ProxyHandler({'https':proxy}),urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+with client.open(url,timeout=30) as response: assert hashlib.sha256(response.read()).hexdigest()==digest,'Python release bytes differ'
+subprocess.run(['/usr/bin/git','ls-remote','--exit-code','https://github.com/cli/cli','refs/tags/v2.102.0'],env=env,check=True,capture_output=True)
+after=releases()
+assert after['hits']>before['hits'] and after['misses']>before['misses'],'release cache miss then hit not observed'
+`
+	if guest.Sudo {
+		if _, err := p.output(ctx, name, []string{"python3", "-c", interceptProbe}, nil); err != nil {
+			t.Fatal("Linux intercepted TLS with default client trust failed", err)
+		}
+	}
 	service.Close() // Only this fixture's service; exercise ordinary public fallback.
 	if guest.Sudo {
 		if _, err := p.output(ctx, name, []string{"python3", "-c", downloadProbe}, nil); err != nil {

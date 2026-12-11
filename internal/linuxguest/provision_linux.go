@@ -249,6 +249,15 @@ func (p provisioner) read(name string, bound int64) ([]byte, error) {
 	return data, nil
 }
 
+// The runner user has passwordless sudo, as on hosted runners and macOS
+// guests; its docker group already gives it root in the disposable guest.
+// Release-proxy trust and the container engine proxy run fixed argv through
+// sudo, and the manifest records the contract.
+const (
+	provisionSudoersFile = "etc/sudoers.d/90-bivouac"
+	provisionSudoers     = "bivouac ALL=(ALL:ALL) NOPASSWD: ALL\n"
+)
+
 func (p provisioner) provision(ctx context.Context, request ProvisionRequest, helper []byte) (report PreparedLinuxImage, result error) {
 	stage := uint32(4)
 	defer func() {
@@ -344,6 +353,12 @@ func (p provisioner) provision(ctx context.Context, request ProvisionRequest, he
 		return empty, errors.New("runner primary group differs")
 	}
 	if _, err := p.run(ctx, "/usr/sbin/usermod", []string{"--append", "--groups", "docker", "bivouac"}, nil); err != nil {
+		return empty, err
+	}
+	if err := p.install(provisionSudoersFile, []byte(provisionSudoers), 0440); err != nil {
+		return empty, err
+	}
+	if _, err := p.run(ctx, "/usr/sbin/visudo", []string{"-c", "-q", "-f", "/" + provisionSudoersFile}, nil); err != nil {
 		return empty, err
 	}
 	stage = 9
