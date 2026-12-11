@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -151,7 +152,7 @@ func TestStoreRanksPersistAcrossRestart(t *testing.T) {
 	s.mu.Lock()
 	kept, unread, floor := s.entries[identity("kept")], s.entries[identity("unread")], s.floor
 	s.mu.Unlock()
-	if kept.Reads != 2 || unread.Reads != 0 || kept.Priority <= unread.Priority || floor != unread.Priority {
+	if kept.Reads != 2 || unread.Reads != 0 || kept.Priority <= unread.Priority || floor != 0 {
 		t.Fatalf("ranks lost across restart: %+v %+v floor %v", kept, unread, floor)
 	}
 	files, err := os.ReadDir(dir)
@@ -162,6 +163,99 @@ func TestStoreRanksPersistAcrossRestart(t *testing.T) {
 		if strings.HasPrefix(f.Name(), "fill-") {
 			t.Fatal("descriptor update left a temporary file")
 		}
+	}
+}
+
+func TestStoreFloorAndOrderSurviveRestart(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir, 30, 10, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Raise the floor with one eviction, then store a reused object and a save.
+	readObject(t, s, "gone", 10, fill(strings.Repeat("g", 10)))
+	age(t, s, "gone", 4*time.Hour)
+	for _, key := range []string{"a", "b"} {
+		readObject(t, s, key, 10, fill(strings.Repeat(key, 10)))
+		age(t, s, key, 3*time.Hour)
+	}
+	readObject(t, s, "reused", 10, fill(strings.Repeat("r", 10)))
+	if present(s, "gone") {
+		t.Fatal("setup did not evict")
+	}
+	s.mu.Lock()
+	floor := s.floor
+	s.mu.Unlock()
+	if floor == 0 {
+		t.Fatal("eviction did not raise the floor")
+	}
+	for range 3 {
+		readObject(t, s, "reused", 10, fill("wrong"))
+	}
+	age(t, s, "reused", 2*time.Hour)
+	readObject(t, s, "a", 10, fill("wrong"))
+	age(t, s, "a", 2*time.Hour)
+	save(t, s, "save", strings.Repeat("s", 10)) // Evicts b.
+	age(t, s, "save", 2*time.Hour)
+	s, err = Open(dir, 30, 10, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.floor != floor {
+		t.Fatalf("floor %v not restored as %v", s.floor, floor)
+	}
+	readObject(t, s, "next", 10, fill(strings.Repeat("n", 10)))
+	if !present(s, "reused") || present(s, "save") {
+		t.Fatal("restart reordered eviction: the unread save outlived the reused object")
+	}
+}
+
+func TestStoreProtectsOnlyHalfTheBudgetAsRecent(t *testing.T) {
+	s, err := Open(t.TempDir(), 40, 10, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	readObject(t, s, "layer", 10, fill(strings.Repeat("l", 10)))
+	for range 4 {
+		readObject(t, s, "layer", 10, fill("wrong"))
+	}
+	age(t, s, "layer", 2*time.Hour)
+	// A burst of fresh unread saves: all inside the recency window.
+	for i, key := range []string{"s1", "s2", "s3", "s4", "s5"} {
+		save(t, s, key, strings.Repeat("s", 10))
+		age(t, s, key, time.Duration(50-i)*time.Minute)
+	}
+	if !present(s, "layer") || present(s, "s1") || !present(s, "s5") {
+		t.Fatal("a burst of fresh saves evicted a reused object while older saves beyond the protected half remained")
+	}
+}
+
+func TestStoreConcurrentReadsPersistTheLatestRank(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir, 30, 10, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	readObject(t, s, "hot", 10, fill(strings.Repeat("h", 10)))
+	var wg sync.WaitGroup
+	for range 32 {
+		wg.Go(func() {
+			f, _, err := s.Get(context.Background(), "hot", 10, fill("wrong"))
+			if err == nil {
+				_ = f.Close()
+			}
+		})
+	}
+	wg.Wait()
+	s.mu.Lock()
+	want := s.entries[identity("hot")]
+	s.mu.Unlock()
+	s, err = Open(dir, 30, 10, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.entries[identity("hot")]; got != want || got.Reads != 33 {
+		t.Fatalf("persisted rank %+v, want %+v", got, want)
 	}
 }
 

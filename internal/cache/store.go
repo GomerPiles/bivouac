@@ -44,11 +44,14 @@ const maxEntries = 4096
 // size-frequency with aging). An object's priority is the store's floor at its
 // last use plus value(size) for its fill or save and for each read since. Each
 // capacity eviction raises the floor to the evicted priority, so objects that
-// stop being read age out however often they were read before.
+// stop being read age out however often they were read before. The floor is
+// persisted, so a restart does not reorder what is stored.
 //
 // recentUse protects objects used within the window: they are evicted only
 // after every older object, in last-use order. A save is then still present
-// when later jobs of the same workflow run restore it.
+// when later jobs of the same workflow run restore it. Only the most recent
+// half of the budget is protected, so a burst of new objects cannot push out
+// every object that is read often.
 //
 // missOverhead is the fixed cost of a miss beyond its bytes (lease, upstream
 // HEAD, first-byte latency), as bytes at a typical upstream rate. Small
@@ -76,6 +79,9 @@ type Store struct {
 	flights                             map[string]*flight
 	floor                               float64          // Priority of the last capacity eviction; see value.
 	now                                 func() time.Time // Replaced only by tests.
+	// descriptors serializes descriptor replacement, so the last write of an
+	// object's descriptor carries its latest ranking.
+	descriptors sync.Mutex
 }
 
 func Open(dir string, maxBytes, maxObject int64, logger *slog.Logger) (*Store, error) {
@@ -144,11 +150,14 @@ func Open(dir string, maxBytes, maxObject int64, logger *slog.Logger) (*Store, e
 			}
 		}
 	}
-	// The floor restarts at the lowest priority still stored: every object
-	// that was evicted ranked at or below it.
-	for _, record := range s.entries {
-		if s.floor == 0 || record.Priority < s.floor {
-			s.floor = record.Priority
+	// A missing or unreadable floor restarts at zero, which only ranks new
+	// objects lower until evictions raise it again.
+	if data, e := os.ReadFile(filepath.Join(dir, floorFile)); e == nil && len(data) <= 256 {
+		var saved struct {
+			Floor float64 `json:"floor"`
+		}
+		if json.Unmarshal(data, &saved) == nil && saved.Floor > 0 && !math.IsInf(saved.Floor, 0) {
+			s.floor = saved.Floor
 		}
 	}
 	s.mu.Lock()
@@ -241,6 +250,15 @@ func (s *Store) makeRoom(n int64, slots int) error {
 		candidates = append(candidates, c)
 		idle += e.Size
 	}
+	// Protect recent objects, newest first, up to half the budget.
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].at.After(candidates[j].at) })
+	var protected int64
+	for i := range candidates {
+		if candidates[i].recent {
+			protected += s.entries[candidates[i].id].Size
+			candidates[i].recent = protected <= s.maxBytes/2
+		}
+	}
 	if s.used-idle+s.reserved+n > s.maxBytes || len(s.entries)-len(candidates)+len(s.flights)+slots > maxEntries {
 		return failure("capacity")
 	}
@@ -256,20 +274,32 @@ func (s *Store) makeRoom(n int64, slots int) error {
 		}
 		return a.at.Before(b.at)
 	})
+	floor := s.floor
 	for _, c := range candidates {
 		if fits() {
 			break
 		}
-		if !c.missing && !c.recent {
+		if s.remove(c.id, "capacity") == nil && !c.missing && !c.recent {
 			s.floor = max(s.floor, c.priority)
 		}
-		_ = s.remove(c.id, "capacity")
+	}
+	if s.floor != floor {
+		// Best effort: a lost floor only ranks new objects lower after a restart.
+		if data, err := json.Marshal(struct {
+			Floor float64 `json:"floor"`
+		}{s.floor}); err == nil {
+			_ = s.replaceFile(floorFile, data)
+		}
 	}
 	if !fits() {
 		return failure("capacity")
 	}
 	return nil
 }
+
+// floorFile persists the eviction floor beside the objects. Startup keeps it:
+// it is neither a 64-hex object name nor a fill.
+const floorFile = "floor.json"
 
 // verify opens a pinned object outside the store lock. The caller holds a
 // reader count, so eviction cannot remove the file or reuse its budget.
@@ -477,14 +507,19 @@ func (s *Store) fill(ctx context.Context, id string, size int64, rank entry, wan
 	return record, nil
 }
 
-// writeDescriptor replaces an object's descriptor atomically, so a crash
-// never leaves a torn descriptor that would discard the object at startup.
-// The temporary file uses the fill prefix, which startup removes.
 func (s *Store) writeDescriptor(id string, record entry) error {
 	data, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
+	return s.replaceFile(id+".json", data)
+}
+
+// replaceFile writes a complete file and renames it over name, so a reader
+// never sees a partial write: atomic on Unix, and on Windows a crash can at
+// worst lose the file, which discards one object (or resets the floor). The
+// temporary file uses the fill prefix, which startup removes.
+func (s *Store) replaceFile(name string, data []byte) error {
 	f, err := os.CreateTemp(s.dir, "fill-")
 	if err != nil {
 		return err
@@ -495,7 +530,7 @@ func (s *Store) writeDescriptor(id string, record entry) error {
 		err = closeErr
 	}
 	if err == nil {
-		err = os.Rename(temp, s.path(id)+".json")
+		err = os.Rename(temp, filepath.Join(s.dir, name))
 	}
 	if err != nil {
 		_ = os.Remove(temp)
@@ -513,6 +548,16 @@ func (s *Store) noteRead(id string) {
 		record.Priority = s.floor + value(record.Size)*float64(record.Reads+1)
 		s.entries[id] = record
 	}
+	s.mu.Unlock()
+	if !ok {
+		return
+	}
+	// Write whatever is current once this writer's turn comes, so a slower
+	// concurrent reader cannot leave an older ranking on disk.
+	s.descriptors.Lock()
+	defer s.descriptors.Unlock()
+	s.mu.Lock()
+	record, ok = s.entries[id]
 	s.mu.Unlock()
 	if ok {
 		_ = s.writeDescriptor(id, record)
