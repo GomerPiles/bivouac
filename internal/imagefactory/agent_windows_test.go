@@ -18,6 +18,11 @@ import (
 	"github.com/GomerPiles/bivouac/internal/guestagent"
 )
 
+const (
+	fixtureAgentDisconnect = -1
+	fixtureAgentRefusal    = -2
+)
+
 func factoryFrame(r io.Reader) (byte, []byte, error) {
 	var h [5]byte
 	if _, err := io.ReadFull(r, h[:]); err != nil {
@@ -80,6 +85,10 @@ func fakeFactoryAgentFrames(respond func([]string, []byte) ([]byte, int), frameS
 				}
 			}
 			output, code := respond(request.Argv, input)
+			if code == fixtureAgentRefusal {
+				_ = sendFactoryFrame(guest, 'F', output)
+				return
+			}
 			var wire bytes.Buffer
 			for len(output) > 0 {
 				n := min(len(output), frameSize)
@@ -88,14 +97,14 @@ func fakeFactoryAgentFrames(respond func([]string, []byte) ([]byte, int), frameS
 				}
 				output = output[n:]
 			}
-			if code < 0 {
+			if code == fixtureAgentDisconnect {
 				_, _ = guest.Write(wire.Bytes())
 				return
 			}
 			if sendFactoryFrame(&wire, 'E', []byte("guest-private-output")) != nil {
 				return
 			}
-			status := binary.BigEndian.AppendUint32(nil, uint32(code)) // #nosec G115 -- small fixture exit codes.
+			status := binary.BigEndian.AppendUint32(nil, uint32(int32(code))) // #nosec G115 -- fixture signed Windows exit codes, encoded as two's complement.
 			if sendFactoryFrame(&wire, 'X', status) != nil {
 				return
 			}
@@ -164,7 +173,12 @@ func TestFactoryAgentConversation(t *testing.T) {
 				return b, 0
 			case "reboot":
 				return []byte("settle-reboot-scheduled"), 0
+			case "boot":
+				return []byte(fixtureSettledBoot), 0
 			case "settled":
+				if payload.Data["boot"] != fixtureSettledBoot {
+					return nil, 45
+				}
 				b, _ := json.Marshal(settled)
 				return b, 0
 			case "validated":
@@ -215,7 +229,7 @@ func TestFactoryAgentConversation(t *testing.T) {
 	if err := session.shutdown(t.Context(), wait("exit", shutdownExitBudget), wait("absence", shutdownAbsentBudget)); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(stages, []string{"proof", "firstlogon", "reboot", "proof", "settled", "installation", "validate", "runner", "validated", "installation", "sanitize", "shutdown", "exit", "absence"}) || r.Phase != "shutdown" || r.Manifest.Topology == nil || r.Manifest.RunnerVersion != "2.300.0" || !r.Manifest.AutologonAccountMatches {
+	if !slices.Equal(stages, []string{"proof", "firstlogon", "reboot", "boot", "settled", "installation", "validate", "runner", "validated", "installation", "sanitize", "shutdown", "exit", "absence"}) || r.Phase != "shutdown" || r.Manifest.Topology == nil || r.Manifest.RunnerVersion != "2.300.0" || !r.Manifest.AutologonAccountMatches {
 		t.Fatal("wrong factory conversation")
 	}
 }

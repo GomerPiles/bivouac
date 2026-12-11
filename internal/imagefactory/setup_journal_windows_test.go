@@ -29,8 +29,10 @@ func TestSetupRebootTransitions(t *testing.T) {
 		{"success", ""},
 		{"ack then disconnect", ""},
 		{"unexpected disconnect", "disconnected"},
-		{"same boot", "new boot"},
+		{"mismatched settled boot", "new boot"},
 		{"wrong checkpoint", "checkpoint invalid"},
+		{"settled receives another reset", "step 45"},
+		{"settled disconnect is fatal", "disconnected"},
 		{"reboot bound", "reboot bound"},
 		{"servicing pending", "mask=2"},
 		{"unacknowledged disconnect", "disconnected"},
@@ -43,7 +45,7 @@ func TestSetupRebootTransitions(t *testing.T) {
 			settled := setupCheckpoint{Phase: "settle-reboot", Boot: fixtureSettledBoot, SpecializeBoot: fixtureSpecializeBoot, RebootFrom: fixtureFirstLogonBoot, Reboots: 1, ServicingBefore: &before, ServicingAfter: &after, Steps: first.Steps}
 			bootStart := time.Now().Add(-30 * time.Millisecond)
 			switch tc.name {
-			case "same boot":
+			case "mismatched settled boot":
 				settled.Boot = first.Boot
 			case "wrong checkpoint":
 				settled.Phase = "validate"
@@ -55,6 +57,7 @@ func TestSetupRebootTransitions(t *testing.T) {
 				bootStart = time.Now().Add(-oobeBudget - time.Second)
 			}
 			var awaitingReconnect atomic.Bool
+			var bootCalls atomic.Int32
 			var settledCalls atomic.Int32
 			dial := fakeFactoryAgent(func(_ []string, input []byte) ([]byte, int) {
 				if len(input) == 0 {
@@ -70,7 +73,7 @@ func TestSetupRebootTransitions(t *testing.T) {
 				switch payload.Data.Action {
 				case "firstlogon":
 					if tc.name == "unexpected disconnect" {
-						return nil, -1
+						return nil, fixtureAgentDisconnect
 					}
 					b, _ := json.Marshal(first)
 					return b, 0
@@ -79,18 +82,43 @@ func TestSetupRebootTransitions(t *testing.T) {
 						return nil, 18
 					}
 					if tc.name == "unacknowledged disconnect" {
-						return nil, -1
+						return nil, fixtureAgentDisconnect
 					}
 					if tc.name != "ack then disconnect" {
 						awaitingReconnect.Store(tc.name == "success")
 						return []byte("settle-reboot-scheduled"), 0
 					}
-					return []byte("settle-reboot-scheduled"), -1
-				case "settled":
-					if settledCalls.Add(1) == 1 && tc.name == "success" {
-						return nil, 51
+					return []byte("settle-reboot-scheduled"), fixtureAgentDisconnect
+				case "boot":
+					probe := bootCalls.Add(1)
+					if tc.name == "success" {
+						switch probe {
+						case 1:
+							return []byte(fixtureFirstLogonBoot[:8]), fixtureAgentDisconnect
+						case 2:
+							return nil, fixtureAgentRefusal
+						case 3:
+							return nil, -1073741510 // STATUS_CONTROL_C_EXIT
+						case 4:
+							return nil, 18 // The PowerShell probe encountered a terminating error.
+						case 5, 6:
+							return []byte(fixtureFirstLogonBoot), 0
+						case 7:
+							return []byte("invalid nonce"), 0
+						}
 					}
-					if tc.name == "servicing pending" {
+					return []byte(fixtureSettledBoot), 0
+				case "settled":
+					settledCalls.Add(1)
+					if payload.Data.Boot != fixtureSettledBoot || (tc.name == "success" && bootCalls.Load() != 8) || bootCalls.Load() == 0 {
+						return nil, 18
+					}
+					switch tc.name {
+					case "settled receives another reset":
+						return nil, 45
+					case "settled disconnect is fatal":
+						return nil, fixtureAgentDisconnect
+					case "servicing pending":
 						return []byte(`{"servicing_reboot_pending":2}`), 46
 					}
 					b, _ := json.Marshal(settled)
@@ -122,13 +150,16 @@ func TestSetupRebootTransitions(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tc.want) {
 					t.Fatalf("wrong setup failure: %v", err)
 				}
+				if bootCalls.Load() > 0 && settledCalls.Load() != 1 {
+					t.Fatal("failed settlement was sent more than once or omitted")
+				}
 				return
 			}
 			if err != nil || r.ServicingBefore == nil || *r.ServicingBefore != 1 || r.ServicingAfter == nil || *r.ServicingAfter != 0 {
 				t.Fatalf("settle proof failed: %v", err)
 			}
-			if tc.name == "success" && (!reconnectRefused || settledCalls.Load() != 2 || r.Manifest.PhaseMS["settle-reboot"] < 500) {
-				t.Fatal("missing re-dial, same-boot retry, or host-measured settle duration")
+			if settledCalls.Load() != 1 || (tc.name == "success" && (!reconnectRefused || bootCalls.Load() != 8 || r.Manifest.PhaseMS["settle-reboot"] < guestProbePause.Milliseconds())) {
+				t.Fatal("missing read-only boot retries, one-time settlement or host-measured settle duration")
 			}
 			var phases []string
 			for _, row := range durable {

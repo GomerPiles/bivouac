@@ -3,6 +3,7 @@
 package imagefactory
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -27,6 +28,18 @@ $testKey='SOFTWARE\BivouacFixture-'+[Guid]::NewGuid().ToString('N')
 try {
  $first=Get-SetupBoot
  $second=Get-SetupBoot
+ $key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($testKey,$true)
+ try {
+  try {
+   $child=$key.CreateSubKey('NonvolatileProbe',[Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,[Microsoft.Win32.RegistryOptions]::None)
+   $child.Dispose()
+   $key.DeleteSubKey('NonvolatileProbe')
+   throw 'boot nonce key accepted a nonvolatile child'
+  }catch{
+   # ERROR_CHILD_MUST_BE_VOLATILE (1021).
+   if(($_.Exception.GetBaseException().HResult -band 0xffff) -ne 1021){throw}
+  }
+ }finally{$key.Dispose()}
  [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKey($testKey)
  $nextBoot=Get-SetupBoot
  if($first -cne $second -or $first -ceq $nextBoot){throw 'unstable boot nonce'}
@@ -45,27 +58,31 @@ func TestSetupControlActions(t *testing.T) {
 	pending.RebootFrom, pending.Reboots = base.Boot, 1
 	before := uint32(3)
 	pending.ServicingBefore = &before
+	corrupt := pending
+	corrupt.RebootFrom = fixtureSpecializeBoot
 	settled := pending
 	settled.Phase, settled.Boot = "settle-reboot", fixtureSettledBoot
 	sanitized := settled
 	sanitized.Phase = "sanitize"
 
 	for _, tc := range []struct {
-		name, action, boot, from, phase, ack string
-		checkpoint                           setupCheckpoint
-		mask                                 uint32
-		exit, calls                          int
+		name, action, boot, requestedBoot, phase, ack string
+		checkpoint                                    setupCheckpoint
+		mask                                          uint32
+		exit, calls                                   int
 	}{
-		{name: "unrequested old boot", action: "settled", boot: base.Boot, from: base.Boot, checkpoint: base, exit: 45},
-		{name: "reboot intent and ack", action: "reboot", boot: base.Boot, from: base.Boot, phase: "firstlogon", checkpoint: base, mask: 3, ack: "settle-reboot-scheduled", calls: 1},
-		{name: "reboot bound", action: "reboot", boot: base.Boot, from: base.Boot, checkpoint: pending, exit: 42},
-		{name: "wrong checkpoint before old boot", action: "settled", boot: base.Boot, from: fixtureSpecializeBoot, checkpoint: pending, exit: 45},
-		{name: "legitimate old boot", action: "settled", boot: base.Boot, from: base.Boot, checkpoint: pending, exit: 51},
-		{name: "servicing still pending", action: "settled", boot: settled.Boot, from: base.Boot, checkpoint: pending, mask: 2, exit: 46},
-		{name: "new boot clears mask", action: "settled", boot: settled.Boot, from: base.Boot, phase: "settle-reboot", checkpoint: pending},
-		{name: "validates same boot", action: "validated", boot: settled.Boot, from: settled.Boot, phase: "validate", checkpoint: settled},
-		{name: "validation rejects changed boot", action: "validated", boot: base.Boot, from: settled.Boot, checkpoint: settled, exit: 40},
-		{name: "shutdown ack", action: "shutdown", boot: settled.Boot, from: settled.Boot, phase: "shutdown", checkpoint: sanitized, ack: "shutdown-scheduled", calls: 1},
+		{name: "boot reads nonce without journal", action: "boot", boot: base.Boot, checkpoint: pending, ack: base.Boot},
+		{name: "unrequested reboot", action: "settled", boot: settled.Boot, requestedBoot: settled.Boot, checkpoint: base, exit: 45},
+		{name: "reboot intent and ack", action: "reboot", boot: base.Boot, requestedBoot: base.Boot, phase: "firstlogon", checkpoint: base, mask: 3, ack: "settle-reboot-scheduled", calls: 1},
+		{name: "reboot bound", action: "reboot", boot: base.Boot, requestedBoot: base.Boot, checkpoint: pending, exit: 42},
+		{name: "wrong reboot origin", action: "settled", boot: settled.Boot, requestedBoot: settled.Boot, checkpoint: corrupt, exit: 45},
+		{name: "old boot refuses mutation", action: "settled", boot: base.Boot, requestedBoot: base.Boot, checkpoint: pending, exit: 45},
+		{name: "another boot after proof", action: "settled", boot: strings.Repeat("4", 32), requestedBoot: settled.Boot, checkpoint: pending, exit: 45},
+		{name: "servicing still pending", action: "settled", boot: settled.Boot, requestedBoot: settled.Boot, checkpoint: pending, mask: 2, exit: 46},
+		{name: "new boot clears mask", action: "settled", boot: settled.Boot, requestedBoot: settled.Boot, phase: "settle-reboot", checkpoint: pending},
+		{name: "validates same boot", action: "validated", boot: settled.Boot, requestedBoot: settled.Boot, phase: "validate", checkpoint: settled},
+		{name: "validation rejects changed boot", action: "validated", boot: base.Boot, requestedBoot: settled.Boot, checkpoint: settled, exit: 40},
+		{name: "shutdown ack", action: "shutdown", boot: settled.Boot, requestedBoot: settled.Boot, phase: "shutdown", checkpoint: sanitized, ack: "shutdown-scheduled", calls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -74,6 +91,7 @@ function Get-SetupBoot {return $fixture.boot}
 function Require-FactoryAutologon($Data){}
 function Test-Path {
  param($LiteralPath)
+ if($fixture.data.action -ceq 'boot' -and $LiteralPath -ceq $fixture.path){throw 'boot probe read the journal'}
  if($LiteralPath -like '*\Component Based Servicing\RebootPending'){return [bool]($fixture.mask -band 1)}
  if($LiteralPath -like '*\Auto Update\RebootRequired'){return [bool]($fixture.mask -band 2)}
  Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
@@ -89,10 +107,14 @@ function Invoke-ImageTool([string]$Path,[string[]]$Arguments){
 			control := strings.Replace(setupControl, "\ntry{\n $ErrorActionPreference", mocks+"\ntry{\n $ErrorActionPreference", 1)
 			root := t.TempDir()
 			journal, calls := filepath.Join(root, "setup-journal.json"), filepath.Join(root, "calls")
+			initial, _ := json.Marshal(tc.checkpoint)
+			if err := os.WriteFile(journal, initial, 0600); err != nil {
+				t.Fatal(err)
+			}
 			input, _ := json.Marshal(map[string]any{
 				"path": journal, "calls": calls,
-				"checkpoint": tc.checkpoint, "boot": tc.boot, "mask": tc.mask,
-				"data": setupControlRequest{Action: tc.action, Boot: tc.from, ElapsedMS: 40},
+				"boot": tc.boot, "mask": tc.mask,
+				"data": setupControlRequest{Action: tc.action, Boot: tc.requestedBoot, ElapsedMS: 40},
 			})
 			script := `
 $ErrorActionPreference='Stop'
@@ -100,7 +122,6 @@ $fixture=[Console]::In.ReadToEnd()|ConvertFrom-Json
 $data=$fixture.data
 $data.name=$env:COMPUTERNAME
 $data.user=$env:USERNAME
-[IO.File]::WriteAllText($fixture.path,($fixture.checkpoint|ConvertTo-Json -Compress -Depth 6))
 ` + strings.ReplaceAll(setupJournal, journalPath, "$fixture.path") + control
 			path := filepath.Join(root, "control.ps1")
 			if err := os.WriteFile(path, []byte(script), 0600); err != nil {
@@ -149,8 +170,12 @@ $data.user=$env:USERNAME
 				if cp.ServicingBefore == nil || *cp.ServicingBefore != 3 || cp.RebootFrom != tc.boot || cp.Reboots != 1 {
 					t.Fatal("reboot intent or servicing mask missing")
 				}
-			case "legitimate old boot", "wrong checkpoint before old boot", "unrequested old boot":
-				if cp.Boot != tc.checkpoint.Boot || cp.ServicingAfter != nil || reply != "" {
+			case "boot reads nonce without journal":
+				if !bytes.Equal(body, initial) {
+					t.Fatal("read-only boot probe changed the checkpoint")
+				}
+			case "old boot refuses mutation", "wrong reboot origin", "unrequested reboot", "another boot after proof":
+				if !bytes.Equal(body, initial) || reply != "" {
 					t.Fatal("rejected boot mutated the checkpoint")
 				}
 			case "servicing still pending":
@@ -206,6 +231,54 @@ func TestWaitAgentRetryAndProtocolRefusal(t *testing.T) {
 		cancel()
 		if err == nil || !strings.Contains(err.Error(), tc.want) || attempts != 1 || errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("readiness retried a protocol failure: %v", err)
+		}
+	}
+}
+
+func TestBootProbeDeadlineBoundsInitialRequest(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	dials := 0
+	watchdog := make(chan struct{})
+	s := guestSetupSession{record: &record{}, dial: func(context.Context) (net.Conn, error) {
+		dials++
+		host, guest := net.Pipe()
+		// The peer deliberately leaves the initial request unread. Close it
+		// eventually even if a regression lets the call outlive its deadline.
+		timer := time.AfterFunc(5*time.Second, func() { close(watchdog); _ = guest.Close() })
+		t.Cleanup(func() { timer.Stop(); _ = guest.Close() })
+		return host, nil
+	}}
+	if boot, err := s.waitForNewBoot(ctx, fixtureFirstLogonBoot); boot != "" || !errors.Is(err, context.DeadlineExceeded) || dials != 1 {
+		t.Fatalf("unexpected boot probe result after deadline: %v", err)
+	}
+	select {
+	case <-watchdog:
+		t.Fatal("boot probe outlived the initial request deadline")
+	default:
+	}
+}
+
+func TestBootProbeFailsOnExplicitRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		code    int
+		payload string
+		want    string
+	}{
+		{11, "", "step 11"},
+		{fixtureAgentRefusal, "version 99", "protocol mismatch"},
+	} {
+		dials := 0
+		dial := fakeFactoryAgent(func([]string, []byte) ([]byte, int) { return []byte(tc.payload), tc.code })
+		s := guestSetupSession{record: &record{}, dial: func(ctx context.Context) (net.Conn, error) {
+			dials++
+			return dial(ctx)
+		}}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		_, err := s.waitForNewBoot(ctx, fixtureFirstLogonBoot)
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), tc.want) || dials != 1 {
+			t.Fatalf("boot probe retried an explicit refusal: %v", err)
 		}
 	}
 }

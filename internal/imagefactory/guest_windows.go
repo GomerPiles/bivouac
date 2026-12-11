@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"reflect"
 	"strings"
 	"time"
@@ -16,6 +17,11 @@ import (
 
 	"github.com/GomerPiles/bivouac/internal/guestagent"
 	"github.com/GomerPiles/bivouac/internal/windesktop"
+)
+
+const (
+	guestProbeTimeout = 15 * time.Second
+	guestProbePause   = 500 * time.Millisecond
 )
 
 type boundedGuestOutput struct{ data []byte }
@@ -30,28 +36,28 @@ func (b *boundedGuestOutput) Write(p []byte) (int, error) {
 
 func waitAgent(ctx context.Context, dial guestagent.Dialer) error {
 	for {
-		attempt, cancel := context.WithTimeout(ctx, 15*time.Second)
+		attempt, cancel := context.WithTimeout(ctx, guestProbeTimeout)
 		err := guestagent.Run(attempt, dial, []string{guestagent.WindowsPath, "version"}, nil, io.Discard)
 		cancel()
 		if err == nil {
 			return nil
 		}
-		var version *guestagent.VersionError
-		if errors.As(err, &version) {
-			return errors.New("image agent protocol mismatch")
-		}
 		if ctx.Err() != nil {
 			return fmt.Errorf("image agent unavailable: %w", ctx.Err())
 		}
-		if !errors.Is(err, guestagent.ErrUnavailable) && !errors.Is(err, guestagent.ErrFailed) && !errors.Is(err, context.DeadlineExceeded) {
+		if !transientGuestProbe(err) {
 			return guestCommandError("", nil, err)
 		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("image agent unavailable: %w", ctx.Err())
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(guestProbePause):
 		}
 	}
+}
+
+func transientGuestProbe(err error) bool {
+	return errors.Is(err, guestagent.ErrUnavailable) || errors.Is(err, guestagent.ErrFailed) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // Join the exit watcher before its creating handle can be closed or reused.
@@ -164,7 +170,21 @@ func guestCommand(ctx context.Context, dial guestagent.Dialer, script string, da
 		return nil, err
 	}
 	var out boundedGuestOutput
-	err = guestagent.Run(ctx, dial, []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodedPowerShell(guestBootstrap)}, bytes.NewReader(b), &out)
+	err = guestagent.Run(ctx, func(ctx context.Context) (net.Conn, error) {
+		conn, err := dial(ctx)
+		if err != nil {
+			return nil, err
+		}
+		// Run installs its cancellation callback after writing the request
+		// header. Bound that write too, even when a connected peer stalls.
+		if deadline, ok := ctx.Deadline(); ok {
+			if err := conn.SetWriteDeadline(deadline); err != nil {
+				_ = conn.Close()
+				return nil, err
+			}
+		}
+		return conn, nil
+	}, []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodedPowerShell(guestBootstrap)}, bytes.NewReader(b), &out)
 	return out.data, err
 }
 
@@ -188,6 +208,10 @@ func guestReboot(ctx context.Context, dial guestagent.Dialer, request setupContr
 }
 
 func guestCommandError(script string, out []byte, err error) error {
+	var version *guestagent.VersionError
+	if errors.As(err, &version) {
+		return errors.New("image agent protocol mismatch")
+	}
 	if errors.Is(err, guestagent.ErrUnavailable) {
 		return errors.New("guest agent disconnected during fixed operation")
 	}
@@ -208,9 +232,6 @@ func guestCommandError(script string, out []byte, err error) error {
 			}
 		}
 	case setupEntry:
-		if exit.Code == 51 {
-			return &previousSetupBoot{}
-		}
 		if exit.Code == 43 || exit.Code == 47 {
 			return errors.Join(message, nativeFailureShape(out))
 		}

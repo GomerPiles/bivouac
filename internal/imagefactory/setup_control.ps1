@@ -17,9 +17,14 @@ function Require-FactoryAutologon($Data){
 try{
  $ErrorActionPreference='Stop'
  $budget=[Diagnostics.Stopwatch]::StartNew()
- $journal=Open-SetupJournal
+ if($env:COMPUTERNAME -ine $data.name -or $env:USERNAME -ine $data.user){exit 11}
  $boot=Get-SetupBoot
- if($env:COMPUTERNAME -ine $data.name -or $env:USERNAME -ine $data.user -or !$boot){exit 11}
+ if(!$boot){exit 11}
+ if($data.action -ceq 'boot'){
+  [Console]::Out.Write($boot);[Console]::Out.Flush()
+  exit 0
+ }
+ $journal=Open-SetupJournal
  switch($data.action){
   'firstlogon' {
    Require-SetupPhase $journal 'firstlogon'
@@ -53,8 +58,7 @@ try{
   }
   'settled' {
    Require-SetupPhase $journal 'firstlogon'
-   if($journal.reboots -ne 1 -or $journal.reboot_from -ne $data.boot -or $journal.boot -ne $data.boot -or $boot -eq $journal.specialize_boot){exit 45}
-   if($boot -eq $data.boot){exit 51}
+   if($journal.reboots -ne 1 -or $journal.reboot_from -cne $journal.boot -or $boot -ceq $journal.boot -or $boot -ceq $journal.specialize_boot -or $boot -cne $data.boot){exit 45}
    Require-FactoryAutologon $data
    $pending=Get-ServicingReboot
    $journal | Add-Member -NotePropertyName servicing_after -NotePropertyValue $pending

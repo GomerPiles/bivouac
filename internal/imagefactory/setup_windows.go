@@ -29,10 +29,6 @@ const (
 	maxSettleReboots      = 1
 )
 
-type previousSetupBoot struct{}
-
-func (*previousSetupBoot) Error() string { return "settle reboot still on previous boot" }
-
 type setupTransition struct {
 	Phase      string    `json:"phase"`
 	State      string    `json:"state"`
@@ -177,32 +173,23 @@ func (s guestSetupSession) settle(ctx context.Context, previous setupCheckpoint)
 	if err := s.transition("settle-reboot", "reboot-acknowledged", 0); err != nil {
 		return setupCheckpoint{}, err
 	}
-	var after setupCheckpoint
-	for {
-		if err := waitAgent(ctx, s.dial); err != nil {
-			return after, err
-		}
-		var err error
-		after, err = s.checkpoint(ctx, s.request("settled", previous.Boot, 0), "settle-reboot")
-		var oldBoot *previousSetupBoot
-		if !errors.As(err, &oldBoot) {
-			if err != nil {
-				return after, err
-			}
-			break
-		}
-		// This refusal occurs before any mutation. A dropped connection
-		// or an ambiguous command outcome is never retried here.
-		select {
-		case <-ctx.Done():
-			return after, ctx.Err()
-		case <-time.After(500 * time.Millisecond):
-		}
+	boot, err := s.waitForNewBoot(ctx, previous.Boot)
+	if err != nil {
+		return setupCheckpoint{}, err
+	}
+	if boot == previous.SpecializeBoot {
+		return setupCheckpoint{}, errors.New("settle reboot returned the specialize boot")
+	}
+	// The boot probe already proved agent readiness. A failed or ambiguous
+	// checkpoint update is fatal, even if the guest reports another reset.
+	after, err := s.checkpoint(ctx, s.request("settled", boot, 0), "settle-reboot")
+	if err != nil {
+		return after, err
 	}
 	if after.Reboots > maxSettleReboots {
 		return after, errors.New("planned guest reboot bound exceeded")
 	}
-	if after.Reboots != previous.Reboots+1 || after.RebootFrom != previous.Boot || after.Boot == previous.Boot || after.SpecializeBoot != previous.SpecializeBoot {
+	if after.Reboots != previous.Reboots+1 || after.RebootFrom != previous.Boot || after.Boot != boot || after.SpecializeBoot != previous.SpecializeBoot {
 		return after, errors.New("settle reboot did not prove a new boot")
 	}
 	if after.ServicingBefore == nil || *after.ServicingBefore > 3 || after.ServicingAfter == nil || *after.ServicingAfter > 3 {
@@ -213,6 +200,39 @@ func (s guestSetupSession) settle(ctx context.Context, previous setupCheckpoint)
 		return after, fmt.Errorf("servicing reboot still pending: mask=%d", *after.ServicingAfter)
 	}
 	return after, nil
+}
+
+func (s guestSetupSession) waitForNewBoot(ctx context.Context, previous string) (string, error) {
+	request := s.request("boot", "", 0)
+	for ctx.Err() == nil {
+		attempt, cancel := context.WithTimeout(ctx, guestProbeTimeout)
+		out, err := guestCommand(attempt, s.dial, setupEntry, request)
+		cancel()
+		if ctx.Err() != nil {
+			break
+		}
+		boot := string(out)
+		switch {
+		case err == nil:
+			if validSetupBoot(boot) && boot != previous {
+				return boot, nil
+			}
+		case transientGuestProbe(err):
+			// The old agent or its PowerShell child may stop during shutdown.
+		default:
+			var status *guestagent.ExitError
+			// Step 11 rejects the guest identity. Other process failures
+			// are retryable here, including registry access during shutdown.
+			if !errors.As(err, &status) || status.Code == 11 {
+				return "", guestCommandError(setupEntry, out, err)
+			}
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(guestProbePause):
+		}
+	}
+	return "", fmt.Errorf("wait for new setup boot: %w", ctx.Err())
 }
 
 func (s guestSetupSession) prepare(ctx context.Context) error {
