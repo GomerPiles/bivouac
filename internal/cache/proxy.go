@@ -28,13 +28,14 @@ import (
 // Only these hosts are decrypted: release hosts for every release-proxy grant,
 // registry hosts only for grants with container images. Other public
 // destinations use opaque tunnels. The guest root's name constraints permit
-// exactly these DNS names.
-func interceptedHosts() []string {
-	return append([]string{"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}, registryHosts()...)
+// the release hosts, plus the registry hosts only when the service caches
+// container images.
+func releaseHosts() []string {
+	return []string{"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}
 }
 
 func releaseHost(host string) bool {
-	return slices.Contains(interceptedHosts(), host) && !registryHost(host)
+	return slices.Contains(releaseHosts(), host)
 }
 
 type releaseProxy struct {
@@ -163,6 +164,10 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	s.connections[conn] = token
 	_ = conn.SetDeadline(g.expires)
+	// The decrypted HTTP server replaces socket deadlines per request, so
+	// expiry closes the connection independently of them.
+	expiry := time.AfterFunc(time.Until(g.expires), func() { _ = conn.Close() })
+	defer expiry.Stop()
 	s.mu.Unlock()
 	_, _ = buffer.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
 	if buffer.Flush() != nil {

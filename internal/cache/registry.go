@@ -22,23 +22,31 @@ func registryHosts() []string { return []string{"ghcr.io", "registry-1.docker.io
 
 func registryHost(host string) bool { return slices.Contains(registryHosts(), host) }
 
-// registryRedirect follows a blob GET only to its registry's own storage
+// storageOrigins lists the exact hosts each registry redirects blob GETs to.
+// Docker Hub serves paid accounts from Cloudflare, personal and anonymous
+// pulls from an R2 bucket, and others from CloudFront.
+func storageOrigins(registry string) []string {
+	switch registry {
+	case "ghcr.io":
+		return []string{"pkg-containers.githubusercontent.com"}
+	case "registry-1.docker.io":
+		return []string{"production.cloudfront.docker.com", "production.cloudflare.docker.com", "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com"}
+	}
+	return nil
+}
+
+// registryRedirect follows a blob GET only to its own registry's storage
 // origins. Go drops the registry credential across hosts; no hop carries a
 // Referer, so a signed storage URL never reaches the next host.
 func registryRedirect(r *http.Request, via []*http.Request) error {
-	if len(via) >= 5 {
+	if len(via) == 0 || len(via) >= 5 {
 		return errors.New("redirect limit")
 	}
 	r.Header.Del("Referer")
-	h := strings.ToLower(r.URL.Hostname())
-	if r.URL.Scheme != "https" || r.URL.Port() != "" || r.URL.User != nil {
+	if r.URL.Scheme != "https" || r.URL.Port() != "" || r.URL.User != nil || !slices.Contains(storageOrigins(strings.ToLower(via[0].URL.Hostname())), strings.ToLower(r.URL.Hostname())) {
 		return errors.New("unsupported redirect")
 	}
-	switch h {
-	case "pkg-containers.githubusercontent.com", "production.cloudfront.docker.com", "production.cloudflare.docker.com":
-		return nil
-	}
-	return errors.New("unsupported redirect")
+	return nil
 }
 
 // noRedirect keeps an authorization HEAD on the registry itself: only the
@@ -73,7 +81,7 @@ func (s *Service) imagesAuthorized(token string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g, ok := s.grants[token]
-	return ok && g.releaseProxy && g.containerImages && s.proxy.enabled.Load() && s.images.Load() && time.Now().Before(g.expires)
+	return ok && g.releaseProxy && g.containerImages && s.proxy.enabled.Load() && s.images && time.Now().Before(g.expires)
 }
 
 // cacheBlob serves a registry blob GET from the store, filling it on a miss.

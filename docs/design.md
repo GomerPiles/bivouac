@@ -1928,7 +1928,8 @@ HTTPS upstream. This covers clients that do not nest TLS in their proxy tunnel.
 The capability goes only to the host proxy: in CONNECT headers, or on plain-HTTP
 forward requests. It never travels inside a tunnel or on direct fallback.
 The root is name-constrained to the intercepted hosts (and their
-subdomains) and the service address. The constraint is non-critical, for
+subdomains) and the service address; registry hosts are added only when the
+service caches container images. The constraint is non-critical, for
 verifiers that do not support it.
 
 CONNECT to `github.com`, `release-assets.githubusercontent.com`, and
@@ -1943,7 +1944,7 @@ guest NIC denial does not cover the host's own sockets. HTTP connection reuse is
 the actual connected peer, including a pooled connection, before sending; long
 streams/tunnels check the shared policy snapshot on every I/O. Routing changes still have
 a non-atomic observation window, including a pending dial. Each guest has at
-most 32 tunnels, closed on revocation, expiry, or daemon shutdown. Tunnel
+most 32 tunnels, closed on revocation, expiry (even mid-response), or daemon shutdown. Tunnel
 requests cannot change authority to reach another host.
 
 Only release-asset GETs without `Authorization` are cache candidates. Cookies, ranges,
@@ -1973,8 +1974,8 @@ needs the registry itself (no redirect) to answer 200 with a length and a
 `Docker-Content-Digest` naming the digest, so a guest gets stored bytes only
 for a repository its credentials can pull. Blobs are keyed by digest alone and
 shared across repositories and registries. A fill follows the registry's
-redirect only to fixed storage origins (`pkg-containers.githubusercontent.com`
-and Docker Hub's CloudFront and Cloudflare hosts); Go drops the credential
+redirect only to that registry's own storage origins (`pkg-containers.githubusercontent.com`
+for ghcr.io; Docker Hub's CloudFront, Cloudflare and R2 hosts); Go drops the credential
 across hosts and no hop sends a Referer. Any other storage host fails the fill
 before its first byte, which sends the pull upstream. A fill resumes without
 If-Match and commits only bytes whose SHA-256 is the digest; the guest that started it receives the stream and

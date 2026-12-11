@@ -3,17 +3,22 @@ package cache
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // registryBackend serves one blob the way ghcr.io does: an authorized HEAD
@@ -93,7 +98,7 @@ func pullBlob(t *testing.T, client *http.Client, host, repo, digest, token strin
 
 func TestRegistryBlobsAreCachedByDigestAndAuthorizedUpstream(t *testing.T) {
 	backend := newRegistryBackend(t, "layer bytes")
-	service, client, bootstrap := proxyFixtureWith(t, backend, (*Service).EnableContainerImages)
+	service, client, bootstrap := proxyFixtureWith(t, backend, WithContainerImages())
 	if !bootstrap.ContainerImages {
 		t.Fatal("grant did not carry container images")
 	}
@@ -135,7 +140,7 @@ func TestRegistryBlobsAreCachedByDigestAndAuthorizedUpstream(t *testing.T) {
 func TestRegistryBlobWithWrongContentIsNeverStored(t *testing.T) {
 	backend := newRegistryBackend(t, "layer bytes")
 	backend.content.Store("other bytes") // Same length, other digest.
-	service, client, _ := proxyFixtureWith(t, backend, (*Service).EnableContainerImages)
+	service, client, _ := proxyFixtureWith(t, backend, WithContainerImages())
 	for range 2 {
 		// The guest that started the fill receives the stream; its engine's own
 		// digest check rejects it, as for a direct pull.
@@ -151,26 +156,46 @@ func TestRegistryBlobWithWrongContentIsNeverStored(t *testing.T) {
 
 func TestRegistryHostsStayOpaqueWithoutContainerImages(t *testing.T) {
 	backend := newRegistryBackend(t, "layer bytes")
-	service, client, bootstrap := proxyFixture(t, backend)
-	if bootstrap.ContainerImages {
-		t.Fatal("container images granted without the service setting")
-	}
-	// A guest whose engine bivouac does not configure gets no images either.
-	service.EnableContainerImages()
-	var other Bootstrap
-	if data, err := service.Issue("other", GrantCapabilities{ReleaseProxy: true}); err != nil || json.Unmarshal(data, &other) != nil || other.ContainerImages || !other.ReleaseProxy {
-		t.Fatal("container images granted without the guest capability")
-	}
-	req, _ := http.NewRequest(http.MethodGet, "https://ghcr.io/v2/org/one/blobs/sha256:"+backend.digest, nil)
-	req.Header.Set("Authorization", "Bearer pull")
-	// An opaque tunnel reaches the fixture's own certificate, which does not
-	// name ghcr.io: only interception would present a ghcr.io leaf.
-	if response, err := client.Do(req); err == nil {
-		_ = response.Body.Close()
-		t.Fatal("registry traffic was decrypted without container images")
-	}
-	if backend.heads.Load() != 0 || backend.gets.Load() != 0 {
-		t.Fatal("registry request reached the cache path")
+	server := httptest.NewTLSServer(backend)
+	t.Cleanup(server.Close)
+	for _, c := range []struct {
+		name         string
+		options      []StartOption
+		capabilities GrantCapabilities
+		rootNames    bool
+	}{
+		// The guest root never vouches for registries the service does not cache.
+		{"service setting off", nil, GrantCapabilities{ReleaseProxy: true, ContainerImages: true}, false},
+		// A guest whose engine bivouac does not configure gets no images either.
+		{"guest capability off", []StartOption{WithContainerImages()}, GrantCapabilities{ReleaseProxy: true}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			service, _, _ := testService(t, server, c.options...)
+			proxyUpstream(service, server)
+			client, bootstrap := proxyClient(t, service, server, c.capabilities)
+			if bootstrap.ContainerImages || !bootstrap.ReleaseProxy {
+				t.Fatal("container images granted without both settings")
+			}
+			block, _ := pem.Decode([]byte(bootstrap.CA))
+			root, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(root.PermittedDNSDomains, "ghcr.io") != c.rootNames || slices.Contains(root.PermittedDNSDomains, "registry-1.docker.io") != c.rootNames || !slices.Contains(root.PermittedDNSDomains, "github.com") {
+				t.Fatalf("root name constraints = %v", root.PermittedDNSDomains)
+			}
+			req, _ := http.NewRequest(http.MethodGet, "https://ghcr.io/v2/org/one/blobs/sha256:"+backend.digest, nil)
+			req.Header.Set("Authorization", "Bearer pull")
+			// An opaque tunnel reaches the backend's own certificate, which
+			// does not name ghcr.io: only interception would present a leaf.
+			if response, err := client.Do(req); err == nil {
+				_ = response.Body.Close()
+				t.Fatal("registry traffic was decrypted without container images")
+			}
+			if backend.heads.Load() != 0 || backend.gets.Load() != 0 {
+				t.Fatal("registry request reached the cache path")
+			}
+		})
 	}
 }
 
@@ -203,19 +228,28 @@ func TestRegistryBlobRequestPolicy(t *testing.T) {
 			t.Errorf("%s %s: got %q %v", c.method, c.raw, got, ok)
 		}
 	}
-	for raw, want := range map[string]bool{
-		"https://pkg-containers.githubusercontent.com/blobs/x":          true,
-		"https://production.cloudfront.docker.com/registry-v2/x":        true,
-		"https://docker-images-prod.example.r2.cloudflarestorage.com/x": false,
-		"https://ghcr.io/v2/x":                                                  false,
-		"http://pkg-containers.githubusercontent.com/blobs/x":                   false,
-		"https://pkg-containers.githubusercontent.com:8443/blobs/x":             false,
-		"https://example.com/x":                                                 false,
-		"https://objects.githubusercontent.com/github-production-release-asset": false,
+	for _, c := range []struct {
+		registry, raw string
+		want          bool
+	}{
+		{"ghcr.io", "https://pkg-containers.githubusercontent.com/blobs/x", true},
+		{"registry-1.docker.io", "https://production.cloudfront.docker.com/registry-v2/x", true},
+		{"registry-1.docker.io", "https://production.cloudflare.docker.com/registry-v2/x", true},
+		{"registry-1.docker.io", "https://docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com/x", true},
+		// Each registry reaches only its own storage.
+		{"ghcr.io", "https://docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com/x", false},
+		{"registry-1.docker.io", "https://pkg-containers.githubusercontent.com/blobs/x", false},
+		{"registry-1.docker.io", "https://docker-images-prod.example.r2.cloudflarestorage.com/x", false},
+		{"ghcr.io", "https://ghcr.io/v2/x", false},
+		{"ghcr.io", "http://pkg-containers.githubusercontent.com/blobs/x", false},
+		{"ghcr.io", "https://pkg-containers.githubusercontent.com:8443/blobs/x", false},
+		{"ghcr.io", "https://example.com/x", false},
+		{"ghcr.io", "https://objects.githubusercontent.com/github-production-release-asset", false},
 	} {
-		u, _ := url.Parse(raw)
-		if got := registryRedirect(&http.Request{URL: u}, nil) == nil; got != want {
-			t.Errorf("redirect %s: %v", raw, got)
+		u, _ := url.Parse(c.raw)
+		origin, _ := url.Parse("https://" + c.registry + "/v2/org/image/blobs/sha256:" + digest)
+		if got := registryRedirect(&http.Request{URL: u, Header: http.Header{"Referer": {origin.String()}}}, []*http.Request{{URL: origin}}) == nil; got != c.want {
+			t.Errorf("redirect %s from %s: %v", c.raw, c.registry, got)
 		}
 	}
 }
@@ -255,5 +289,55 @@ func TestGuestContainerEngineSettings(t *testing.T) {
 	}
 	if _, err := GuestContainerEngine(context.Background(), dir, nil); err == nil {
 		t.Fatal("engine setup accepted a missing bridge")
+	}
+}
+
+func TestRegistryStreamEndsWhenItsGrantExpires(t *testing.T) {
+	content := strings.Repeat("x", 1<<16)
+	sum := sha256.Sum256([]byte(content))
+	digest := hex.EncodeToString(sum[:])
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	backend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+		if r.Method == http.MethodHead {
+			w.Header().Set("Docker-Content-Digest", "sha256:"+digest)
+			return
+		}
+		if r.Host != "pkg-containers.githubusercontent.com" {
+			w.Header().Del("Content-Length")
+			w.Header().Set("Location", "https://pkg-containers.githubusercontent.com/blob?sig=signed")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+			return
+		}
+		_, _ = io.WriteString(w, content[:1])
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+		_, _ = io.WriteString(w, content[1:])
+	})
+	server := httptest.NewTLSServer(backend)
+	t.Cleanup(server.Close)
+	service, _, _ := testService(t, server, WithContainerImages())
+	proxyUpstream(service, server)
+	service.ttl = 2 * time.Second
+	client, _ := proxyClient(t, service, server, GrantCapabilities{ReleaseProxy: true, ContainerImages: true})
+	req, _ := http.NewRequest(http.MethodGet, "https://ghcr.io/v2/org/one/blobs/sha256:"+digest, nil)
+	req.Header.Set("Authorization", "Bearer pull")
+	start := time.Now()
+	response, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	data, err := io.ReadAll(response.Body)
+	if err == nil || len(data) == len(content) {
+		t.Fatalf("stream outlived its grant: %d bytes, err %v", len(data), err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("stream ended %s after the request, not at grant expiry", elapsed)
 	}
 }

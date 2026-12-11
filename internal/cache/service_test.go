@@ -18,9 +18,9 @@ import (
 	"time"
 )
 
-func testService(t *testing.T, backend *httptest.Server) (*Service, Bootstrap, *http.Client) {
+func testService(t *testing.T, backend *httptest.Server, options ...StartOption) (*Service, Bootstrap, *http.Client) {
 	t.Helper()
-	s, err := Start(t.TempDir(), "127.0.0.1:0", "127.0.0.1", 1<<20, 1<<19, time.Hour, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s, err := Start(t.TempDir(), "127.0.0.1:0", "127.0.0.1", 1<<20, 1<<19, time.Hour, slog.New(slog.NewTextHandler(io.Discard, nil)), options...)
 	if err != nil {
 		t.Fatal(err)
 	}

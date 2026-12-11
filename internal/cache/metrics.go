@@ -98,7 +98,7 @@ func (s *Service) LogSummary() {
 	snapshot := s.Snapshot()
 	logCounters(s.log, "controller_session", "archives", snapshot.Archives)
 	logCounters(s.log, "controller_session", "release_proxy", snapshot.Releases)
-	if s.images.Load() {
+	if s.images {
 		logCounters(s.log, "controller_session", "container_images", snapshot.Images)
 	}
 	if u := snapshot.Uploads; s.storing.Load() {
