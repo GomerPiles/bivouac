@@ -65,8 +65,9 @@ func blobGET(r *http.Request) bool {
 	if !strings.HasPrefix(path, "/v2/") || i <= len("/v2") {
 		return false
 	}
-	algorithm, digest, ok := strings.Cut(path[i+len("/blobs/"):], ":")
-	return ok && algorithm != "" && digest != "" && !strings.Contains(digest, "/")
+	reference := path[i+len("/blobs/"):]
+	algorithm, digest, ok := strings.Cut(reference, ":")
+	return ok && algorithm != "" && digest != "" && !strings.Contains(reference, "/")
 }
 
 // blobDigest returns the lowercase hex SHA-256 named by a plain registry blob

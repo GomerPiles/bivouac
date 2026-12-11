@@ -121,7 +121,7 @@ func TestRegistryBlobsAreCachedByDigestAndAuthorizedUpstream(t *testing.T) {
 		}
 	}
 	// A ping, a token and a manifest pass upstream uncounted.
-	for _, path := range []string{"/v2/", "/token?scope=repository:org/one:pull", "/v2/org/one/manifests/latest", "/v2/org/blobs/manifests/latest"} {
+	for _, path := range []string{"/v2/", "/token?scope=repository:org/one:pull", "/v2/org/one/manifests/latest", "/v2/org/blobs/manifests/latest", "/v2/org/blobs/manifests/sha256:" + backend.digest} {
 		req, _ := http.NewRequest(http.MethodGet, "https://ghcr.io"+path, nil)
 		if response, err := client.Do(req); err != nil {
 			t.Fatal(err)
