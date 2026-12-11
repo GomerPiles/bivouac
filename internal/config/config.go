@@ -269,9 +269,9 @@ type Machine struct {
 	// Display overrides the baseline's display size (and pixel density);
 	// macOS guests only.
 	Display Display `toml:"display"`
-	// DiskSync is "full" (the default: guest flushes reach the host disk),
-	// "fsync", or "none" (flushes are ignored, which is faster and safe only
-	// because guests are deleted after one job).
+	// DiskSync is "none" (the default: guest flushes are ignored, which is
+	// faster and safe because guests are deleted after one job), "fsync", or
+	// "full" (guest flushes reach the host disk).
 	DiskSync string `toml:"disk_sync"`
 	// NestedVirtualization lets the guest run VMs of its own (such as
 	// /dev/kvm for containers). Apple's framework offers it to Linux guests
@@ -812,7 +812,7 @@ foreign_slots = 1            # leave one macOS guest slot for Tartelet during va
 # Optional typed machine options; omitted values keep the baseline's.
 # [providers.macos.vz.machine]
 # display = { width = 1920, height = 1080, ppi = 144 }
-# disk_sync = "none"         # skip host flushes; guests are deleted after one job
+# disk_sync = "full"         # default "none": guests are deleted after one job
 # nested_virtualization = true  # Linux guests on M3 or newer; also [providers.macos.vz.containers.machine]
 
 # CI profile for "bivouac image build" (vz providers). Omitted, every group is off.

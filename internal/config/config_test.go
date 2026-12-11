@@ -7,12 +7,12 @@ import (
 )
 
 func TestMachineOptionsParse(t *testing.T) {
-	text := strings.Replace(Example, "# [providers.macos.vz.machine]\n# display = { width = 1920, height = 1080, ppi = 144 }\n# disk_sync = \"none\"", "[providers.macos.vz.machine]\ndisplay = { width = 1920, height = 1080, ppi = 144 }\ndisk_sync = \"none\"", 1)
+	text := strings.Replace(Example, "# [providers.macos.vz.machine]\n# display = { width = 1920, height = 1080, ppi = 144 }\n# disk_sync = \"full\"", "[providers.macos.vz.machine]\ndisplay = { width = 1920, height = 1080, ppi = 144 }\ndisk_sync = \"full\"", 1)
 	c, err := Parse([]byte(text))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m := c.Providers["macos"].VZ.Machine; m != (Machine{Display: Display{Width: 1920, Height: 1080, PPI: 144}, DiskSync: "none"}) {
+	if m := c.Providers["macos"].VZ.Machine; m != (Machine{Display: Display{Width: 1920, Height: 1080, PPI: 144}, DiskSync: "full"}) {
 		t.Fatalf("machine = %+v", m)
 	}
 }
@@ -79,7 +79,7 @@ func TestRejects(t *testing.T) {
 		"vz memory":        strings.Replace(Example, `memory_gb = 8`+"\n"+`host_vm_limit`, `memory_gb = 4096`+"\n"+`host_vm_limit`, 1),
 		"vz runner_dir":    strings.Replace(Example, `memory_gb = 8`+"\n", `memory_gb = 8`+"\n"+`runner_dir = "/Users/admin/actions-runner"`+"\n", 1),
 		"machine display":  strings.Replace(Example, "# [providers.macos.vz.machine]\n# display = { width = 1920, height = 1080, ppi = 144 }", "[providers.macos.vz.machine]\ndisplay = { width = 1920 }", 1),
-		"machine sync":     strings.Replace(Example, "# [providers.macos.vz.machine]\n# display = { width = 1920, height = 1080, ppi = 144 }\n# disk_sync = \"none\"", "[providers.macos.vz.machine]\ndisk_sync = \"unsafe\"", 1),
+		"machine sync":     strings.Replace(Example, "# [providers.macos.vz.machine]\n# display = { width = 1920, height = 1080, ppi = 144 }\n# disk_sync = \"full\"", "[providers.macos.vz.machine]\ndisk_sync = \"unsafe\"", 1),
 	}
 	for name, text := range cases {
 		if _, err := Parse([]byte(text)); err == nil {

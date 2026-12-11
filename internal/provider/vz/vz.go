@@ -117,11 +117,17 @@ func CheckNested(cfg config.VZ) error {
 	return nil
 }
 
-// MachineOptions maps typed config to the helper's options.
+// MachineOptions maps typed config to the helper's options. Every guest it
+// configures is a clone deleted after one job, so guest flushes skip the host
+// disk unless the config asks for them.
 func MachineOptions(m config.Machine) vm.MachineOptions {
+	sync := m.DiskSync
+	if sync == "" {
+		sync = "none"
+	}
 	return vm.MachineOptions{
 		Display:  vm.Display{Width: m.Display.Width, Height: m.Display.Height, PPI: m.Display.PPI},
-		DiskSync: m.DiskSync,
+		DiskSync: sync,
 		Nested:   m.NestedVirtualization,
 	}
 }
@@ -129,7 +135,7 @@ func MachineOptions(m config.Machine) vm.MachineOptions {
 // engineMachine is the container engine VM's machine options.
 func (p *Provider) engineMachine() vm.MachineOptions {
 	if p.cfg.Containers == nil {
-		return vm.MachineOptions{}
+		return MachineOptions(config.Machine{})
 	}
 	return MachineOptions(p.cfg.Containers.Machine)
 }

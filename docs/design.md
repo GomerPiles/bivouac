@@ -737,8 +737,9 @@ path fits `sun_path` whatever the name.
 - Machine options: `[providers.*.vz.machine]` (runner guests) and
   `[providers.*.vz.containers.machine]` (the engine VM) hold typed, validated
   options mapped to framework settings: `display` (width, height, optional
-  ppi; macOS guests), `disk_sync` (`full`, `fsync`, or `none`, which ignores
-  guest flushes and suits only disposable clones), and
+  ppi; macOS guests), `disk_sync` (`none`, the default, ignores guest flushes,
+  which suits clones deleted after one job; `fsync` or `full` keep them;
+  image builds always use `full`), and
   `nested_virtualization`. There is no raw passthrough. Options are checked
   against the baseline's OS when a guest is created: the framework offers
   nesting only to Linux guests (runners or engine VMs, giving their containers
