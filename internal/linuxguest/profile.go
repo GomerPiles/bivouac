@@ -38,3 +38,6 @@ func (p ExecutionProfile) prepareDNS(public func() (dnsPreparation, error)) (dns
 
 // SSH paths and key-generation units belong only to the SSH transport profile.
 func (p ExecutionProfile) sshSanitation() bool { return p == Crosvm }
+
+// Root-disk queue tuning compensates for Crosvm's serialized QCOW host path.
+func (p ExecutionProfile) tunesBlockQueue() bool { return p == Crosvm }

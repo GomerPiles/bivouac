@@ -218,7 +218,7 @@ func (g *SSHGuest) ready(ctx context.Context, r Record, preparedOnly bool) (resu
 	if err != nil {
 		return err
 	}
-	logStartup(r.Name, "guest_prepare_details", stageStart, nil, "dns_ms", prepared.DNSMS, "helper_install_ms", prepared.HelperInstallMS, "guest_total_ms", prepared.TotalMS, "dns_reused", prepared.DNSReused, "dns_profile_changed", prepared.DNSProfileChanged, "dns_resolver_changed", prepared.DNSResolverChanged)
+	logStartup(r.Name, "guest_prepare_details", stageStart, nil, "dns_ms", prepared.DNSMS, "helper_install_ms", prepared.HelperInstallMS, "guest_total_ms", prepared.TotalMS, "dns_reused", prepared.DNSReused, "dns_profile_changed", prepared.DNSProfileChanged, "dns_resolver_changed", prepared.DNSResolverChanged, "block_queue", prepared.BlockQueue)
 	return nil
 }
 func (g *SSHGuest) StartRunner(ctx context.Context, r Record, jit []byte) error {

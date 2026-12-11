@@ -22,6 +22,7 @@ type GuestPreparation struct {
 	DNSResolverChanged bool        `json:"dns_resolver_changed"`
 	DNSMS              int64       `json:"dns_ms"`
 	HelperInstallMS    int64       `json:"helper_install_ms"`
+	BlockQueue         bool        `json:"block_queue"`
 	TotalMS            int64       `json:"total_ms"`
 }
 
@@ -53,11 +54,14 @@ func DecodeGuestPreparation(data []byte, want GuestConfig, preparedOnly bool) (G
 	if d.Decode(&r) != nil || d.Decode(new(any)) != io.EOF {
 		return r, errors.New("invalid linux preparation report")
 	}
-	if r.FailedStage > 0 && r.FailedStage <= 8 && r.DNSFailure <= 11 {
+	if r.FailedStage > 0 && r.FailedStage <= 9 && r.DNSFailure <= 11 {
 		return r, fmt.Errorf("linux preparation refused at stage %d (DNS stage %d)", r.FailedStage, r.DNSFailure)
 	}
 	if want.Profile.Validate() != nil || r.Config.Profile != want.Profile || r.FailedStage != 0 || r.DNSFailure != 0 || r.Config.Name != want.Name || r.Config.ControllerID != want.ControllerID || r.Config.RunnerDir != want.RunnerDir || r.Config.GPU != want.GPU || len(r.Config.BootID) != 36 || r.DNSMS < 0 || r.HelperInstallMS < 0 || r.TotalMS < r.DNSMS || r.TotalMS < r.HelperInstallMS || r.TotalMS > 720000 || r.DNSReused && (r.DNSProfileChanged || r.DNSResolverChanged) {
 		return r, errors.New("generic linux guest readiness was not proven")
+	}
+	if r.BlockQueue != want.Profile.tunesBlockQueue() {
+		return r, errors.New("linux preparation block queue profile differs")
 	}
 	if want.Profile == VZ && (!r.DNSDHCP || r.DNSReused || r.DNSProfileChanged || r.DNSResolverChanged) || want.Profile == Crosvm && r.DNSDHCP {
 		return r, errors.New("linux preparation DNS profile differs")

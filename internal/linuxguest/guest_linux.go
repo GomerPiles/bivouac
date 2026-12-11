@@ -566,6 +566,13 @@ func prepareLinuxGuest(ctx context.Context, self string, input io.Reader, out io
 		}
 	}
 	stage = 6
+	if cfg.Profile.tunesBlockQueue() {
+		if err := tuneCrosvmBlockQueue(ctx, "/sys", command.Native{}); err != nil {
+			return err
+		}
+		observation.BlockQueue = true
+	}
+	stage = 7
 	dnsStarted := time.Now()
 	dns, err := cfg.Profile.prepareDNS(func() (dnsPreparation, error) { return persistentPublicDNS(ctx) })
 	observation.DNSMS = time.Since(dnsStarted).Milliseconds()
@@ -576,13 +583,13 @@ func prepareLinuxGuest(ctx context.Context, self string, input io.Reader, out io
 	observation.DNSReused = dns.Reused
 	observation.DNSProfileChanged = dns.ProfileChanged
 	observation.DNSResolverChanged = dns.ResolverChanged
-	stage = 7
+	stage = 8
 	helperStarted := time.Now()
 	if err = installRuntimeHelper(self); err != nil {
 		return err
 	}
 	observation.HelperInstallMS = time.Since(helperStarted).Milliseconds()
-	stage = 8
+	stage = 9
 	if err := guestWrite("config.json", cfg); err != nil {
 		return err
 	}

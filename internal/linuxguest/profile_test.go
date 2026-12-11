@@ -35,17 +35,19 @@ func TestProfilesSelectDNSBehavior(t *testing.T) {
 func TestPreparationReportsBindProfileAndDNS(t *testing.T) {
 	for _, profile := range []ExecutionProfile{Crosvm, VZ} {
 		want := GuestConfig{Profile: profile, Name: "bivouac-linux-1234abcd", ControllerID: "controller", RunnerDir: "/opt/actions-runner"}
-		report := GuestPreparation{Config: want, DNSReused: profile == Crosvm, DNSDHCP: profile == VZ, TotalMS: 1}
+		report := GuestPreparation{Config: want, DNSReused: profile == Crosvm, DNSDHCP: profile == VZ, BlockQueue: profile == Crosvm, TotalMS: 1}
 		report.Config.BootID = "12345678-1234-1234-1234-123456789abc"
 		b, _ := json.Marshal(report)
 		if _, err := DecodeGuestPreparation(b, want, true); err != nil {
 			t.Fatal(err)
 		}
-		for _, kind := range []string{"profile", "dhcp", "dns-reuse"} {
+		for _, kind := range []string{"profile", "dhcp", "dns-reuse", "block-queue"} {
 			bad := report
 			switch kind {
 			case "profile":
 				bad.Config.Profile = "unknown"
+			case "block-queue":
+				bad.BlockQueue = !bad.BlockQueue
 			case "dhcp":
 				bad.DNSDHCP = !bad.DNSDHCP
 			case "dns-reuse":

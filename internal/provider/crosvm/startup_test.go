@@ -49,7 +49,7 @@ func (f *startupFixture) Input(_ context.Context, _ string, args []string, input
 	if f.bad {
 		cfg.Name = "foreign"
 	}
-	return json.Marshal(linuxguest.GuestPreparation{Config: cfg, DNSReused: true, TotalMS: 1})
+	return json.Marshal(linuxguest.GuestPreparation{Config: cfg, DNSReused: true, BlockQueue: true, TotalMS: 1})
 }
 func TestPreparedHelperReuseAndFallback(t *testing.T) {
 	for _, kind := range []string{"match", "missing", "different", "transport", "bad-report"} {
