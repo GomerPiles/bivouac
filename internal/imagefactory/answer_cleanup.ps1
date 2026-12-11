@@ -33,20 +33,27 @@ function Clear-SetupAnswers([string]$Windows,[string]$SystemDrive){
  foreach($parent in @($SystemDrive,$Windows,(Join-Path $Windows 'System32'))){
   if(!(Assert-SetupPath $parent).PSIsContainer){throw 'setup parent'}
  }
- $queue=[Collections.Generic.Queue[string]]::new()
+ # Each entry carries its scan root and relative path: enumeration may expand
+ # 8.3 names, so FullName prefixes need not match the root spelling.
+ $queue=[Collections.Generic.Queue[object]]::new()
  $files=[Collections.Generic.List[System.IO.FileInfo]]::new()
- foreach($root in $roots){if(Test-Path -LiteralPath $root){$queue.Enqueue($root)}}
+ $origin=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+ foreach($root in $roots){if(Test-Path -LiteralPath $root){$queue.Enqueue(@{path=$root;root=[IO.Path]::GetFileName($root);rel=''})}}
  $entries=0
  while($queue.Count){
   $dir=$queue.Dequeue()
-  if(!(Assert-SetupPath $dir).PSIsContainer){throw 'setup directory'}
-  Get-ChildItem -Force -LiteralPath $dir | ForEach-Object {
+  if(!(Assert-SetupPath $dir.path).PSIsContainer){throw 'setup directory'}
+  Get-ChildItem -Force -LiteralPath $dir.path | ForEach-Object {
    $entries++
    if($entries -gt 4096 -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'setup tree bound or link'}
+   $rel=if($dir.rel){$dir.rel+'\'+$_.Name}else{$_.Name}
    if($_.PSIsContainer){
     if($_.Name -match $answerName){throw 'answer path is a directory'}
-    $queue.Enqueue($_.FullName)
-   }else{$files.Add($_)}
+    $queue.Enqueue(@{path=$_.FullName;root=$dir.root;rel=$rel})
+   }else{
+    $files.Add($_)
+    $origin[$_.FullName]=@{root=$dir.root;rel=$rel}
+   }
   }
  }
  $owned=[Collections.Generic.List[string]]::new()
@@ -88,12 +95,8 @@ function Clear-SetupAnswers([string]$Windows,[string]$SystemDrive){
   $text=[Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($file.FullName)).Replace([string][char]0,'')
   if($text -match '<(?:[^<>\s:/]+:)?(AutoLogon|Password|unattend)(?=[\s/>])'){
    $marker=$Matches[1].ToLowerInvariant()
-   foreach($root in $roots){
-    if($file.FullName.StartsWith(($root+'\'),[StringComparison]::OrdinalIgnoreCase)){
-     Write-AnswerRefusal ([IO.Path]::GetFileName($root)) ($file.FullName.Substring($root.Length+1)) $marker
-     break
-    }
-   }
+   $where=$origin[$file.FullName]
+   Write-AnswerRefusal $where.root $where.rel $marker
    throw 'answer element remains'
   }
  }
