@@ -1,3 +1,66 @@
+diff --git a/devices/device_virtio_block/src/lib.rs b/devices/device_virtio_block/src/lib.rs
+index 300b0d0..2a2003b 100644
+--- a/devices/device_virtio_block/src/lib.rs
++++ b/devices/device_virtio_block/src/lib.rs
+@@ -104,6 +104,8 @@ pub struct DiskOption {
+     // camel_case variant allowed for backward compatibility.
+     #[serde(default, alias = "o_direct")]
+     pub direct: bool,
++    #[serde(default, rename = "write-through", alias = "write_through")]
++    pub write_through: bool,
+     /// Whether to lock the disk files. Uses flock on Unix and FILE_SHARE_* flags on Windows.
+     #[serde(default = "block_option_lock_default")]
+     pub lock: bool,
+@@ -159,6 +161,7 @@ impl Default for DiskOption {
+             root: false,
+             sparse: block_option_sparse_default(),
+             direct: false,
++            write_through: false,
+             lock: block_option_lock_default(),
+             block_size: block_option_block_size_default(),
+             id: None,
+@@ -330,6 +333,17 @@ mod tests {
+             }
+         );
+ 
++        // write-through
++        let params = from_block_arg("/some/path.img,write-through=true").unwrap();
++        assert_eq!(
++            params,
++            DiskOption {
++                path: "/some/path.img".into(),
++                write_through: true,
++                ..Default::default()
++            }
++        );
++
+         // o_direct (deprecated, kept for backward compatibility)
+         let params = from_block_arg("/some/path.img,o_direct").unwrap();
+         assert_eq!(
+diff --git a/devices/device_virtio_block/src/sys/linux.rs b/devices/device_virtio_block/src/sys/linux.rs
+index d1da657..529d83a 100644
+--- a/devices/device_virtio_block/src/sys/linux.rs
++++ b/devices/device_virtio_block/src/sys/linux.rs
+@@ -69,6 +69,7 @@ impl DiskOption {
+             is_read_only: self.read_only,
+             is_sparse_file: self.sparse,
+             is_direct: self.direct,
++            is_write_through: self.write_through,
+             lock: self.lock,
+             ..Default::default()
+         })
+diff --git a/devices/device_virtio_block/src/sys/windows.rs b/devices/device_virtio_block/src/sys/windows.rs
+index aec0840..55731a3 100644
+--- a/devices/device_virtio_block/src/sys/windows.rs
++++ b/devices/device_virtio_block/src/sys/windows.rs
+@@ -31,6 +31,7 @@ impl DiskOption {
+                 ExecutorKind::SysVariants(ExecutorKindSys::Overlapped { .. })
+             ),
+             is_direct: self.direct,
++            is_write_through: self.write_through,
+             lock: self.lock,
+             ..Default::default()
+         })?)
 diff --git a/devices/device_virtio_net/src/vhost_user/sys/windows.rs b/devices/device_virtio_net/src/vhost_user/sys/windows.rs
 index cabf446..06bffa8 100644
 --- a/devices/device_virtio_net/src/vhost_user/sys/windows.rs
@@ -37,8 +100,42 @@ index 8e805e3..f22faca 100644
                          Err(e) => error!("error receiving events: {}", e),
                          Ok(_cnt) => eventq_needs_interrupt |= self.send_events(),
                      },
+diff --git a/disk/src/composite.rs b/disk/src/composite.rs
+index 0eecfa7..831f09f 100644
+--- a/disk/src/composite.rs
++++ b/disk/src/composite.rs
+@@ -232,6 +232,7 @@ impl CompositeDiskFile {
+                         // TODO: Should pass `params.is_overlapped` through here. Needs testing.
+                         // is_overlapped: false,
+                         is_direct: params.is_direct,
++                        is_write_through: params.is_write_through,
+                         lock: params.lock,
+                         depth: params.depth + 1,
+                         ..Default::default()
+diff --git a/disk/src/disk.rs b/disk/src/disk.rs
+index 88de2ba..6ef23ad 100644
+--- a/disk/src/disk.rs
++++ b/disk/src/disk.rs
+@@ -297,6 +297,9 @@ pub struct DiskFileParams {
+     pub is_overlapped: bool,
+     // Whether to disable OS page caches / buffering.
+     pub is_direct: bool,
++    // Whether writes go through the OS cache to the device before completing. Only affects
++    // writable files on Windows.
++    pub is_write_through: bool,
+     // Whether to lock the file.
+     pub lock: bool,
+     // The nesting depth of the file. Used to avoid infinite recursion. Users outside the disk
+@@ -312,6 +315,7 @@ impl Default for DiskFileParams {
+             is_sparse_file: false,
+             is_overlapped: false,
+             is_direct: false,
++            is_write_through: false,
+             lock: true,
+             depth: 0,
+         }
 diff --git a/disk/src/qcow/mod.rs b/disk/src/qcow/mod.rs
-index 6b08c84..40242c5 100644
+index 6b08c84..bea44ae 100644
 --- a/disk/src/qcow/mod.rs
 +++ b/disk/src/qcow/mod.rs
 @@ -169,7 +169,7 @@ const CLUSTER_USED_FLAG: u64 = 1 << 63;
@@ -50,6 +147,45 @@ index 6b08c84..40242c5 100644
  
  // Defined by the specification
  const MAX_BACKING_FILE_SIZE: u32 = 1023;
+@@ -632,6 +632,7 @@ impl QcowFile {
+                 // TODO: Should pass `params.is_overlapped` through here. Needs testing.
+                 // is_overlapped: false,
+                 is_direct: params.is_direct,
++                is_write_through: params.is_write_through,
+                 lock: params.lock,
+                 depth: params.depth + 1,
+                 ..Default::default()
+@@ -793,6 +794,7 @@ impl QcowFile {
+                 // TODO: Should pass `params.is_overlapped` through here. Needs testing.
+                 // is_overlapped: false,
+                 is_direct: params.is_direct,
++                is_write_through: params.is_write_through,
+                 lock: params.lock,
+                 depth: params.depth + 1,
+                 ..Default::default()
+diff --git a/disk/src/sys/windows.rs b/disk/src/sys/windows.rs
+index 0a4d7a8..39a5a15 100644
+--- a/disk/src/sys/windows.rs
++++ b/disk/src/sys/windows.rs
+@@ -13,6 +13,7 @@ use base::read_overlapped_blocking;
+ use cros_async::Executor;
+ use winapi::um::winbase::FILE_FLAG_NO_BUFFERING;
+ use winapi::um::winbase::FILE_FLAG_OVERLAPPED;
++use winapi::um::winbase::FILE_FLAG_WRITE_THROUGH;
+ use winapi::um::winnt::FILE_SHARE_READ;
+ 
+ use crate::DiskFileParams;
+@@ -46,6 +47,10 @@ pub fn open_raw_disk_image(params: &DiskFileParams) -> Result<File> {
+         info!("Opening disk file with no buffering");
+         flags |= FILE_FLAG_NO_BUFFERING;
+     }
++    if params.is_write_through && !params.is_read_only {
++        info!("Opening disk file with write-through");
++        flags |= FILE_FLAG_WRITE_THROUGH;
++    }
+     if params.is_overlapped {
+         info!("Opening disk file for overlapped IO");
+         flags |= FILE_FLAG_OVERLAPPED;
 diff --git a/third_party/libslirp-rs/src/context.rs b/third_party/libslirp-rs/src/context.rs
 index 11c12f4..9228388 100644
 --- a/third_party/libslirp-rs/src/context.rs
