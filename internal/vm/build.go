@@ -54,6 +54,6 @@ func NewLinuxManifest(cpu, memoryGB int) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, err
 	}
-	m := Manifest{Version: ManifestVersion, OS: "linux", Arch: "arm64", CPU: cpu, MemoryMiB: uint64(memoryGB) * 1024, MAC: mac, Guest: Guest{AgentVersion: guestagent.Version, RunnerDir: "/opt/actions-runner"}}
+	m := Manifest{Version: ManifestVersion, OS: "linux", Arch: "arm64", CPU: cpu, MemoryMiB: uint64(memoryGB) * 1024, MAC: mac, Guest: Guest{AgentVersion: guestagent.Version, RunnerDir: "/opt/actions-runner", Sudo: true}}
 	return m, m.validate()
 }

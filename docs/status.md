@@ -221,6 +221,14 @@ the baseline's shutdown time and broke the cache's TLS until the host time
 was passed on the command line. Not run live: a scale-set job on a direct-boot
 baseline. Existing Linux baselines are stale and need a `--replace` rebuild.
 
+Factory Linux baselines built before guest sudo had archive-only grants, so
+GitHub release downloads skipped the host cache. A downstream project's 76 MB
+compiler archive took 4.5 s upstream alone and 31 s beside its job's Docker
+image pull (2.4 MB/s), against 0.6–0.9 s from the host cache in macOS guests.
+The runner user now has passwordless sudo and the manifest records it; older
+factory baselines are stale. Covered by unit tests; the rebuilt baseline,
+Linux release-proxy trust and the container image cache are not yet run live.
+
 ## Shared Linux runtime
 
 The transport-neutral `internal/linuxguest` runtime supplies explicit Crosvm

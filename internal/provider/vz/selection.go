@@ -140,7 +140,7 @@ func CheckLinuxBaseline(store, name, helper, provider string) (vm.Manifest, erro
 	}
 	if b := m.Build; b != nil {
 		r, recipeErr := vzrecipe.Lookup(b.Recipe)
-		stale := recipeErr != nil || !slices.Contains(r.Source.URLs, b.SourceURL) || b.SourceSHA256 != r.Source.SHA256 || !slices.Contains(r.Runner.URLs, b.RunnerURL) || b.RunnerSHA256 != r.Runner.SHA256 || m.Guest.AgentVersion != guestagent.Version || m.Guest.RunnerDir != "/opt/actions-runner" || m.Guest.Sudo || m.Boot == nil
+		stale := recipeErr != nil || !slices.Contains(r.Source.URLs, b.SourceURL) || b.SourceSHA256 != r.Source.SHA256 || !slices.Contains(r.Runner.URLs, b.RunnerURL) || b.RunnerSHA256 != r.Runner.SHA256 || m.Guest.AgentVersion != guestagent.Version || m.Guest.RunnerDir != "/opt/actions-runner" || !m.Guest.Sudo || m.Boot == nil
 		if stale {
 			return m, fmt.Errorf("baseline build is stale; run `%s`", BaselineBuildCommand(name, provider, true))
 		}

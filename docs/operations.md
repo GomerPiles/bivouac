@@ -847,7 +847,8 @@ memory_gb = 4
 
 Omit macOS slot, display, bootstrap-share and companion-engine settings. Linux
 uses DHCP virtual DNS without guest rewrites; helper hash mismatches require a
-rebuilt baseline. Both guest OSes keep archive caching without recorded sudo;
+rebuilt baseline. Factory baselines record guest sudo; one built without it
+is stale. An imported baseline without `--sudo` keeps archive caching only:
 the host issues an archive-only grant and release-proxy trust is omitted. Setup
 failure revokes the grant and requires confirmed adapter removal before JIT can fall back to ordinary public downloads.
 

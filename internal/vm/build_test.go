@@ -18,6 +18,9 @@ func TestManifestBuildProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !m.Guest.Sudo || m.Guest.RunnerDir != "/opt/actions-runner" {
+		t.Fatal("factory manifest lacks the runner sudo contract")
+	}
 	m.Build = &Build{Recipe: r.Name, SourceURL: r.Source.URLs[0], SourceSHA256: r.Source.SHA256, RunnerURL: r.Runner.URLs[0], RunnerSHA256: r.Runner.SHA256, HelperSHA256: strings.Repeat("a", 64), HostSHA256: strings.Repeat("b", 64), DiskBytes: 64 * vzrecipe.GiB, ProfileSHA256: strings.Repeat("e", 64), Keep: []string{"snap"}}
 	b, err := json.Marshal(m)
 	if err != nil {
