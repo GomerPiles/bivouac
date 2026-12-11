@@ -214,7 +214,7 @@ func expectedFactoryContents(path string) error {
 	if err != nil {
 		return err
 	}
-	allowed := map[string]bool{vm.DiskFile: true, vm.NVRAMFile: true, vm.ManifestFile: true, "seed.iso": true, "receipt.img": true, "launch.log": true}
+	allowed := map[string]bool{vm.DiskFile: true, vm.NVRAMFile: true, vm.KernelFile: true, vm.InitrdFile: true, vm.ManifestFile: true, "seed.iso": true, "receipt.img": true, bootExportFile: true, "launch.log": true}
 	for _, e := range entries {
 		var st unix.Stat_t
 		if !allowed[e.Name()] || unix.Lstat(filepath.Join(path, e.Name()), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || int64(st.Uid) != int64(os.Geteuid()) {

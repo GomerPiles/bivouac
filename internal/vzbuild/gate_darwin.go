@@ -33,6 +33,13 @@ func coldGate(ctx context.Context, f *factory, exe, name string, rec factoryReco
 		return err
 	}
 	opts := vm.RunOptions{Dir: f.store.Dir(name), AgentPort: guestagent.Port, AgentSocket: socket, RootlessNetwork: true, Network: network, Machine: vm.MachineOptions{DiskSync: "full"}}
+	m, err := vm.ReadManifest(opts.Dir)
+	if err != nil {
+		return err
+	}
+	if m.Boot == nil {
+		return errors.New("factory candidate lacks direct-boot pins")
+	}
 	p, err := startVM(ctx, exe, opts)
 	if err != nil {
 		return err
@@ -81,5 +88,5 @@ func coldGate(ctx context.Context, f *factory, exe, name string, rec factoryReco
 		return err
 	}
 	cfg := linuxguest.GuestConfig{Profile: linuxguest.VZ, Name: "bivouac-factory-" + rec.ID, ControllerID: "factory-" + rec.ID, RunnerDir: "/opt/actions-runner"}
-	return vz.CheckLinuxFactoryGate(ctx, exec, cfg, hash, diskBytes)
+	return vz.CheckLinuxFactoryGate(ctx, exec, cfg, hash, diskBytes, m.Boot.CommandLine)
 }

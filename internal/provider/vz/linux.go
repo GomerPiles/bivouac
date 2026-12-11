@@ -80,10 +80,15 @@ func boundedLinuxExec(exec LinuxExecutor) LinuxExecutor {
 	}
 }
 
+// agentPoll is the wait between readiness probes. An unreachable agent fails
+// fast (no socket yet, or no guest vsock listener), so a short fixed interval
+// observes readiness within about one interval instead of quantizing it to a
+// backoff schedule.
+const agentPoll = 100 * time.Millisecond
+
 // WaitAgent is shared by runner readiness and the disposable factory gate.
 func WaitAgent(ctx context.Context, exec LinuxExecutor, done <-chan struct{}, exitError func() error) error {
 	exec = boundedLinuxExec(exec)
-	wait := 500 * time.Millisecond
 	for {
 		select {
 		case <-done:
@@ -100,14 +105,15 @@ func WaitAgent(ctx context.Context, exec LinuxExecutor, done <-chan struct{}, ex
 		if ctx.Err() == nil && !errors.Is(err, guestagent.ErrUnavailable) {
 			return fmt.Errorf("guest agent refused readiness: %w", err)
 		}
-		timer := time.NewTimer(wait)
+		timer := time.NewTimer(agentPoll)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
+		case <-done:
+			timer.Stop()
 		case <-timer.C:
 		}
-		wait = min(wait*2, 3*time.Second)
 	}
 }
 func checkLinuxIdentity(ctx context.Context, exec LinuxExecutor) error {
@@ -130,6 +136,41 @@ func checkLinuxIdentity(ctx context.Context, exec LinuxExecutor) error {
 	return nil
 }
 
+// maxClockSkew bounds the guest clock's error at readiness. A directly booted
+// guest has no real-time clock and takes the host's time at launch; TLS to the
+// cache and GitHub fails on a stale clock, so readiness fails closed instead.
+const maxClockSkew = 5 * time.Second
+
+// clockSamples bounds retries of a clock probe whose round trip was too slow
+// to decide. A sample taken at an unknown point between before and after is
+// accepted only if it is within maxClockSkew of every such point.
+const clockSamples = 3
+
+func checkLinuxClock(ctx context.Context, exec LinuxExecutor) error {
+	for range clockSamples {
+		before := time.Now()
+		out, err := exec(ctx, []string{"/usr/bin/date", "+%s%3N"}, nil, 128)
+		after := time.Now()
+		// A host clock step during the probe makes the wall interval wrong.
+		if step := after.Round(0).Sub(before.Round(0)) - after.Sub(before); step > 10*time.Millisecond || step < -10*time.Millisecond {
+			continue
+		}
+		ms, parseErr := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+		if err != nil || parseErr != nil {
+			return errors.New("cannot read the Linux guest clock")
+		}
+		guest := time.UnixMilli(ms)
+		if !guest.Before(after.Add(-maxClockSkew)) && !guest.After(before.Add(maxClockSkew)) {
+			return nil
+		}
+		// Off by more than the skew plus the round trip is decided either way.
+		if guest.Before(before.Add(-maxClockSkew)) || guest.After(after.Add(maxClockSkew)) {
+			return errors.New("linux guest clock differs from the host's by more than 5 s")
+		}
+	}
+	return errors.New("linux guest clock probe was too slow or unsteady to bound its skew")
+}
+
 // PrepareLinuxGuest verifies identity, pins the helper before execution and
 // validates VZ DHCP provenance without sending JIT or granting cache access.
 func PrepareLinuxGuest(ctx context.Context, exec LinuxExecutor, cfg linuxguest.GuestConfig, want string) error {
@@ -138,6 +179,9 @@ func PrepareLinuxGuest(ctx context.Context, exec LinuxExecutor, cfg linuxguest.G
 		return errors.New("invalid VZ Linux guest contract")
 	}
 	if err := checkLinuxIdentity(ctx, exec); err != nil {
+		return err
+	}
+	if err := checkLinuxClock(ctx, exec); err != nil {
 		return err
 	}
 	probe, err := exec(ctx, []string{"/bin/sh", "-s"}, strings.NewReader(linuxguest.PreparedHelperProbe), 256)
@@ -184,15 +228,20 @@ func (p *Provider) prepareLinux(ctx context.Context, name string) error {
 }
 
 // CheckLinuxFactoryGate adds capture-specific checks after ordinary readiness.
-func CheckLinuxFactoryGate(ctx context.Context, exec LinuxExecutor, cfg linuxguest.GuestConfig, helper string, diskBytes int64) error {
+// The guest must have booted the candidate's pinned kernel command line.
+func CheckLinuxFactoryGate(ctx context.Context, exec LinuxExecutor, cfg linuxguest.GuestConfig, helper string, diskBytes int64, cmdline string) error {
 	exec = boundedLinuxExec(exec)
 	if err := PrepareLinuxGuest(ctx, exec, cfg, helper); err != nil {
 		return err
 	}
+	out, err := exec(ctx, []string{"/usr/bin/cat", "/proc/cmdline"}, nil, 4096)
+	if pinned, ok := linuxguest.PinnedCommandLine(strings.TrimSuffix(string(out), "\n")); err != nil || cmdline == "" || !ok || pinned != cmdline {
+		return errors.New("guest did not boot the pinned kernel command line")
+	}
 	if _, err := exec(ctx, []string{"/usr/bin/test", "-f", "/etc/cloud/cloud-init.disabled"}, nil, 128); err != nil {
 		return errors.New("cloud-init disabled marker is missing")
 	}
-	out, err := exec(ctx, []string{"/usr/bin/stat", "-f", "-c", "%S %b", "/"}, nil, 128)
+	out, err = exec(ctx, []string{"/usr/bin/stat", "-f", "-c", "%S %b", "/"}, nil, 128)
 	if err != nil {
 		return errors.New("cannot verify root filesystem growth")
 	}

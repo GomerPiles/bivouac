@@ -145,6 +145,9 @@ func RunLinuxGuest(ctx context.Context, mode string, input io.Reader, out io.Wri
 	if mode == "provision" {
 		return provisionLinux(ctx, input, out)
 	}
+	if mode == "clock" {
+		return setClock()
+	}
 	self, err := os.Executable()
 	if err != nil || (filepath.Base(self) != "bivouac-guest" && self != RuntimeHelper) {
 		return errors.New("linux adapter must run from its disposable guest installation")
