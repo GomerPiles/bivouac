@@ -308,3 +308,48 @@ func TestStoreRefusesContentThatDoesNotMatchItsDigest(t *testing.T) {
 		t.Fatal("wrong content")
 	}
 }
+
+func TestStoreRanksAFillAtCommit(t *testing.T) {
+	s, err := Open(t.TempDir(), 30, 10, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"a", "b"} {
+		readObject(t, s, key, 10, fill(strings.Repeat(key, 10)))
+		age(t, s, key, 2*time.Hour)
+	}
+	started, resume := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		f, _, err := s.Get(context.Background(), "slow", 10, func(_ context.Context, w io.Writer) error {
+			close(started)
+			<-resume
+			_, err := io.WriteString(w, strings.Repeat("s", 10))
+			return err
+		})
+		if err == nil {
+			err = f.Close()
+		}
+		done <- err
+	}()
+	<-started
+	// The store is full; this save evicts an old object and raises the floor
+	// while the slow fill is still in flight.
+	save(t, s, "save", strings.Repeat("v", 10))
+	s.mu.Lock()
+	floor := s.floor
+	s.mu.Unlock()
+	if floor == 0 {
+		t.Fatal("no eviction raised the floor")
+	}
+	close(resume)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	got := s.entries[identity("slow")].Priority
+	s.mu.Unlock()
+	if want := floor + 2*value(10); got != want {
+		t.Fatalf("fill ranked %v, want %v from the floor at commit", got, want)
+	}
+}

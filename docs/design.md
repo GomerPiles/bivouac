@@ -1846,7 +1846,7 @@ to 4096 objects, including fills.
 
 Eviction ranks idle objects by reuse (greedy-dual size-frequency with aging).
 A fill or save, and each read, adds `1 + 16 MiB/size` to an object's priority,
-on top of the store's floor at its last use; each capacity eviction raises the
+on top of the store's floor when it is committed or last read; each capacity eviction raises the
 floor to the evicted priority, so objects that stop being read age out; the
 floor is persisted. Objects used within the last hour are evicted last, by last
 use, so a save is likely still present when later jobs of its run restore it

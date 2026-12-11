@@ -428,10 +428,9 @@ func (s *Store) get(ctx context.Context, key string, size int64, want string, fe
 		pending := &flight{done: make(chan struct{})}
 		s.flights[id] = pending
 		s.reserved += size
-		// The request that fills an object is its first read.
-		rank := entry{Reads: 1, Priority: s.floor + 2*value(size)}
 		s.mu.Unlock()
-		record, err := s.fill(ctx, id, size, rank, want, fetch)
+		// The request that fills an object is its first read.
+		record, err := s.fill(ctx, id, size, 1, want, fetch)
 		s.mu.Lock()
 		s.reserved -= size
 		if err == nil {
@@ -472,7 +471,7 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func (s *Store) fill(ctx context.Context, id string, size int64, rank entry, want string, fetch func(context.Context, io.Writer) error) (entry, error) {
+func (s *Store) fill(ctx context.Context, id string, size int64, reads uint64, want string, fetch func(context.Context, io.Writer) error) (entry, error) {
 	f, err := os.CreateTemp(s.dir, "fill-")
 	if err != nil {
 		return entry{}, failure("store_create")
@@ -487,7 +486,7 @@ func (s *Store) fill(ctx context.Context, id string, size int64, rank entry, wan
 	if writer.left != 0 {
 		return entry{}, failure("length_mismatch")
 	}
-	record := entry{Size: size, Digest: hex.EncodeToString(hash.Sum(nil)), Reads: rank.Reads, Priority: rank.Priority}
+	record := entry{Size: size, Digest: hex.EncodeToString(hash.Sum(nil)), Reads: reads}
 	if want != "" && record.Digest != want {
 		return entry{}, failure("digest_mismatch")
 	}
@@ -500,6 +499,11 @@ func (s *Store) fill(ctx context.Context, id string, size int64, rank entry, wan
 	if err = os.Rename(temp, s.path(id)); err != nil {
 		return entry{}, failure("store_commit")
 	}
+	// Rank at commit, not reservation: evictions during a long fill raise the
+	// floor, and the new object must not start below objects aged since.
+	s.mu.Lock()
+	record.Priority = s.floor + value(size)*float64(reads+1)
+	s.mu.Unlock()
 	if err = s.writeDescriptor(id, record); err != nil {
 		_ = os.Remove(s.path(id))
 		return entry{}, failure("store_commit")
@@ -621,9 +625,8 @@ func (st *stage) commit(ctx context.Context, key string, write func(context.Cont
 	}
 	pending := &flight{done: make(chan struct{})}
 	s.flights[id] = pending
-	rank := entry{Priority: s.floor + value(size)} // Saved, not yet read.
 	s.mu.Unlock()
-	record, err := s.fill(ctx, id, size, rank, "", write)
+	record, err := s.fill(ctx, id, size, 0, "", write) // Saved, not yet read.
 	s.mu.Lock()
 	release()
 	if err == nil {
