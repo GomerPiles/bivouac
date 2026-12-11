@@ -20,9 +20,10 @@ Identify the host OS first and work on its provider only.
 
 ## Docs
 
-- Write for long-term token cost. Agents reread what you write many times, so
-  include something only when readers are likely to need it and cannot cheaply
-  get it from the code, tests or history. Being true or relevant is not enough;
+- Write for token efficiency. Agents reread what you write many times, and
+  every token they read displaces context they need for the task. Include
+  something only when readers are likely to need it and cannot cheaply get it
+  from the code, tests or history. Being true or relevant is not enough;
   when unsure, leave it out. Say each thing once where it is owned, lead with
   the decision or finding, and omit narration and repeated context.
 - Keep `docs/design.md` aligned with the code. A lasting limit is one line next
