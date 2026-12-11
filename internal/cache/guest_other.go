@@ -12,4 +12,4 @@ func guestTrust(context.Context, string) ([]byte, error) {
 }
 
 // guestEngine has no container engine to configure on this guest OS.
-func guestEngine(context.Context, string, []byte) (bool, error) { return false, nil }
+func guestEngine(context.Context, string, []byte, string) (bool, error) { return false, nil }

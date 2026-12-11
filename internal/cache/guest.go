@@ -155,7 +155,7 @@ func GuestContainerEngine(ctx context.Context, dir string, env []string) (bool, 
 	if err != nil {
 		return false, err
 	}
-	return guestEngine(ctx, dir, unit)
+	return guestEngine(ctx, dir, unit, endpoint)
 }
 
 // engineProxyUnit is a systemd drop-in that gives the engine the bridge as its

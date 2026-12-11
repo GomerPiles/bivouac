@@ -1964,9 +1964,11 @@ cache's SHA-256 checks local integrity; project/tool verification remains intact
 blobs. Grants carry it only for Linux guests (vz and Crosvm), whose adapter
 gives Docker the guest bridge as its HTTPS proxy in a systemd drop-in and
 restarts it before the runner starts; the daemon then trusts the root that
-cache setup put in the system bundle. If that fails, the drop-in is removed and
-Docker restarted under a separate deadline, so pulls go direct; if even that
-fails the runner log says Docker is unavailable. For these grants the host also decrypts `ghcr.io` and
+cache setup put in the system bundle. Setup counts only once `docker info`
+reports the bridge as the effective HTTPS proxy (daemon.json or flags override
+the environment). If not, the drop-in is removed and Docker restarted under a
+separate deadline, so pulls go direct; if even that leaves Docker down, the
+runner does not start and the guest takes no jobs. For these grants the host also decrypts `ghcr.io` and
 `registry-1.docker.io`; other grants keep them opaque. Only plain blob GETs
 (`/v2/<name>/blobs/sha256:<hex>`) are candidates. Each one, hit or miss,
 first sends the registry a HEAD with the guest's own registry credentials and

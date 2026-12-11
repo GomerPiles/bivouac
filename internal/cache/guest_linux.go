@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -26,10 +27,12 @@ const engineDropIn = "/etc/systemd/system/docker.service.d/bivouac-cache.conf"
 // guestEngine gives the disposable guest's Docker daemon the bridge as its
 // HTTPS proxy. The daemon reads proxy settings only at start, so it restarts;
 // it trusts the root that cache setup already added to the system bundle. A
-// guest without Docker needs nothing. On failure the drop-in is removed and
+// guest without Docker needs nothing. Setup succeeds only once the restarted
+// daemon answers and reports endpoint as its effective HTTPS proxy: daemon.json
+// or flags override the environment. On failure the drop-in is removed and
 // the daemon restarted without it, under its own deadline, so pulls go
 // upstream directly; ErrEngineUnavailable reports that even that failed.
-func guestEngine(ctx context.Context, dir string, unit []byte) (bool, error) {
+func guestEngine(ctx context.Context, dir string, unit []byte, endpoint string) (bool, error) {
 	if _, err := os.Stat("/usr/bin/dockerd"); errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -47,6 +50,11 @@ func guestEngine(ctx context.Context, dir string, unit []byte) (bool, error) {
 	ok := run(setup, "/usr/bin/install", "-D", "-m", "0644", staged, engineDropIn) == nil &&
 		run(setup, "/usr/bin/systemctl", "daemon-reload") == nil &&
 		run(setup, "/usr/bin/systemctl", "restart", "docker.service") == nil
+	if ok {
+		// The effective proxy is compared, never logged.
+		out, err := exec.CommandContext(setup, "/usr/bin/sudo", "-n", "/usr/bin/docker", "info", "--format", "{{.HTTPSProxy}}").Output() // #nosec G204 -- Fixed argument array; no shell.
+		ok = err == nil && strings.TrimSpace(string(out)) == endpoint
+	}
 	cancel()
 	if ok {
 		return true, nil
