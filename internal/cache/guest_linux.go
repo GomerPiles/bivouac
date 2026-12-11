@@ -41,7 +41,9 @@ func guestEngine(ctx context.Context, dir string, unit []byte) (bool, error) {
 	run := func(ctx context.Context, args ...string) error {
 		return exec.CommandContext(ctx, "/usr/bin/sudo", append([]string{"-n"}, args...)...).Run() // #nosec G204 -- Fixed argument arrays; no shell.
 	}
-	setup, cancel := context.WithTimeout(ctx, 90*time.Second)
+	// Setup and rollback together stay well inside the runner's readiness
+	// wait; an idle Docker restart takes seconds.
+	setup, cancel := context.WithTimeout(ctx, 45*time.Second)
 	ok := run(setup, "/usr/bin/install", "-D", "-m", "0644", staged, engineDropIn) == nil &&
 		run(setup, "/usr/bin/systemctl", "daemon-reload") == nil &&
 		run(setup, "/usr/bin/systemctl", "restart", "docker.service") == nil
@@ -49,7 +51,7 @@ func guestEngine(ctx context.Context, dir string, unit []byte) (bool, error) {
 	if ok {
 		return true, nil
 	}
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	if run(rollback, "/usr/bin/rm", "-f", engineDropIn) == nil &&
 		run(rollback, "/usr/bin/systemctl", "daemon-reload") == nil &&

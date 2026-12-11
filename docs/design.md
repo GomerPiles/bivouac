@@ -1849,9 +1849,10 @@ A fill or save, and each read, adds `1 + 16 MiB/size` to an object's priority,
 on top of the store's floor at its last use; each capacity eviction raises the
 floor to the evicted priority, so objects that stop being read age out; the
 floor is persisted. Objects used within the last hour are evicted last, by last
-use, so a save stays until later jobs of its run restore it; only the newest
-half of the budget is protected this way, so a burst of new objects cannot
-evict everything read often. Objects whose file is missing go first. Reads and
+use, so a save stays until later jobs of its run restore it. That protection
+is capped at the newest half of the budget: within the cap, recent objects
+outrank often-read ones; beyond it, a burst of new objects is ranked like
+everything else. Objects whose file is missing go first. Reads and
 priority persist in each descriptor, replaced by rename (atomic on Unix; on
 Windows a crash can lose a descriptor and so its object). In three weeks of
 production logs at 10 GiB, 8 of 1,649 cached reads missed: 4 first fetches and

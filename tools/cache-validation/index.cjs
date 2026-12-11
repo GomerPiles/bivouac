@@ -187,8 +187,16 @@ async function releases() {
 const timed = async args => { const start = Date.now(); await child('docker', args); return Date.now() - start; };
 // Pull one image after removing any local copy; report its time and how many
 // of its blobs the cache served as hits and misses.
+// Runs a Docker command whose failure is expected, without reporting it.
+const quiet = args => new Promise(resolve => {
+  const p = spawn('docker', args, {stdio: 'ignore'});
+  p.on('error', () => resolve(false));
+  p.on('close', code => resolve(code === 0));
+});
 async function pull(image, measure = true) {
-  await timed(['image', 'rm', '--force', image]).catch(() => {});
+  await quiet(['image', 'rm', '--force', image]);
+  // The images share no layers, so an absent image means every blob is fetched.
+  check(!(await quiet(['image', 'inspect', image])), 'image removal');
   const before = measure ? await metrics() : null;
   const ms = await timed(['pull', '--quiet', image]);
   if (!measure) return {ms};
