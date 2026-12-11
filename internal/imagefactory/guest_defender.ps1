@@ -13,17 +13,18 @@ function Read-PolicyDword([string]$Path,[string]$Name,[int]$Expected) {
 }
 
 function Get-FixedRoots {
- # Lettered fixed volumes are the drives jobs use. Unlettered ones (the
- # recovery partition) have no path a job can reach and are not excluded.
+ # Lettered fixed volumes are the drives jobs use. Unlettered ones (the EFI
+ # system partition) have no path a job can reach and are not excluded.
  foreach($volume in @(Get-CimInstance Win32_Volume -Filter 'DriveType = 3')){
   if($volume.DriveLetter -match '^[A-Z]:$'){ $volume.DriveLetter+'\' }
  }
 }
 
 function New-ExclusionProbe([string]$Root) {
- # MpCmdRun checks only an existing path, so create a factory-owned file.
+ # MpCmdRun checks only an existing path. CreateNew keeps the file factory-owned:
+ # a preexisting file of that name fails the check rather than being deleted.
  $path=$Root+'bivouac-exclusion-check.tmp'
- [IO.File]::WriteAllBytes($path,[byte[]]@())
+ [IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None).Dispose()
  return $path
 }
 

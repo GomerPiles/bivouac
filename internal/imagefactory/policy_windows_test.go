@@ -274,3 +274,21 @@ if(!$run.TimedOut -or $run.Code -ne -1 -or $run.Milliseconds -lt 1500 -or $run.M
 		t.Fatal("bounded child execution failed")
 	}
 }
+
+func TestExclusionProbeOwnership(t *testing.T) {
+	root := t.TempDir() + `\`
+	input, _ := json.Marshal(map[string]any{"root": root})
+	script := guestDefender + `
+$d=[Console]::In.ReadToEnd() | ConvertFrom-Json
+$path=New-ExclusionProbe $d.root
+$created=(Test-Path -LiteralPath $path -PathType Leaf)
+[IO.File]::WriteAllText($path,'preexisting')
+$refused=$false
+try{New-ExclusionProbe $d.root | Out-Null}catch{$refused=$true}
+[Console]::Out.Write((@{created=$created;refused=$refused;kept=([IO.File]::ReadAllText($path) -ceq 'preexisting')}|ConvertTo-Json -Compress))
+`
+	var got struct{ Created, Refused, Kept bool }
+	if err := json.Unmarshal([]byte(runTestPS(t, script, input)), &got); err != nil || !got.Created || !got.Refused || !got.Kept {
+		t.Fatalf("exclusion probe must create a new file and refuse an existing one: %+v %v", got, err)
+	}
+}
