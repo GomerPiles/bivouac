@@ -74,3 +74,6 @@ func guestTrust(ctx context.Context, caFile string) ([]byte, error) {
 	}
 	return roots, nil
 }
+
+// guestEngine has no container engine integration on Windows guests yet.
+func guestEngine(context.Context, string, []byte, string) (bool, error) { return false, nil }

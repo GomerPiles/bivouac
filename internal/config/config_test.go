@@ -146,6 +146,21 @@ func TestCacheConfiguration(t *testing.T) {
 	if hcs, err := Parse([]byte(hcsExample)); err != nil || !hcs.Cache.Enabled || !hcs.Cache.ReleaseProxy || hcs.Cache.StoreUploads {
 		t.Fatalf("HCS defaults must leave unvalidated upload storage off: %v", err)
 	}
+	if cfg.Cache.ContainerImages {
+		t.Fatal("container image caching must be opt-in")
+	}
+	if images, err := Parse([]byte(good + "release_proxy = true\ncontainer_images = true\n")); err != nil || !images.Cache.ContainerImages {
+		t.Fatal("enabled container image caching rejected", err)
+	}
+	if images, err := Parse([]byte(good + "container_images = true\n")); err != nil || !images.Cache.ReleaseProxy {
+		t.Fatal("container image caching should use the default release proxy", err)
+	}
+	if _, err = Parse([]byte(good + "release_proxy = false\ncontainer_images = true\n")); err == nil {
+		t.Fatal("container image caching accepted without the release proxy")
+	}
+	if _, err = Parse([]byte(Example + "\n[cache]\nenabled = false\ncontainer_images = true\n")); err == nil {
+		t.Fatal("container image caching accepted with the cache off")
+	}
 	for _, bad := range []Cache{{ReleaseProxy: true}, {StoreUploads: true}, {Enabled: true, GuestHost: "not-an-ip", Listen: "0.0.0.0:0", MaxGB: 4, MaxObjectMB: 512}, {Enabled: true, GuestHost: "192.168.64.1", Listen: "bad", MaxGB: 4, MaxObjectMB: 512}, {Enabled: true, GuestHost: "192.168.64.1", Listen: "0.0.0.0:0", MaxGB: 4, MaxObjectMB: 8192}} {
 		cfg.Cache = bad
 		if cfg.Validate() == nil {

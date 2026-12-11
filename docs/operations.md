@@ -12,8 +12,8 @@ it is not Activity Monitor memory pressure. macOS has no Windows commit reading.
 New macOS clones receive job-start/completion hooks without baseline or workflow
 edits. GitHub's Set up runner and Complete runner logs include guest CPU/RAM/disk
 summaries; diagnostics retain a validated numeric `guest/performance.json`.
-Completion also prints archive/release cache hits, misses, bypasses, failures,
-archive guest fallbacks and delivered bytes when cache setup exists, and with `store_uploads` the
+Completion also prints archive/release (and any container image) cache hits,
+misses, bypasses, failures, archive guest fallbacks and delivered bytes when cache setup exists, and with `store_uploads` the
 relayed, stored, skipped and fallen-back saves. Disabled caching emits no cache
 line; an unavailable service reports an unavailable summary. Controller cache
 counters reset at manager restart, guest counters at capability replacement.
@@ -1236,8 +1236,18 @@ their first restore. With `store_uploads`, the host relays each save to GitHub's
 storage and keeps what it sent, so the next restore is local. A save larger
 than `max_object_mb`, or than idle objects can make room for, is relayed without
 a copy; any relay failure sends the rest of that save directly to GitHub.
-Every save is stored, evicting the least recently used objects, so size
-`max_gb` for the archives saved between restores as well as those restored.
+Every save is stored. Eviction prefers objects not used in the last hour,
+read least often for their size (see `docs/design.md`); `evicted_unread` in
+`cache store summary` counts evictions of objects never read. A full store with
+mostly unread evictions does not need a larger `max_gb`.
+
+`container_images = true` (needs `release_proxy`) caches container image
+blobs pulled from ghcr.io and Docker Hub by Docker in Linux guests. The guest
+adapter restarts Docker with the loopback bridge as its proxy before the
+runner starts; `runner.log` in the guest records the setup time or that pulls
+go upstream. If Docker cannot be recovered, the runner does not start. The
+image counters count every blob GET, ranged ones as bypasses; registry pings,
+tokens and manifests pass upstream uncounted. Layers share the cache budget with archives and releases.
 Upload storage is validated on macOS guests only; leave it off on a Windows
 host until its guests are validated live. Misses stream as they fill. A service
 outage, or a fill that fails before its first byte, sends the request upstream.
@@ -1260,8 +1270,10 @@ and validated for archive and release downloads. Upload validation remains as de
 `BIVOUAC_HOME` isolates a cache under that test home.
 
 To turn caching off, finish work with `bivouac off --wait`, set
-`cache.enabled = false` (which also turns off the other two), then restart in
-the desired mode. To stop storing saves alone, set `store_uploads = false`. To
+`cache.enabled = false` (which also turns off the release proxy and upload
+storage; remove any `container_images = true`), then restart in the desired
+mode. To stop storing saves alone, set `store_uploads = false`; to stop caching
+images, `container_images = false`. To
 keep Actions acceleration alone, leave `enabled = true` and set
 `release_proxy = false`.
 Fresh guests then receive no proxy root or settings. Cache objects are expendable; the cache
@@ -1284,7 +1296,8 @@ Fill reasons are `capacity`, `object_limit`, `upstream_status`,
 `upstream_identity`, `upstream_body`, `upstream_transport`, `upstream_idle`
 (a minute waiting on upstream), `upstream_resume` (the object changed or ranges
 are unsupported), `length_mismatch`, `timeout`, `canceled`, and `store_*` for
-local filesystem failures. `cache fill resumed` names each resume's reason and
+local filesystem failures; container blobs add `digest_mismatch`, and
+`registry cache bypass` replaces `release cache bypass`. `cache fill resumed` names each resume's reason and
 offset. `cache reader left during fill` is a guest that stopped waiting for
 another request's fill, which continues.
 `cache SSH transport ended during requests` names a guest whose transport
@@ -1377,6 +1390,15 @@ store_uploads = true
   and waits for the isolated controller to stop; stop it once the controller
   logs two `cache upload relayed` lines. At least one save must still be open
   then, and both must finish directly and restore intact.
+- `images` runs on the Linux scale set only and needs `container_images = true`.
+  For each of a pinned public image from ghcr.io and one from Docker Hub, it
+  pulls, removes and pulls again: every blob of the pulled platform (its config
+  and each layer) must go through the cache with no bypass, and the repeat must
+  be all local hits. It prints each pull's time and misses. For cold
+  misses, first run it against an isolated home whose cache holds neither
+  image. Check the guest's `runner.log` line for Docker's setup time. On Linux
+  with `container_images`, `outage` also pulls both images before the outage
+  and again after it, directly.
 - `fallback` expects caching disabled.
 - Every mode checks release downloads through fresh signed URLs.
 

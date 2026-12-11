@@ -20,9 +20,24 @@ import (
 
 func proxyFixture(t *testing.T, handler http.Handler) (*Service, *http.Client, Bootstrap) {
 	t.Helper()
+	return proxyFixtureWith(t, handler)
+}
+
+// proxyFixtureWith starts the service with options and issues a grant that
+// asks for the release proxy and container images.
+func proxyFixtureWith(t *testing.T, handler http.Handler, options ...StartOption) (*Service, *http.Client, Bootstrap) {
+	t.Helper()
 	backend := httptest.NewTLSServer(handler)
 	t.Cleanup(backend.Close)
-	service, bootstrap, _ := testService(t, backend)
+	service, _, _ := testService(t, backend, options...)
+	proxyUpstream(service, backend)
+	client, bootstrap := proxyClient(t, service, backend, GrantCapabilities{ReleaseProxy: true, ContainerImages: true})
+	return service, client, bootstrap
+}
+
+// proxyUpstream sends every upstream dial, intercepted or tunneled, to backend
+// and enables the release proxy.
+func proxyUpstream(service *Service, backend *httptest.Server) {
 	transport := backend.Client().Transport.(*http.Transport).Clone()
 	transport.TLSClientConfig.ServerName = "example.com" // httptest's fixture SAN.
 	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
@@ -31,7 +46,14 @@ func proxyFixture(t *testing.T, handler http.Handler) (*Service, *http.Client, B
 	transport.Proxy = nil
 	service.client = &http.Client{Transport: transport, Timeout: time.Minute}
 	service.EnableReleaseProxy()
-	data, err := service.Issue("guest", GrantCapabilities{ReleaseProxy: true})
+}
+
+// proxyClient issues a grant and returns a client that trusts both its root
+// and the fixture backend's own certificate.
+func proxyClient(t *testing.T, service *Service, backend *httptest.Server, capabilities GrantCapabilities) (*http.Client, Bootstrap) {
+	t.Helper()
+	var bootstrap Bootstrap
+	data, err := service.Issue("guest", capabilities)
 	if err != nil || json.Unmarshal(data, &bootstrap) != nil {
 		t.Fatal("proxy fixture grant unavailable")
 	}
@@ -42,7 +64,7 @@ func proxyFixture(t *testing.T, handler http.Handler) (*Service, *http.Client, B
 	endpoint, _ := url.Parse(bootstrap.URL)
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(endpoint), TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, ProxyConnectHeader: http.Header{"Proxy-Authorization": {"Bearer " + bootstrap.Token}}}, Timeout: time.Minute}
 	t.Cleanup(client.CloseIdleConnections)
-	return service, client, bootstrap
+	return client, bootstrap
 }
 
 func TestReleaseProxyColdWarmReplacementAndAuthorization(t *testing.T) {

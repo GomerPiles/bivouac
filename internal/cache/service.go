@@ -36,7 +36,10 @@ type Bootstrap struct {
 	Token         string `json:"token"`
 	CA            string `json:"ca"`
 	ReleaseProxy  bool   `json:"release_proxy"`
-	StoreUploads  bool   `json:"store_uploads"`
+	// ContainerImages asks the guest to send its container engine's registry
+	// traffic through the release proxy bridge. It implies ReleaseProxy.
+	ContainerImages bool `json:"container_images,omitempty"`
+	StoreUploads    bool `json:"store_uploads"`
 	// ClaimTimeoutMS bounds a guest's wait for a lease or upload claim before
 	// it goes straight to GitHub. It exceeds the host's upstream HEAD bound.
 	ClaimTimeoutMS int `json:"claim_timeout_ms"`
@@ -46,16 +49,20 @@ type Bootstrap struct {
 // data. The service-wide settings remain an upper bound on each issued grant.
 type GrantCapabilities struct {
 	ReleaseProxy bool
+	// ContainerImages is for guests whose container engine the guest adapter
+	// configures (Linux). It needs ReleaseProxy and cache.container_images.
+	ContainerImages bool
 }
 
 type grant struct {
-	releaseProxy bool
-	fallbacks    int // Guest fallback reports accepted, for their bound.
-	summary      Summary
-	name         string
-	expires      time.Time
-	url          string
-	crlURL       string
+	releaseProxy    bool
+	containerImages bool
+	fallbacks       int // Guest fallback reports accepted, for their bound.
+	summary         Summary
+	name            string
+	expires         time.Time
+	url             string
+	crlURL          string
 }
 type lease struct {
 	token, upstream, key, etag string
@@ -86,6 +93,7 @@ type Service struct {
 	transports    map[string]io.Closer
 	closed        bool
 	storing       atomic.Bool
+	images        bool            // Container registry caching, fixed at Start; needs the release proxy.
 	work          context.Context // Canceled by Close; owns fills and upload commits.
 	stopWork      context.CancelFunc
 	held          sync.WaitGroup // Work with store files open: fills, readers, relays and commits.
@@ -116,14 +124,28 @@ func randomToken() string {
 	return hex.EncodeToString(b[:])
 }
 
+// StartOption selects an optional feature fixed for the service's lifetime.
+type StartOption func(*startOptions)
+
+type startOptions struct{ images bool }
+
+// WithContainerImages caches container registry blobs for grants that carry
+// ContainerImages. It needs the release proxy, which carries the registry
+// traffic, and it is the only way the guest root may vouch for registry hosts.
+func WithContainerImages() StartOption { return func(o *startOptions) { o.images = true } }
+
 // Start binds one authenticated endpoint. host is the address reachable from guests.
 // TLS private keys and capabilities exist only in memory and rotate after restart.
-func Start(dir, listen, host string, maxBytes, maxObject int64, ttl time.Duration, logger *slog.Logger) (*Service, error) {
+func Start(dir, listen, host string, maxBytes, maxObject int64, ttl time.Duration, logger *slog.Logger, options ...StartOption) (*Service, error) {
+	var o startOptions
+	for _, option := range options {
+		option(&o)
+	}
 	store, err := Open(dir, maxBytes, maxObject, logger)
 	if err != nil {
 		return nil, err
 	}
-	certificate, ca, err := certificate(host)
+	certificate, ca, err := certificate(host, o.images)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +160,7 @@ func Start(dir, listen, host string, maxBytes, maxObject int64, ttl time.Duratio
 	}
 	// Upstream dials refuse the host's current networks on every host OS.
 	hostPolicy := macnetwork.NewCache()
-	s := &Service{store: store, hostPolicy: hostPolicy, client: publicClientAdmission(hostPolicy.Public), log: logger, url: "https://" + net.JoinHostPort(host, port), ca: ca, grants: map[string]grant{}, leases: map[string]lease{}, uploads: map[string]*uploadLease{}, connections: map[net.Conn]string{}, ttl: ttl, validate: allowedURL, fillIdle: time.Minute}
+	s := &Service{store: store, hostPolicy: hostPolicy, client: publicClientAdmission(hostPolicy.Public), log: logger, url: "https://" + net.JoinHostPort(host, port), ca: ca, grants: map[string]grant{}, leases: map[string]lease{}, uploads: map[string]*uploadLease{}, connections: map[net.Conn]string{}, ttl: ttl, images: o.images, validate: allowedURL, fillIdle: time.Minute}
 	s.work, s.stopWork = context.WithCancel(context.Background())
 	s.certificate = certificate
 	s.transports = map[string]io.Closer{}
@@ -152,11 +174,11 @@ func Start(dir, listen, host string, maxBytes, maxObject int64, ttl time.Duratio
 	go func() {
 		_ = s.server.Serve(tls.NewListener(listener, &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}))
 	}()
-	logger.Info("cache service started", "port", port, "max_bytes", maxBytes, "max_object_bytes", maxObject)
+	logger.Info("cache service started", "port", port, "max_bytes", maxBytes, "max_object_bytes", maxObject, "container_images", o.images)
 	return s, nil
 }
 
-func certificate(host string) (tls.Certificate, string, error) {
+func certificate(host string, registries bool) (tls.Certificate, string, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return tls.Certificate{}, "", err
@@ -172,7 +194,10 @@ func certificate(host string) (tls.Certificate, string, error) {
 	// The extension stays non-critical for verifiers without constraint support;
 	// Go, OpenSSL, Apple and CryptoAPI enforce it. CRL distribution points are
 	// not names, so Schannel revocation checks against /ca.crl are unaffected.
-	template.PermittedDNSDomains = interceptedHosts()
+	template.PermittedDNSDomains = releaseHosts()
+	if registries {
+		template.PermittedDNSDomains = append(template.PermittedDNSDomains, registryHosts()...)
+	}
 	if ip := net.ParseIP(host); ip != nil {
 		template.IPAddresses = []net.IP{ip}
 		if v4 := ip.To4(); v4 != nil {
@@ -209,9 +234,10 @@ func (s *Service) issueAt(name, endpoint string, capabilities GrantCapabilities)
 		return nil, errors.New("cache service closed")
 	}
 	release := capabilities.ReleaseProxy && s.proxy.enabled.Load()
-	s.grants[token] = grant{releaseProxy: release, name: name, expires: time.Now().Add(s.ttl), url: endpoint, crlURL: endpoint + "/ca.crl"}
+	images := release && capabilities.ContainerImages && s.images
+	s.grants[token] = grant{releaseProxy: release, containerImages: images, name: name, expires: time.Now().Add(s.ttl), url: endpoint, crlURL: endpoint + "/ca.crl"}
 	s.mu.Unlock()
-	return json.Marshal(Bootstrap{URL: endpoint, Token: token, CA: s.ca, ReleaseProxy: release, StoreUploads: s.storing.Load(), ClaimTimeoutMS: int(claimTimeout / time.Millisecond)})
+	return json.Marshal(Bootstrap{URL: endpoint, Token: token, CA: s.ca, ReleaseProxy: release, ContainerImages: images, StoreUploads: s.storing.Load(), ClaimTimeoutMS: int(claimTimeout / time.Millisecond)})
 }
 func (s *Service) Revoke(name string) {
 	var abandoned []*uploadLease
@@ -397,7 +423,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		reason, status := failureDetails(err)
 		s.log.Warn("cache fill unavailable", "kind", "actions_archive", "object", label, "reason", reason, "status", status, "bytes", l.size)
-		s.recordTransfer(l.token, false, cacheBypass, 0, true)
+		s.recordTransfer(l.token, archiveTransfer, cacheBypass, 0, true)
 		// The original signed URL is a GitHub-issued capability. Redirect remains
 		// authorized by the upstream; no local object is exposed after a failed fill.
 		w.Header().Set("Location", l.upstream)
@@ -426,7 +452,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.log.Warn("cache response incomplete", "kind", "actions_archive", "object", label, "reason", reason, "status", measured.status, "expected_bytes", length, "delivered_bytes", measured.bytes)
 	}
-	s.recordTransfer(l.token, false, outcome, measured.bytes, measured.failed || incomplete)
+	s.recordTransfer(l.token, archiveTransfer, outcome, measured.bytes, measured.failed || incomplete)
 }
 
 // finishStream accounts for a miss streamed to the guest that started its fill.
@@ -445,7 +471,7 @@ func (s *Service) finishStream(l lease, label string, f *Object, err error, tee 
 	if err == nil && (tee.clientErr != nil || measured.bytes != l.size) {
 		s.log.Warn("cache response incomplete", "kind", "actions_archive", "object", label, "reason", deliveryFailure(tee.clientErr), "status", http.StatusOK, "expected_bytes", l.size, "delivered_bytes", measured.bytes)
 	}
-	s.recordTransfer(l.token, false, cacheMiss, measured.bytes, err != nil || tee.clientErr != nil || measured.bytes != l.size)
+	s.recordTransfer(l.token, archiveTransfer, cacheMiss, measured.bytes, err != nil || tee.clientErr != nil || measured.bytes != l.size)
 }
 
 func (s *Service) objectHeaders(w http.ResponseWriter, l lease) {
@@ -703,7 +729,7 @@ func (s *Service) fetch(l lease, label string, out io.Writer) error {
 			return failure("length_mismatch")
 		}
 		return nil
-	}, out)
+	}, out, nil)
 }
 
 func allowedURL(u *url.URL) bool {

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -22,7 +23,15 @@ import (
 type entry struct {
 	Size   int64  `json:"size"`
 	Digest string `json:"digest"`
+	// Reads and Priority rank idle objects for eviction (see makeRoom). They
+	// are numeric only and change as the object is read; the bytes do not.
+	Reads    uint64  `json:"reads,omitempty"`
+	Priority float64 `json:"priority,omitempty"`
 }
+
+// sameBytes compares the immutable part of two records.
+func (e entry) sameBytes(o entry) bool { return e.Size == o.Size && e.Digest == o.Digest }
+
 type flight struct {
 	done chan struct{}
 	err  error
@@ -30,6 +39,30 @@ type flight struct {
 
 // maxEntries bounds object metadata, including in-flight fills.
 const maxEntries = 4096
+
+// Eviction ranks idle objects by reuse, not only by last use (greedy-dual
+// size-frequency with aging). An object's priority is the store's floor at its
+// last use plus value(size) for its fill or save and for each read since. Each
+// capacity eviction raises the floor to the evicted priority, so objects that
+// stop being read age out however often they were read before. The floor is
+// persisted, so a restart does not reorder what is stored.
+//
+// recentUse protects objects used within the window: they are evicted only
+// after every older object, in last-use order. A save is then still present
+// when later jobs of the same workflow run restore it. Only the most recent
+// half of the budget is protected, so a burst of new objects cannot push out
+// every object that is read often.
+//
+// missOverhead is the fixed cost of a miss beyond its bytes (lease, upstream
+// HEAD, first-byte latency), as bytes at a typical upstream rate. Small
+// objects cost little room and are kept in preference to large ones read as
+// often.
+const (
+	recentUse    = time.Hour
+	missOverhead = 16 << 20
+)
+
+func value(size int64) float64 { return 1 + float64(missOverhead)/float64(max(size, 1)) }
 
 // Store bounds committed bytes plus reserved in-flight fills. Objects are
 // immutable; a checksum is checked on every open, including after restart,
@@ -44,6 +77,11 @@ type Store struct {
 	entries                             map[string]entry
 	readers                             map[string]int
 	flights                             map[string]*flight
+	floor                               float64          // Priority of the last capacity eviction; see value.
+	now                                 func() time.Time // Replaced only by tests.
+	// descriptors serializes descriptor replacement, so the last write of an
+	// object's descriptor carries its latest ranking.
+	descriptors sync.Mutex
 }
 
 func Open(dir string, maxBytes, maxObject int64, logger *slog.Logger) (*Store, error) {
@@ -59,7 +97,7 @@ func Open(dir string, maxBytes, maxObject int64, logger *slog.Logger) (*Store, e
 	}
 	labelKey := make([]byte, 32)
 	_, _ = rand.Read(labelKey)
-	s := &Store{log: logger, labelKey: labelKey, dir: dir, maxBytes: maxBytes, maxObject: maxObject, entries: map[string]entry{}, readers: map[string]int{}, flights: map[string]*flight{}}
+	s := &Store{log: logger, labelKey: labelKey, dir: dir, maxBytes: maxBytes, maxObject: maxObject, entries: map[string]entry{}, readers: map[string]int{}, flights: map[string]*flight{}, now: time.Now}
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -81,6 +119,9 @@ func Open(dir string, maxBytes, maxObject int64, logger *slog.Logger) (*Store, e
 			}
 			fi, fe := os.Stat(s.path(id))
 			if e == nil && fe == nil && fi.Mode().IsRegular() && record.Size == fi.Size() && record.Size >= 0 && record.Size <= maxObject && digestString(record.Digest) {
+				if !(record.Priority > 0) || math.IsInf(record.Priority, 0) {
+					record.Priority = value(record.Size) // Unranked (older) descriptors start as one save.
+				}
 				s.entries[id] = record
 				s.used += record.Size
 			} else {
@@ -107,6 +148,16 @@ func Open(dir string, maxBytes, maxObject int64, logger *slog.Logger) (*Store, e
 			if os.Remove(filepath.Join(dir, name)) == nil {
 				s.diagnostics.StartupDiscardedFiles++
 			}
+		}
+	}
+	// A missing or unreadable floor restarts at zero, which only ranks new
+	// objects lower until evictions raise it again.
+	if data, e := os.ReadFile(filepath.Join(dir, floorFile)); e == nil && len(data) <= 256 {
+		var saved struct {
+			Floor float64 `json:"floor"`
+		}
+		if json.Unmarshal(data, &saved) == nil && saved.Floor > 0 && !math.IsInf(saved.Floor, 0) {
+			s.floor = saved.Floor
 		}
 	}
 	s.mu.Lock()
@@ -148,21 +199,28 @@ func (s *Store) remove(id, reason string) error {
 		return err
 	}
 	_ = os.Remove(s.path(id) + ".json")
-	size := s.entries[id].Size
+	record := s.entries[id]
+	size := record.Size
 	s.used -= size
 	if reason == "capacity" {
 		s.diagnostics.Evictions++
 		s.diagnostics.EvictedBytes += uint64(size) // #nosec G115 -- Only admitted entries with nonnegative sizes reach removal.
+		if record.Reads == 0 {
+			s.diagnostics.EvictedUnread++
+			s.diagnostics.EvictedUnreadBytes += uint64(size) // #nosec G115 -- As above.
+		}
 	} else {
 		s.diagnostics.Invalidations++
 	}
-	s.log.Info("cache object discarded", "object", s.labelID(id), "reason", reason, "bytes", size)
+	s.log.Info("cache object discarded", "object", s.labelID(id), "reason", reason, "bytes", size, "reads", record.Reads)
 	delete(s.entries, id)
 	return nil
 }
 
-// makeRoom evicts idle objects by last use until n more bytes and slots more
-// metadata entries fit. It evicts nothing when even that cannot make room.
+// makeRoom evicts idle objects until n more bytes and slots more metadata
+// entries fit: objects whose file is missing, then objects not used within
+// recentUse by priority, then recent objects by last use. It evicts nothing
+// when even that cannot make room.
 func (s *Store) makeRoom(n int64, slots int) error {
 	fits := func() bool {
 		return s.used+s.reserved+n <= s.maxBytes && len(s.entries)+len(s.flights)+slots <= maxEntries
@@ -170,38 +228,78 @@ func (s *Store) makeRoom(n int64, slots int) error {
 	if fits() {
 		return nil
 	}
-	type age struct {
-		id string
-		at time.Time
+	type candidate struct {
+		id       string
+		at       time.Time
+		missing  bool
+		recent   bool
+		priority float64
 	}
-	var ages []age
+	var candidates []candidate
 	var idle int64
+	now := s.now()
 	for id, e := range s.entries {
 		if s.readers[id] > 0 {
 			continue
 		}
-		var at time.Time // A missing file is evicted first.
+		c := candidate{id: id, missing: true, priority: e.Priority}
 		if info, err := os.Stat(s.path(id)); err == nil {
-			at = info.ModTime()
+			c.at, c.missing = info.ModTime(), false
+			c.recent = now.Sub(c.at) < recentUse
 		}
-		ages = append(ages, age{id, at})
+		candidates = append(candidates, c)
 		idle += e.Size
 	}
-	if s.used-idle+s.reserved+n > s.maxBytes || len(s.entries)-len(ages)+len(s.flights)+slots > maxEntries {
+	// Protect recent objects, newest first, up to half the budget.
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].at.After(candidates[j].at) })
+	var protected int64
+	for i := range candidates {
+		if candidates[i].recent {
+			protected += s.entries[candidates[i].id].Size
+			candidates[i].recent = protected <= s.maxBytes/2
+		}
+	}
+	if s.used-idle+s.reserved+n > s.maxBytes || len(s.entries)-len(candidates)+len(s.flights)+slots > maxEntries {
 		return failure("capacity")
 	}
-	sort.Slice(ages, func(i, j int) bool { return ages[i].at.Before(ages[j].at) })
-	for _, a := range ages {
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		switch {
+		case a.missing != b.missing:
+			return a.missing
+		case a.recent != b.recent:
+			return b.recent
+		case !a.recent && a.priority != b.priority:
+			return a.priority < b.priority
+		}
+		return a.at.Before(b.at)
+	})
+	floor := s.floor
+	for _, c := range candidates {
 		if fits() {
 			break
 		}
-		_ = s.remove(a.id, "capacity")
+		if s.remove(c.id, "capacity") == nil && !c.missing && !c.recent {
+			s.floor = max(s.floor, c.priority)
+		}
+	}
+	if s.floor != floor {
+		// Best effort: a lost floor only ranks new objects lower after a restart.
+		if data, err := json.Marshal(struct {
+			Floor float64 `json:"floor"`
+		}{s.floor}); err == nil {
+			_ = s.replaceFile(floorFile, data)
+		}
 	}
 	if !fits() {
 		return failure("capacity")
 	}
 	return nil
 }
+
+// floorFile persists the eviction floor beside the objects. Startup keeps it:
+// it is neither a 64-hex object name nor a fill.
+const floorFile = "floor.json"
 
 // verify opens a pinned object outside the store lock. The caller holds a
 // reader count, so eviction cannot remove the file or reuse its budget.
@@ -243,7 +341,7 @@ func (s *Store) unpin(id string, record entry) bool {
 		return false
 	}
 	delete(s.readers, id)
-	if current, ok := s.entries[id]; ok && current == record {
+	if current, ok := s.entries[id]; ok && current.sameBytes(record) {
 		return s.remove(id, "invalid") == nil
 	}
 	return true
@@ -276,6 +374,12 @@ func (o *Object) Close() error {
 // per concurrent key. A fill reserves only size; unknown (negative) or
 // oversized objects are refused. Checksums are verified outside the store lock.
 func (s *Store) Get(ctx context.Context, key string, size int64, fetch func(context.Context, io.Writer) error) (*Object, bool, error) {
+	return s.get(ctx, key, size, "", fetch)
+}
+
+// get is Get for content-addressed objects too: a nonempty want is the
+// hex SHA-256 the fetched bytes must have before they are committed.
+func (s *Store) get(ctx context.Context, key string, size int64, want string, fetch func(context.Context, io.Writer) error) (*Object, bool, error) {
 	if size < 0 || size > s.maxObject {
 		return nil, false, failure("object_limit")
 	}
@@ -292,6 +396,7 @@ func (s *Store) Get(ctx context.Context, key string, size int64, fetch func(cont
 			s.readers[id]++
 			s.mu.Unlock()
 			if f, err := s.verify(id, record, size, trusted); err == nil {
+				s.noteRead(id)
 				return f, true, nil
 			} else {
 				reason, _ := failureDetails(err)
@@ -324,7 +429,8 @@ func (s *Store) Get(ctx context.Context, key string, size int64, fetch func(cont
 		s.flights[id] = pending
 		s.reserved += size
 		s.mu.Unlock()
-		record, err := s.fill(ctx, id, size, fetch)
+		// The request that fills an object is its first read.
+		record, err := s.fill(ctx, id, size, 1, want, fetch)
 		s.mu.Lock()
 		s.reserved -= size
 		if err == nil {
@@ -365,7 +471,7 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func (s *Store) fill(ctx context.Context, id string, size int64, fetch func(context.Context, io.Writer) error) (entry, error) {
+func (s *Store) fill(ctx context.Context, id string, size int64, reads uint64, want string, fetch func(context.Context, io.Writer) error) (entry, error) {
 	f, err := os.CreateTemp(s.dir, "fill-")
 	if err != nil {
 		return entry{}, failure("store_create")
@@ -380,7 +486,10 @@ func (s *Store) fill(ctx context.Context, id string, size int64, fetch func(cont
 	if writer.left != 0 {
 		return entry{}, failure("length_mismatch")
 	}
-	record := entry{Size: size, Digest: hex.EncodeToString(hash.Sum(nil))}
+	record := entry{Size: size, Digest: hex.EncodeToString(hash.Sum(nil)), Reads: reads}
+	if want != "" && record.Digest != want {
+		return entry{}, failure("digest_mismatch")
+	}
 	if err = f.Sync(); err != nil {
 		return entry{}, failure("store_sync")
 	}
@@ -390,15 +499,73 @@ func (s *Store) fill(ctx context.Context, id string, size int64, fetch func(cont
 	if err = os.Rename(temp, s.path(id)); err != nil {
 		return entry{}, failure("store_commit")
 	}
-	data, err := json.Marshal(record)
-	if err == nil {
-		err = os.WriteFile(s.path(id)+".json", data, 0o600)
-	}
-	if err != nil {
+	// Rank at commit, not reservation: evictions during a long fill raise the
+	// floor, and the new object must not start below objects aged since.
+	s.mu.Lock()
+	record.Priority = s.floor + value(size)*float64(reads+1)
+	s.mu.Unlock()
+	if err = s.writeDescriptor(id, record); err != nil {
 		_ = os.Remove(s.path(id))
 		return entry{}, failure("store_commit")
 	}
 	return record, nil
+}
+
+func (s *Store) writeDescriptor(id string, record entry) error {
+	data, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	return s.replaceFile(id+".json", data)
+}
+
+// replaceFile writes a complete file and renames it over name, so a reader
+// never sees a partial write: atomic on Unix, and on Windows a crash can at
+// worst lose the file, which discards one object (or resets the floor). The
+// temporary file uses the fill prefix, which startup removes.
+func (s *Store) replaceFile(name string, data []byte) error {
+	f, err := os.CreateTemp(s.dir, "fill-")
+	if err != nil {
+		return err
+	}
+	temp := f.Name()
+	_, err = f.Write(data)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(temp, filepath.Join(s.dir, name))
+	}
+	if err != nil {
+		_ = os.Remove(temp)
+	}
+	return err
+}
+
+// noteRead ranks one more read of an object the caller holds open. Losing the
+// descriptor update only ranks the object lower after a restart.
+func (s *Store) noteRead(id string) {
+	s.mu.Lock()
+	record, ok := s.entries[id]
+	if ok {
+		record.Reads++
+		record.Priority = s.floor + value(record.Size)*float64(record.Reads+1)
+		s.entries[id] = record
+	}
+	s.mu.Unlock()
+	if !ok {
+		return
+	}
+	// Write whatever is current once this writer's turn comes, so a slower
+	// concurrent reader cannot leave an older ranking on disk.
+	s.descriptors.Lock()
+	defer s.descriptors.Unlock()
+	s.mu.Lock()
+	record, ok = s.entries[id]
+	s.mu.Unlock()
+	if ok {
+		_ = s.writeDescriptor(id, record)
+	}
 }
 
 // stage reserves capacity for bytes written outside a fill, such as a relayed
@@ -459,7 +626,7 @@ func (st *stage) commit(ctx context.Context, key string, write func(context.Cont
 	pending := &flight{done: make(chan struct{})}
 	s.flights[id] = pending
 	s.mu.Unlock()
-	record, err := s.fill(ctx, id, size, write)
+	record, err := s.fill(ctx, id, size, 0, "", write) // Saved, not yet read.
 	s.mu.Lock()
 	release()
 	if err == nil {
@@ -477,6 +644,8 @@ func (st *stage) commit(ctx context.Context, key string, write func(context.Cont
 type StoreDiagnostics struct {
 	Evictions             uint64 `json:"evictions"`
 	EvictedBytes          uint64 `json:"evicted_bytes"`
+	EvictedUnread         uint64 `json:"evicted_unread"` // Never read since it was stored.
+	EvictedUnreadBytes    uint64 `json:"evicted_unread_bytes"`
 	Invalidations         uint64 `json:"invalidations"`
 	StartupDiscardedFiles uint64 `json:"startup_discarded_files"`
 }

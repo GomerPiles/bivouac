@@ -27,7 +27,12 @@ function checkpoint(value) {
   fs.renameSync(temporary, path.join(root, 'stage.json'));
 }
 
-let storing = false;
+let storing = false, images = false;
+// Public multi-arch images pinned by index digest: one from each cached registry.
+const containerImages = [
+  'ghcr.io/containerd/busybox@sha256:7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c',
+  'docker.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc'
+];
 function check(value, message) {
   if (!value) {
     console.error('Validation check failed: ' + message);
@@ -45,6 +50,7 @@ async function metrics() {
   if (!process.env.BIVOUAC_CACHE_CONFIG) return;
   const b = JSON.parse(fs.readFileSync(process.env.BIVOUAC_CACHE_CONFIG));
   storing = b.store_uploads === true;
+  images = b.container_images === true;
   const response = await get(b.url + '/metrics', {ca: b.ca, agent: false,
     headers: {authorization: 'Bearer ' + b.token}});
   check(response.statusCode === 200, 'metrics status');
@@ -178,8 +184,75 @@ async function releases() {
   check(signatures[0] !== signatures[1], 'release signatures did not rotate');
   console.log('Fresh signed release URLs verified: distinct=true');
 }
+const timed = async args => { const start = Date.now(); await child('docker', args); return Date.now() - start; };
+// Runs a Docker command whose failure is expected. Resolves with its exit code
+// and whether its bounded stderr reported a missing image; never prints it.
+const quiet = args => new Promise(resolve => {
+  const p = spawn('docker', args, {stdio: ['ignore', 'ignore', 'pipe']});
+  let err = '';
+  p.stderr.on('data', chunk => { err = (err + chunk.toString()).slice(-4096); });
+  p.on('error', () => resolve({code: -1, missing: false}));
+  p.on('close', code => resolve({code, missing: /no such image/i.test(err)}));
+});
+// Pull one image after removing any local copy; report its time and how many
+// of its blobs the cache served as hits and misses.
+async function pull(image, measure = true) {
+  await quiet(['image', 'rm', '--force', image]);
+  // Only Docker's own "no such image" answer shows the image is gone; the
+  // images share no layers, so every blob must then be fetched.
+  const inspected = await quiet(['image', 'inspect', image]);
+  check(inspected.code === 1 && inspected.missing, 'image removal');
+  const before = measure ? await metrics() : null;
+  if (!measure) {
+    // The service is down: count the layers Docker reports downloading. The
+    // classic store prints "Pull complete" and the containerd store
+    // "Download complete"; either shows a fresh fetch.
+    let layers = 0, tail = '';
+    const done = /(?:Pull|Download) complete/g;
+    const start = Date.now();
+    await child('docker', ['pull', image], process.env, chunk => {
+      const text = tail + chunk.toString();
+      layers += (text.match(done) || []).length - (tail.match(done) || []).length;
+      tail = text.slice(-32);
+    });
+    check(layers >= 1, 'no layer fetched');
+    return {ms: Date.now() - start, layers};
+  }
+  const ms = await timed(['pull', '--quiet', image]);
+  // The pulled platform's blobs: its config and each layer.
+  let layers = '';
+  await child('docker', ['image', 'inspect', '--format', '{{len .RootFS.Layers}}', image], process.env,
+    chunk => { layers = (layers + chunk.toString()).slice(0, 64); });
+  const blobs = Number.parseInt(layers.trim(), 10) + 1;
+  check(Number.isSafeInteger(blobs) && blobs >= 2, 'image blob count');
+  // The host records a transfer after its last byte, which can trail the pull.
+  const c = (after, field) => after.container_images[field] - before.container_images[field];
+  const deadline = Date.now() + 10000;
+  let after = await metrics();
+  while (c(after, 'hits') + c(after, 'misses') + c(after, 'bypasses') < blobs && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 200));
+    after = await metrics();
+  }
+  check(c(after, 'failures') === 0, 'container blob transfer failed');
+  check(c(after, 'bypasses') === 0, 'container blob bypassed the cache');
+  check(c(after, 'hits') + c(after, 'misses') === blobs, 'container blobs not all served by the cache');
+  return {ms, blobs, hits: c(after, 'hits'), misses: c(after, 'misses')};
+}
+// Pull each image twice. Every blob of the pulled platform (its config and
+// each layer) must go through the cache, and every repeat must be a local hit.
+// A cold host cache makes the first pulls misses.
+async function pulls() {
+  check(process.platform === 'linux' && images, 'images validation needs a Linux guest with container_images');
+  const report = [];
+  for (const [i, image] of containerImages.entries()) {
+    const first = await pull(image), second = await pull(image);
+    check(second.blobs === first.blobs && second.misses === 0, 'image ' + i + ' repeat not local');
+    report.push('image' + i + ': blobs=' + second.hits + ' first_misses=' + first.misses + ' first_ms=' + first.ms + ' repeat_ms=' + second.ms);
+  }
+  console.log('Container image pulls passed: ' + report.join('; '));
+}
 async function main() {
-  check(['save', 'restore', 'fallback', 'outage', 'interrupt', 'limited', 'mixed'].includes(mode) && /^[a-z0-9-]{1,64}$/.test(nonce), 'validation inputs');
+  check(['save', 'restore', 'fallback', 'outage', 'interrupt', 'limited', 'mixed', 'images'].includes(mode) && /^[a-z0-9-]{1,64}$/.test(nonce), 'validation inputs');
   check(!fs.existsSync(root), 'fresh guest sentinel');
   fs.mkdirSync(root, {mode: 0o700});
   checkpoint('bundles');
@@ -189,14 +262,29 @@ async function main() {
   if (mode === 'fallback') check(!before, 'cache must be disabled for fallback validation');
   else check(before, 'cache integration missing');
   if (mode === 'limited' || mode === 'interrupt') check(storing, mode + ' validation requires store_uploads');
+  if (mode === 'images') {
+    checkpoint('images');
+    await pulls();
+  }
   if (mode === 'outage') {
     checkpoint('release-before-outage');
     await releases();
     const primed = await metrics();
     check(primed.release_proxy.hits > before.release_proxy.hits, 'release cache hit before outage');
     console.log('Release cache verified before outage: hits=' + primed.release_proxy.hits + ' misses=' + primed.release_proxy.misses);
+    if (images) {
+      checkpoint('images-before-outage');
+      await pulls();
+    }
     checkpoint('outage');
     await outage(primed);
+    if (images) {
+      // Docker keeps the bridge as its proxy; the bridge goes direct.
+      checkpoint('images-after-outage');
+      const times = [];
+      for (const image of containerImages) times.push((await pull(image, false)).ms);
+      console.log('Container image pulls passed after the outage: ms=' + times.join(','));
+    }
   }
   if (mode === 'interrupt') {
     // Both saves go through the relay; the controller stops before they finish,

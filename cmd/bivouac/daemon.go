@@ -99,7 +99,11 @@ func (e env) run(ctx context.Context, args []string) error {
 	}
 	var cacheService *cache.Service
 	if cfg.Cache.Enabled {
-		service, cacheErr := cache.Start(e.layout.Cache, cfg.Cache.Listen, cfg.Cache.GuestHost, cfg.Cache.MaxGB<<30, cfg.Cache.MaxObjectMB<<20, cfg.Budget.JobTimeout.Duration+time.Hour, log)
+		var options []cache.StartOption
+		if cfg.Cache.ContainerImages {
+			options = append(options, cache.WithContainerImages())
+		}
+		service, cacheErr := cache.Start(e.layout.Cache, cfg.Cache.Listen, cfg.Cache.GuestHost, cfg.Cache.MaxGB<<30, cfg.Cache.MaxObjectMB<<20, cfg.Budget.JobTimeout.Duration+time.Hour, log, options...)
 		if cacheErr == nil && cfg.Cache.ReleaseProxy {
 			service.EnableReleaseProxy()
 		}

@@ -26,15 +26,23 @@ func (e resumable) Unwrap() error { return e.error }
 // download copies size bytes with identity etag from base's URL into out.
 // check validates the first response before any byte is copied, so a fill that
 // fails there leaves out untouched and its guest can still be sent upstream.
-func (s *Service) download(base *http.Request, label string, etag string, size int64, check func(*http.Response) error, out io.Writer) error {
+// An empty etag sends no If-Match and resumes without an ETag check: the
+// caller verifies the bytes' content digest instead. redirect, when not nil,
+// replaces the public client's redirect policy.
+func (s *Service) download(base *http.Request, label string, etag string, size int64, check func(*http.Response) error, out io.Writer, redirect func(*http.Request, []*http.Request) error) error {
+	if redirect == nil {
+		redirect = s.client.CheckRedirect
+	}
 	// No total timeout: progress bounds each attempt instead.
-	client := &http.Client{Transport: s.client.Transport, CheckRedirect: s.client.CheckRedirect}
+	client := &http.Client{Transport: s.client.Transport, CheckRedirect: redirect}
 	verified := &verifiedWriter{out: out, left: size}
 	var done int64
 	for resumes := 0; ; resumes++ {
 		ctx, cancel := context.WithCancel(s.work)
 		req := base.Clone(ctx)
-		req.Header.Set("If-Match", etag)
+		if etag != "" {
+			req.Header.Set("If-Match", etag)
+		}
 		if done > 0 {
 			req.Header.Set("Range", "bytes="+strconv.FormatInt(done, 10)+"-")
 		}
@@ -66,7 +74,7 @@ func (s *Service) attempt(client *http.Client, req *http.Request, cancel context
 		if err := check(response); err != nil {
 			return 0, err
 		}
-	} else if response.StatusCode != http.StatusPartialContent || response.Header.Get("ETag") != etag ||
+	} else if response.StatusCode != http.StatusPartialContent || etag != "" && response.Header.Get("ETag") != etag ||
 		response.Header.Get("Content-Range") != "bytes "+strconv.FormatInt(offset, 10)+"-"+strconv.FormatInt(size-1, 10)+"/"+strconv.FormatInt(size, 10) {
 		return 0, &fault{reason: "upstream_resume", status: response.StatusCode}
 	}

@@ -12,7 +12,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+
+	"golang.org/x/net/http/httpproxy"
 	"time"
 )
 
@@ -118,6 +121,75 @@ func GuestEnvironment(dir string) ([]string, func(), error) {
 	values = append(values, "http_proxy="+endpoint, "https_proxy="+endpoint, "HTTP_PROXY="+endpoint, "HTTPS_PROXY="+endpoint, "no_proxy="+bypass, "NO_PROXY="+bypass,
 		"SSL_CERT_FILE="+filepath.Join(dir, "cache-roots.pem"), "CURL_CA_BUNDLE="+filepath.Join(dir, "cache-roots.pem"), "GIT_SSL_CAINFO="+filepath.Join(dir, "cache-roots.pem"), "NODE_EXTRA_CA_CERTS="+filepath.Join(dir, "cache-ca.pem"))
 	return values, func() { _ = server.Close(); proxy.Close() }, nil
+}
+
+// ErrEngineUnavailable means engine setup failed and the engine could not be
+// restored to its direct configuration either.
+var ErrEngineUnavailable = errors.New("guest container engine unavailable")
+
+// GuestContainerEngine points the guest's container engine at the bridge that
+// GuestEnvironment started, when the grant caches container images. env is
+// GuestEnvironment's result. The engine keeps the setting for the life of the
+// disposable guest; without it, pulls go upstream directly. It reports
+// whether it configured an engine.
+func GuestContainerEngine(ctx context.Context, dir string, env []string) (bool, error) {
+	data, err := os.ReadFile(filepath.Join(dir, guestConfigFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	var b Bootstrap
+	if err != nil || len(data) > 32<<10 || json.Unmarshal(data, &b) != nil {
+		return false, errors.New("invalid guest cache settings")
+	}
+	if !b.ReleaseProxy || !b.ContainerImages {
+		return false, nil
+	}
+	var endpoint, bypass string
+	for _, value := range env {
+		if v, ok := strings.CutPrefix(value, "HTTPS_PROXY="); ok {
+			endpoint = v
+		}
+		if v, ok := strings.CutPrefix(value, "NO_PROXY="); ok {
+			bypass = v
+		}
+	}
+	unit, err := engineProxyUnit(endpoint, bypass)
+	if err != nil {
+		return false, err
+	}
+	return guestEngine(ctx, dir, unit, endpoint)
+}
+
+// engineProxyUnit is a systemd drop-in that gives the engine the bridge as its
+// HTTPS proxy. Only a loopback bridge URL and plain host names reach it.
+func engineProxyUnit(endpoint, bypass string) ([]byte, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("invalid guest engine proxy")
+	}
+	if port, err := strconv.Atoi(u.Port()); err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != u.Port() {
+		return nil, errors.New("invalid guest engine proxy")
+	}
+	if bypass == "" || strings.Trim(bypass, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:-") != "" {
+		return nil, errors.New("invalid guest engine proxy bypass")
+	}
+	return []byte("[Service]\nEnvironment=\"HTTPS_PROXY=" + endpoint + "\" \"NO_PROXY=" + bypass + "\"\n"), nil
+}
+
+// engineProxied reports whether docker info's effective HTTPS proxy (first
+// line) and NO_PROXY (second line) send both registries through endpoint,
+// using Go's own proxy matching, as dockerd does. daemon.json or flags can
+// override the drop-in.
+func engineProxied(info, endpoint string) bool {
+	proxy, bypass, _ := strings.Cut(strings.TrimSpace(info), "\n")
+	choose := (&httpproxy.Config{HTTPSProxy: strings.TrimSpace(proxy), NoProxy: strings.TrimSpace(bypass)}).ProxyFunc()
+	for _, registry := range registryHosts() {
+		chosen, err := choose(&url.URL{Scheme: "https", Host: registry})
+		if err != nil || chosen == nil || chosen.String() != endpoint {
+			return false
+		}
+	}
+	return true
 }
 
 // MergeEnvironment replaces each supplied key; Windows keys are case-insensitive.

@@ -183,7 +183,7 @@ func TestGuestCacheSummaryNumericPrivateBoundedAndOptional(t *testing.T) {
 	backend := httptest.NewTLSServer(http.NotFoundHandler())
 	defer backend.Close()
 	s, b, _ := testService(t, backend)
-	s.recordTransfer(b.Token, false, cacheHit, 123, false)
+	s.recordTransfer(b.Token, archiveTransfer, cacheHit, 123, false)
 	directory := t.TempDir()
 	data, err := json.Marshal(b)
 	if err != nil {
@@ -227,9 +227,9 @@ func TestGuestCacheSummaryAcceptsOtherLiteralEndpoint(t *testing.T) {
 	if err := json.Unmarshal(data, &b); err != nil {
 		t.Fatal(err)
 	}
-	s.recordTransfer(b.Token, false, cacheMiss, 7, false)
-	s.recordTransfer(b.Token, false, cacheHit, 7, false)
-	s.recordTransfer(b.Token, true, cacheHit, 13, false)
+	s.recordTransfer(b.Token, archiveTransfer, cacheMiss, 7, false)
+	s.recordTransfer(b.Token, archiveTransfer, cacheHit, 7, false)
+	s.recordTransfer(b.Token, releaseTransfer, cacheHit, 13, false)
 	directory := t.TempDir()
 	if err := os.WriteFile(filepath.Join(directory, guestConfigFile), data, 0o600); err != nil {
 		t.Fatal(err)

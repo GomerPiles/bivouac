@@ -1870,7 +1870,7 @@ SSH runtime, profile and fallback remain unchanged.
 An owner-authorized follow-up adds a portable, bounded opaque-object store
 and a TLS service in the existing daemon. Cache bytes live outside ownership
 state, under the platform cache directory. Completed objects have SHA-256
-descriptors, are checked before serving, and are evicted by last use.
+descriptors and are checked before serving.
 Checks run outside the store lock; only readers of the fill that just hashed
 the bytes skip them. Each fill reserves exactly the length its upstream HEAD
 declared; unknown or oversized lengths are not stored. Committed bytes plus
@@ -1878,6 +1878,23 @@ reserved concurrent fills cannot exceed the configured limit, and nothing is
 evicted unless eviction can make room. Active readers retain their disk
 reservation until close; eviction skips them on every OS. Metadata is bounded
 to 4096 objects, including fills.
+
+Eviction ranks idle objects by reuse (greedy-dual size-frequency with aging).
+A fill or save, and each read, adds `1 + 16 MiB/size` to an object's priority,
+on top of the store's floor when it is committed or last read; each capacity eviction raises the
+floor to the evicted priority, so objects that stop being read age out; the
+floor is persisted. Objects used within the last hour are evicted last, by last
+use, so a save is likely still present when later jobs of its run restore it
+(a preference, not a guarantee: they too go when room requires). That protection
+is capped at the newest half of the budget: within the cap, recent objects
+outrank often-read ones; beyond it, a burst of new objects is ranked like
+everything else. Objects whose file is missing go first. Reads and
+priority persist in each descriptor, replaced by rename (atomic on Unix; on
+Windows a crash can lose a descriptor and so its object). In three weeks of
+production logs at 10 GiB, 8 of 1,649 cached reads missed: 4 first fetches and
+4 saves evicted before a restore about 41 hours later. Replaying those requests,
+the ranking kept 2 of the 4 saves and kept a frequently pulled image set
+through bursts of unread saves, without a larger budget.
 Interrupted or corrupt objects are discarded. Archives are never
 extracted on the host, and no host directory is shared with a guest.
 
@@ -1960,8 +1977,11 @@ The bridge accepts TLS or HTTP inside CONNECT; HTTP is translated to verified
 HTTPS upstream. This covers clients that do not nest TLS in their proxy tunnel.
 The capability goes only to the host proxy: in CONNECT headers, or on plain-HTTP
 forward requests. It never travels inside a tunnel or on direct fallback.
-The root is name-constrained to the three intercepted hosts (and their
-subdomains) and the service address. The constraint is non-critical, for
+The root is name-constrained to the intercepted hosts (and their
+subdomains) and the service address; registry hosts are added only when the
+service caches container images. Then every guest's root names them, but only
+image grants are ever served a registry leaf, and the signing key never leaves
+host memory. The constraint is non-critical, for
 verifiers that do not support it.
 
 CONNECT to `github.com`, `release-assets.githubusercontent.com`, and
@@ -1976,7 +1996,7 @@ guest NIC denial does not cover the host's own sockets. HTTP connection reuse is
 the actual connected peer, including a pooled connection, before sending; long
 streams/tunnels check the shared policy snapshot on every I/O. Routing changes still have
 a non-atomic observation window, including a pending dial. Each guest has at
-most 32 tunnels, closed on revocation, expiry, or daemon shutdown. Tunnel
+most 32 tunnels, closed on revocation, expiry (even mid-response), or daemon shutdown. Tunnel
 requests cannot change authority to reach another host.
 
 Only release-asset GETs without `Authorization` are cache candidates. Cookies, ranges,
@@ -1991,6 +2011,34 @@ the bytes without persisting query credentials. Private/no-store, varying,
 encoded, cookie-setting, oversized, or unidentifiable responses pass upstream.
 Fills use If-Match and verify identity and length before atomic commit. The
 cache's SHA-256 checks local integrity; project/tool verification remains intact.
+
+`cache.container_images` (requires `release_proxy`) caches container image
+blobs. Grants carry it only for Linux guests (vz and Crosvm), whose adapter
+gives Docker the guest bridge as its HTTPS proxy in a systemd drop-in and
+restarts it before the runner starts; the daemon then trusts the root that
+cache setup put in the system bundle. Setup counts only once `docker info` on the local
+socket reports an effective HTTPS proxy and `NO_PROXY` that, by Go's proxy
+matching, send both registries through the bridge (daemon.json or flags override the environment). If not, the drop-in is removed and Docker restarted under a
+separate deadline, so pulls go direct; if even that leaves Docker down, the
+runner does not start and the guest takes no jobs; recovery needs the Docker
+API to answer. For these grants the host also decrypts `ghcr.io` and
+`registry-1.docker.io`; other grants keep them opaque. Only plain blob GETs
+(`/v2/<name>/blobs/sha256:<hex>`) are candidates. Each one, hit or miss,
+first sends the registry a HEAD with the guest's own registry credentials and
+needs the registry itself (no redirect) to answer 200 with a length and a
+`Docker-Content-Digest` naming the digest, so a guest gets stored bytes only
+for a repository its credentials can pull. Blobs are keyed by digest alone and
+shared across repositories and registries. A fill follows the registry's
+redirect only to that registry's own storage origins (`pkg-containers.githubusercontent.com`
+for ghcr.io; Docker Hub's CloudFront, Cloudflare and R2 hosts); Go drops the credential
+across hosts and no hop sends a Referer. Any other storage host fails the fill
+before its first byte, which sends the pull upstream. A fill resumes without
+If-Match and commits only bytes whose SHA-256 is the digest; the guest that started it receives the stream and
+its engine verifies the digest, as for a direct pull. Manifests, tags, token
+endpoints and all other requests pass upstream uncached. Docker's
+`registry-mirrors` reaches only Docker Hub, and containerd `hosts.toml` mirrors
+apply only when Docker uses its containerd image store; the proxy covers both
+registries with either store.
 
 The guest bridge uses direct upstream transport when the host is unavailable
 before CONNECT succeeds, and retries failed idempotent forward downloads directly.
@@ -2043,8 +2091,8 @@ retries on 503. A change there shows as fewer `relayed` saves or more
 The store and HTTP service use pure Go and portable filesystem/network APIs.
 
 The service owns constant-space numeric request/byte counters for archive
-downloads and the release proxy, both per active guest capability and for the
-controller session. Hits/misses classify resolved cache GETs; bytes count actual
+downloads, the release proxy and container images (every registry blob GET, cacheable or not),
+both per active guest capability and for the controller session. Hits/misses classify resolved cache GETs; bytes count actual
 response-body bytes accepted by the client writer, including partial ranges.
 Conditional reads can count as hits with zero body bytes. Bypasses and transfer
 failures are separate; failed fills redirected upstream have no observable
@@ -2059,8 +2107,8 @@ refused without a complete copy) and sent back to direct upload (`fallbacks`);
 none count as restore hits.
 
 The per-minute controller summary adds store totals: objects, committed and
-reserved bytes, capacity evictions and evicted bytes, invalidations, and
-startup-discarded files. Store, fill and delivery events carry fixed reason
+reserved bytes, capacity evictions and evicted bytes (and how many were never
+read), invalidations, and startup-discarded files. Store, fill and delivery events carry fixed reason
 categories, HTTP statuses, byte counts and an object label, never URLs, keys,
 object hashes or raw transport/filesystem errors. The label is a truncated
 HMAC of the object identity under a random per-session key: it links one
@@ -2118,14 +2166,15 @@ existing guest listener process. Confirmed VM deletion revokes the grant and
 closes its transport (SSH for Crosvm, the agent relay for HCS); manager/service loss closes transports and leaves
 normal upstream fallback in the guest. Off shuts down the cache with the manager,
 while its bounded opaque store persists across jobs/restarts. Startup stays opt-in.
-Docker/other containers with independent environments/trust stores need explicit
-guest integration; ambient runner variables do not establish interception there.
+Other container engines, and containers with their own environments or trust
+stores, need explicit guest integration; ambient runner variables do not
+establish interception there.
 
 The SSH library is pinned to `golang.org/x/crypto v0.58.0`. Its channel connections
 lack socket deadlines, so a bounded, backpressured local pipe supplies the
 deadlines required for HTTP CONNECT hijacking. No host TCP listener is added by
 that adapter. Tests exercise real SSH handshakes/channels and CONNECT, not just
-fake provider calls. npm, Cargo, rustup, and OCI registries may later add explicit
+fake provider calls. npm, Cargo and rustup may later add explicit
 cache policies against this store; their traffic is not automatically eligible
 because it uses the proxy. Writable shared package directories and the unrelated
 localhost management API and UI remain deferred.
@@ -2146,6 +2195,9 @@ localhost management API and UI remain deferred.
   is never attached, so no guest output reaches it.
 - Ordinary macOS runners may explicitly opt into read-only bootstrap shares; container pairs prohibit host shares.
   Host credentials never enter a guest.
+- With `cache.container_images`, Linux guests' registry credentials and
+  tokens reach host memory on decrypted registry requests. They are used only
+  for that request's upstream HEAD and fill, and never stored or logged.
 - With `cache.store_uploads`, a guest's signed upload URLs reach host memory
   and the host forwards its saves; it stores only what it sent and Azure
   committed, and needs the guest's token on every relay request.
@@ -2185,5 +2237,12 @@ localhost management API and UI remain deferred.
   archive back after the save doubled the transfer and gave up on slow links;
   a copy sent by the guest could differ from what it uploaded. GitHub remains
   the authority for every entry; local copies only avoid a download.
+- Container images go through the release proxy rather than registry mirrors:
+  Docker's `registry-mirrors` covers only Docker Hub, and the slow pulls
+  observed were from ghcr.io. Blobs are content-addressed, so they are cached by
+  digest without a key database and checked against it before commit.
+- The cache stays at its configured budget; eviction ranks by reuse instead.
+  Production logs showed the full store held mostly saves never restored, not
+  objects lost before reuse.
 - Deferred: localhost management HTTP API and UI, Linux host provider,
   reducing GitHub-side Actions cache storage.
