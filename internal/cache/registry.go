@@ -22,23 +22,28 @@ func registryHosts() []string { return []string{"ghcr.io", "registry-1.docker.io
 
 func registryHost(host string) bool { return slices.Contains(registryHosts(), host) }
 
-// registryRedirect follows a blob GET only to its registry's own storage.
+// registryRedirect follows a blob GET only to its registry's own storage
+// origins. Go drops the registry credential across hosts; no hop carries a
+// Referer, so a signed storage URL never reaches the next host.
 func registryRedirect(r *http.Request, via []*http.Request) error {
 	if len(via) >= 5 {
 		return errors.New("redirect limit")
 	}
+	r.Header.Del("Referer")
 	h := strings.ToLower(r.URL.Hostname())
 	if r.URL.Scheme != "https" || r.URL.Port() != "" || r.URL.User != nil {
 		return errors.New("unsupported redirect")
 	}
-	switch {
-	case registryHost(h), h == "pkg-containers.githubusercontent.com",
-		h == "production.cloudfront.docker.com", h == "production.cloudflare.docker.com",
-		strings.HasSuffix(h, ".r2.cloudflarestorage.com"):
+	switch h {
+	case "pkg-containers.githubusercontent.com", "production.cloudfront.docker.com", "production.cloudflare.docker.com":
 		return nil
 	}
 	return errors.New("unsupported redirect")
 }
+
+// noRedirect keeps an authorization HEAD on the registry itself: only the
+// registry's own answer shows that this repository grants the digest.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // blobDigest returns the lowercase hex SHA-256 named by a plain registry blob
 // GET. Ranged, conditional and cookie-carrying requests are not candidates.
@@ -79,15 +84,16 @@ func (s *Service) cacheBlob(w http.ResponseWriter, r *http.Request, token string
 		return false
 	}
 	defer s.held.Done()
-	// Every read, hit or miss, first shows upstream that the guest's own
-	// registry credentials reach this blob in this repository. The credentials
-	// stay in memory for this request and its fill; nothing stores them.
+	// Every read, hit or miss, first shows the registry itself that the
+	// guest's own credentials reach this blob in this repository: a 200 naming
+	// the digest, not a redirect. The credentials stay in memory for this
+	// request and its fill; nothing stores them.
 	head := r.Clone(r.Context())
 	head.Method = http.MethodHead
 	head.Body = nil
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	client := &http.Client{Transport: s.client.Transport, CheckRedirect: registryRedirect}
+	client := &http.Client{Transport: s.client.Transport, CheckRedirect: noRedirect}
 	response, err := client.Do(head.WithContext(ctx)) // #nosec G704 -- Registry host/path admission above; the public transport refuses host networks.
 	if err != nil {
 		reason, _ := failureDetails(upstreamFailure(err))
@@ -96,7 +102,7 @@ func (s *Service) cacheBlob(w http.ResponseWriter, r *http.Request, token string
 	}
 	_ = response.Body.Close()
 	if response.StatusCode != http.StatusOK || response.ContentLength < 0 || response.ContentLength > s.store.maxObject || response.Header.Get("Content-Encoding") != "" ||
-		response.Header.Get("Docker-Content-Digest") != "" && response.Header.Get("Docker-Content-Digest") != "sha256:"+digest {
+		response.Header.Get("Docker-Content-Digest") != "sha256:"+digest {
 		s.log.Info("registry cache bypass", "reason", "upstream_identity_or_policy", "status", response.StatusCode)
 		return false
 	}

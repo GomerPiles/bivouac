@@ -22,6 +22,8 @@ type registryBackend struct {
 	t                 *testing.T
 	content           atomic.Value // string served by storage
 	digest            string
+	headRedirects     atomic.Bool // HEAD answers with a storage redirect.
+	headDigest        atomic.Bool // HEAD omits Docker-Content-Digest when false.
 	heads, gets, sent atomic.Int32
 }
 
@@ -29,6 +31,7 @@ func newRegistryBackend(t *testing.T, content string) *registryBackend {
 	sum := sha256.Sum256([]byte(content))
 	b := &registryBackend{t: t, digest: hex.EncodeToString(sum[:])}
 	b.content.Store(content)
+	b.headDigest.Store(true)
 	return b
 }
 
@@ -38,8 +41,8 @@ func (b *registryBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	content := b.content.Load().(string)
 	if r.Host == "pkg-containers.githubusercontent.com" {
-		if r.Header.Get("Authorization") != "" {
-			b.t.Error("registry credential followed the redirect to storage")
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Referer") != "" {
+			b.t.Error("registry credential or referer followed the redirect to storage")
 		}
 		b.sent.Add(1)
 		w.Header().Set("Content-Length", strconv.Itoa(len(content)))
@@ -57,8 +60,15 @@ func (b *registryBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodHead {
 		b.heads.Add(1)
+		if b.headRedirects.Load() {
+			w.Header().Set("Location", "https://pkg-containers.githubusercontent.com/blobs/sha256:"+b.digest+"?sig=signed")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+			return
+		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(content)))
-		w.Header().Set("Docker-Content-Digest", "sha256:"+b.digest)
+		if b.headDigest.Load() {
+			w.Header().Set("Docker-Content-Digest", "sha256:"+b.digest)
+		}
 		return
 	}
 	b.gets.Add(1)
@@ -108,6 +118,17 @@ func TestRegistryBlobsAreCachedByDigestAndAuthorizedUpstream(t *testing.T) {
 	waitSummary(t, service, Summary{Images: Counters{Hits: 3, HitBytes: 33, Misses: 1, MissBytes: 11, Bypasses: 2, Failures: 2}})
 	if count, _, _ := service.store.Stats(); count != 1 {
 		t.Fatalf("layer stored %d times", count)
+	}
+	// Only the registry's own 200 naming the digest authorizes a stored read:
+	// a redirect or an unnamed digest sends the request upstream.
+	direct := *client
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	for _, set := range []func(){func() { backend.headRedirects.Store(true) }, func() { backend.headRedirects.Store(false); backend.headDigest.Store(false) }} {
+		set()
+		gets := backend.gets.Load()
+		if code, data := pullBlob(t, &direct, "ghcr.io", "org/one", backend.digest, "pull"); code != http.StatusTemporaryRedirect || data == "layer bytes" || backend.gets.Load() != gets+1 {
+			t.Fatalf("unattested read was served locally: %d %q", code, data)
+		}
 	}
 }
 
@@ -185,8 +206,8 @@ func TestRegistryBlobRequestPolicy(t *testing.T) {
 	for raw, want := range map[string]bool{
 		"https://pkg-containers.githubusercontent.com/blobs/x":          true,
 		"https://production.cloudfront.docker.com/registry-v2/x":        true,
-		"https://docker-images-prod.example.r2.cloudflarestorage.com/x": true,
-		"https://ghcr.io/v2/x":                                                  true,
+		"https://docker-images-prod.example.r2.cloudflarestorage.com/x": false,
+		"https://ghcr.io/v2/x":                                                  false,
 		"http://pkg-containers.githubusercontent.com/blobs/x":                   false,
 		"https://pkg-containers.githubusercontent.com:8443/blobs/x":             false,
 		"https://example.com/x":                                                 false,
