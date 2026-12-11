@@ -172,7 +172,7 @@ func buildProviders(ctx context.Context, cfg *config.Config, store *state.Store,
 	for name, p := range cfg.Providers {
 		switch p.Type {
 		case "crosvm":
-			lp, err := buildLinuxProvider(ctx, name, *p.Crosvm, store)
+			lp, err := buildLinuxProvider(ctx, name, *p.Crosvm, store, log)
 			if err != nil {
 				closeProviders(out)
 				return nil, err

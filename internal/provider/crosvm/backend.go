@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -28,6 +29,7 @@ type NativeBackend struct {
 	opts     Options
 	lock     *control.Lock
 	commands command.Native
+	log      *slog.Logger
 	// alive proves whether a recorded native process still exists.
 	alive func(ProcessIdentity) (bool, error)
 }
@@ -36,11 +38,15 @@ type NativeBackend struct {
 // exist. It is renamed into place only once complete and never holds a disk.
 const stagingPrefix = ".creating-"
 
-func OpenBackend(opts Options) (*NativeBackend, error) {
+func OpenBackend(opts Options, log *slog.Logger) (*NativeBackend, error) {
 	if runtime.GOOS != "windows" {
 		return nil, errors.New("native Crosvm backend requires Windows")
 	}
-	return openBackend(opts, sameProcess)
+	b, err := openBackend(opts, sameProcess)
+	if err == nil && log != nil {
+		b.log = log
+	}
+	return b, err
 }
 
 func openBackend(opts Options, alive func(ProcessIdentity) (bool, error)) (*NativeBackend, error) {
@@ -58,7 +64,7 @@ func openBackend(opts Options, alive func(ProcessIdentity) (bool, error)) (*Nati
 	if err != nil {
 		return nil, err
 	}
-	b := &NativeBackend{opts: opts, lock: lock, alive: alive}
+	b := &NativeBackend{opts: opts, lock: lock, log: slog.Default(), alive: alive}
 	if err := b.pinConfiguration(); err != nil {
 		b.Close()
 		return nil, err
@@ -633,7 +639,8 @@ func (b *NativeBackend) Stop(ctx context.Context, name string, _ time.Duration) 
 // native.json goes last, so a stalled supervisor still sees a used launch.
 func instanceFiles() []string {
 	return []string{"image-shutdown.json", "image-shutdown.json.new", "disk.qcow2", "stop", "serial.log", "native.log", "daemon.lock", "launch.intent", "dispatch.json",
-		"launch.intent.new", "dispatch.json.new", "native.json.new", "owner.json.new", ".bivouac-owner.json.new", "native.json"}
+		"launch.intent.new", "dispatch.json.new", "native.json.new", "owner.json.new", ".bivouac-owner.json.new",
+		hostPerformanceFile + ".new", hostPerformanceFile, "native.json"}
 }
 
 func (b *NativeBackend) Delete(ctx context.Context, name string) error {
@@ -685,9 +692,14 @@ func (b *NativeBackend) Delete(ctx context.Context, name string) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	report, hasReport := readHostPerformance(root)
 	for _, file := range instanceFiles() {
-		if err := root.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+		err := root.Remove(file)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
+		}
+		if file == hostPerformanceFile && err == nil && hasReport {
+			report.logSummary(ctx, b.log)
 		}
 	}
 	// Markers are removed only after all known resources are absent. Unexpected

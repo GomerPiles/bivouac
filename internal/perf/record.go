@@ -55,12 +55,13 @@ func (g LoopGapReport) valid(r Report) bool {
 		g.AtLeastTwoSeconds >= 0 && int64(g.AtLeastTwoSeconds) <= maxCount && (g.AtLeastTwoSeconds > 0) == longestWasLong
 }
 
-type loopGaps struct {
+// LoopGaps tracks actual wake times, preserving their monotonic readings.
+type LoopGaps struct {
 	startedAt, previous time.Time
 	summary             LoopGapReport
 }
 
-func (g *loopGaps) observe(wake time.Time) {
+func (g *LoopGaps) Observe(wake time.Time) {
 	if g.startedAt.IsZero() {
 		g.startedAt = wake.UTC()
 	}
@@ -80,6 +81,10 @@ func (g *loopGaps) observe(wake time.Time) {
 		g.summary.MaxAt = wake.UTC()
 	}
 }
+
+func (g *LoopGaps) StartedAt() time.Time { return g.startedAt }
+
+func (g *LoopGaps) Summary() LoopGapReport { return g.summary }
 
 // DiskReport retains the most recent successful disk sample independently of
 // transient reads. A capacity change starts a new disk observation window.
@@ -213,12 +218,12 @@ func record(ctx context.Context, directory, diskDirectory string) {
 
 func recordJob(ctx context.Context, root *os.Root, sampler *Sampler, ticks <-chan time.Time, clock func() time.Time) {
 	r := Report{}
-	var gaps loopGaps
+	var gaps LoopGaps
 	var nextSample time.Time
 	for {
 		wake := clock()
 		if _, err := root.Stat("job.json"); err == nil {
-			gaps.observe(wake)
+			gaps.Observe(wake)
 			_, completed := root.Stat("performance.done")
 			complete := completed == nil
 			flushed := false

@@ -333,6 +333,19 @@ startup intact. No detached logging process, extra service, host endpoint or
 workflow change is needed. Hook output on a lost guest may be unavailable, while
 its last retained report remains eligible for normal diagnostics.
 
+On Windows, each Crosvm supervisor samples its Linux instance every five
+seconds. The bounded `host-performance.json` stores duration-weighted averages
+and dated peaks for job CPU and I/O rates, CPU by thread class and the busiest
+thread in each class, and latency, throughput and queue depth of the instance
+volume. CPU shares use one core as 100%. Thread descriptions are reduced to
+fixed classes at capture and discarded. The report also records the longest
+monotonic wake-up gap and the count of gaps of at least two seconds.
+Unavailable intervals leave the affected statistics unchanged, including
+their last observation time. Sampling and atomic writes run independently of
+the one-second stop, network inventory and log-limit checks. The controller
+re-encodes validated reports for diagnostics and logs numeric peaks and CPU
+averages during owned deletion.
+
 The macOS provider uploads the current host binary once per disposable clone
 at `/tmp/bivouac-helper`, shared by telemetry, optional caching and the macOS
 side of optional container pairs. It removes the runtime leaf before uploading

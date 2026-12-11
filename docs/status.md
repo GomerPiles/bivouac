@@ -458,3 +458,7 @@ unverified.
 
 Linux pressure, I/O wait and steal shares and the shared recorder's wake-up
 gap summary have unit coverage only.
+
+The Windows Crosvm host performance report has unit and native test-process
+coverage. Live lab validation, including volume counter access from the
+supervisor account, is pending.

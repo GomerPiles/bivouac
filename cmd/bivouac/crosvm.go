@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,7 +85,7 @@ func crosvmCmd(ctx context.Context, args []string, out io.Writer) error {
 	if decoder.Decode(&opts) != nil || decoder.Decode(new(any)) != io.EOF {
 		return errors.New("invalid native options JSON")
 	}
-	backend, err := crosvm.OpenBackend(opts)
+	backend, err := crosvm.OpenBackend(opts, slog.Default())
 	if err != nil {
 		return err
 	}
@@ -226,7 +227,7 @@ func crosvmCmd(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if recovery {
 		backend.Close()
-		backend, err = crosvm.OpenBackend(opts)
+		backend, err = crosvm.OpenBackend(opts, slog.Default())
 		if err != nil {
 			return errors.Join(err, cleanup())
 		}

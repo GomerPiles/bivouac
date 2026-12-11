@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/GomerPiles/bivouac/internal/control"
+	"github.com/GomerPiles/bivouac/internal/perf"
 	"github.com/GomerPiles/bivouac/internal/redact"
 	"golang.org/x/sys/windows"
 )
@@ -89,9 +90,24 @@ func RunSupervisor(ctx context.Context, path string) error {
 		_ = child.Stop()
 		return err
 	}
+	// Best-effort sampling cannot queue work behind a slow snapshot, volume
+	// request or report write. All lifecycle checks stay on this loop.
+	metricsCtx, cancelMetrics := context.WithCancel(ctx)
+	metricsJob := hostJobAccess{handle: child.job}
+	defer metricsJob.disable() // Invalidate the borrowed handle before child.Close.
+	defer cancelMetrics()
+	wakes := make(chan hostWake)
+	go recordHostPerformance(metricsCtx, &metricsJob, r.Directory, wakes)
+	var gaps perf.LoopGaps
+	firstWake := time.Now()
+	tick, nextSample := firstWake, firstWake
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
+		// Anchor wall timestamps to the first wake and use monotonic elapsed
+		// time for all intervals, even if the wall clock is adjusted.
+		wake := firstWake.Add(time.Since(firstWake))
+		gaps.Observe(wake)
 		alive, err := child.Alive()
 		if err != nil {
 			_ = child.Stop()
@@ -118,16 +134,24 @@ func RunSupervisor(ctx context.Context, path string) error {
 			}
 			break
 		}
+		if !tick.Before(nextSample) {
+			select {
+			case wakes <- hostWake{wake: firstWake.Add(time.Since(firstWake)), started: gaps.StartedAt(), gap: gaps.Summary()}:
+				nextSample = tick.Add(hostSamplePeriod)
+			default:
+			}
+		}
 		select {
 		case <-ctx.Done():
 			_ = child.Stop()
 			stop = true
-		case <-ticker.C:
+		case tick = <-ticker.C:
 		}
 		if stop {
 			break
 		}
 	}
+	cancelMetrics()
 	stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := child.WaitEmpty(stopCtx); err != nil {
