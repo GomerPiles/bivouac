@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,10 +16,11 @@ import (
 // Every lease the guest abandons or is refused leaves a controller log line;
 // refusals the guest waited for and reported fallbacks count as bypasses once.
 func TestLeaseFallbacksAreLoggedAndCountedOnce(t *testing.T) {
-	release := make(chan struct{})
+	release, entered := make(chan struct{}), make(chan struct{}, 1)
 	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/stalled":
+			entered <- struct{}{}
 			select {
 			case <-release:
 			case <-r.Context().Done():
@@ -69,8 +71,8 @@ func TestLeaseFallbacksAreLoggedAndCountedOnce(t *testing.T) {
 
 	// A guest that stops waiting is logged by the host but counted only by
 	// the guest's own report, which the host cannot see otherwise.
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-entered; cancel() }()
 	if _, err := post(ctx, "/lease", map[string]string{"url": backend.URL + "/stalled?sig=synthetic-private"}); err == nil {
 		t.Fatal("stalled lease answered")
 	}
@@ -87,7 +89,48 @@ func TestLeaseFallbacksAreLoggedAndCountedOnce(t *testing.T) {
 	waitLog(`"msg":"cache upload claim bypassed by guest","guest":"guest","reason":"transport"`)
 	waitSummary(t, s, Summary{Archives: Counters{Bypasses: 2}})
 
-	// Reports carry only fixed values from an authorized guest, and are bounded.
+	// Requests the host cannot lease are refusals the guest receives.
+	if status, err := post(context.Background(), "/lease", map[string]string{"url": "https://elsewhere.example/archive?sig=synthetic-private"}); err != nil || status != http.StatusBadRequest {
+		t.Fatal("unsupported lease", status, err)
+	}
+	waitLog(`"msg":"cache lease unavailable","reason":"unsupported_upstream"`)
+	waitSummary(t, s, Summary{Archives: Counters{Bypasses: 3}})
+
+	// A refusal reached after the guest left is the guest's to report.
+	s.mu.Lock()
+	for i := range 64 {
+		s.leases["held"+strconv.Itoa(i)] = lease{token: b.Token, expires: time.Now().Add(time.Minute)}
+	}
+	s.mu.Unlock()
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	request := httptest.NewRequestWithContext(gone, http.MethodPost, "/lease", strings.NewReader(`{"url":"`+backend.URL+`/archive?sig=synthetic-private"}`))
+	request.Header.Set("Authorization", "Bearer "+b.Token)
+	s.createLease(httptest.NewRecorder(), request)
+	waitLog(`"reason":"lease_limit","status":0,"bytes":0,"elapsed_ms"`)
+	waitLog(`"guest_waiting":false`)
+	waitSummary(t, s, Summary{Archives: Counters{Bypasses: 3}})
+	s.mu.Lock()
+	for i := range 64 {
+		delete(s.leases, "held"+strconv.Itoa(i))
+	}
+	s.mu.Unlock()
+
+	// Reports carry only fixed values from an authorized guest, in origin
+	// form, and are bounded.
+	for _, reason := range []string{"response", "unmapped"} {
+		if status, _ := post(context.Background(), "/fallback", map[string]string{"kind": "lease", "reason": reason}); status != http.StatusNoContent {
+			t.Fatal("fixed reason refused", reason, status)
+		}
+	}
+	waitSummary(t, s, Summary{Archives: Counters{Bypasses: 5}})
+	absolute := httptest.NewRequest(http.MethodPost, "https://example.test/fallback", strings.NewReader(`{"kind":"lease","reason":"timeout"}`))
+	absolute.Header.Set("Authorization", "Bearer "+b.Token)
+	recorder := httptest.NewRecorder()
+	s.ServeHTTP(recorder, absolute)
+	if recorder.Code != http.StatusNotFound {
+		t.Fatal("absolute-form report accepted", recorder.Code)
+	}
 	for _, body := range []any{
 		map[string]string{"kind": "lease", "reason": "anything else"},
 		map[string]string{"kind": "object", "reason": "timeout"},
@@ -97,7 +140,7 @@ func TestLeaseFallbacksAreLoggedAndCountedOnce(t *testing.T) {
 			t.Fatal("free-form report accepted", body, status, err)
 		}
 	}
-	for range maxFallbackReports - 2 {
+	for range maxFallbackReports - 4 {
 		if status, _ := post(context.Background(), "/fallback", map[string]string{"kind": "lease", "reason": "timeout"}); status != http.StatusNoContent {
 			t.Fatal("report within bound refused", status)
 		}
@@ -105,7 +148,22 @@ func TestLeaseFallbacksAreLoggedAndCountedOnce(t *testing.T) {
 	if status, _ := post(context.Background(), "/fallback", map[string]string{"kind": "lease", "reason": "timeout"}); status != http.StatusTooManyRequests {
 		t.Fatal("report bound not enforced", status)
 	}
-	waitSummary(t, s, Summary{Archives: Counters{Bypasses: maxFallbackReports}})
+	waitSummary(t, s, Summary{Archives: Counters{Bypasses: maxFallbackReports + 1}})
+	// A lease that expires before its read sends the preload to GitHub.
+	local := makeLease(t, b, client, backend.URL+"/archive?sig=synthetic-private")
+	s.mu.Lock()
+	for id, l := range s.leases {
+		l.expires = time.Now().Add(-time.Second)
+		s.leases[id] = l
+	}
+	s.mu.Unlock()
+	if r, err := client.Get(local); err != nil || r.StatusCode != http.StatusForbidden {
+		t.Fatal("expired lease read", err)
+	} else {
+		_ = r.Body.Close()
+	}
+	waitLog(`"msg":"cache lease expired before read","guest":"guest"`)
+	waitSummary(t, s, Summary{Archives: Counters{Bypasses: maxFallbackReports + 2}})
 	s.Revoke("guest")
 	if status, _ := post(context.Background(), "/fallback", map[string]string{"kind": "lease", "reason": "timeout"}); status != http.StatusUnauthorized {
 		t.Fatal("revoked guest reported", status)

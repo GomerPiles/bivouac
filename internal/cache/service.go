@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -316,7 +317,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.createLease(w, r)
 		return
 	}
-	if r.URL.Path == "/fallback" && r.Method == http.MethodPost {
+	if r.URL.Path == "/fallback" && r.Method == http.MethodPost && !r.URL.IsAbs() {
 		s.guestFallback(w, r)
 		return
 	}
@@ -338,6 +339,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g, valid := s.grants[l.token]
 	s.mu.Unlock()
 	if !ok || !valid || time.Now().After(l.expires) || time.Now().After(g.expires) {
+		if ok && valid && time.Now().Before(g.expires) && r.Method == http.MethodGet {
+			// The preload sends this read and its retries to GitHub.
+			s.log.Warn("cache lease expired before read", "guest", g.name, "object", s.store.label(l.key), "bytes", l.size)
+			s.recordTransfer(l.token, false, cacheBypass, 0, false)
+		}
 		http.Error(w, "expired cache lease", http.StatusForbidden)
 		return
 	}
@@ -460,16 +466,18 @@ type upstreamRequest struct {
 }
 
 // readUpstreamRequest authenticates the guest and decodes its signed URL. It
-// writes the HTTP error itself when the request is unusable.
-func (s *Service) readUpstreamRequest(w http.ResponseWriter, r *http.Request) (upstreamRequest, bool) {
+// writes the HTTP error itself when the request is unusable and returns a fixed
+// reason; an authenticated request keeps its token and grant for accounting.
+func (s *Service) readUpstreamRequest(w http.ResponseWriter, r *http.Request) (upstreamRequest, string) {
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	s.mu.Lock()
 	g, ok := s.grants[token]
 	s.mu.Unlock()
 	if !ok || time.Now().After(g.expires) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return upstreamRequest{}, false
+		return upstreamRequest{}, "unauthorized"
 	}
+	authenticated := upstreamRequest{token: token, grant: g}
 	var body struct {
 		URL string `json:"url"`
 	}
@@ -477,14 +485,15 @@ func (s *Service) readUpstreamRequest(w http.ResponseWriter, r *http.Request) (u
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&body) != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
-		return upstreamRequest{}, false
+		return authenticated, "invalid_request"
 	}
 	parsed, err := url.Parse(body.URL)
 	if err != nil || !s.validate(parsed) {
 		http.Error(w, "unsupported upstream", http.StatusBadRequest)
-		return upstreamRequest{}, false
+		return authenticated, "unsupported_upstream"
 	}
-	return upstreamRequest{token: token, grant: g, raw: body.URL, parsed: parsed}, true
+	authenticated.raw, authenticated.parsed = body.URL, parsed
+	return authenticated, ""
 }
 
 // signedExpiry is the earlier of limit and the URL's SAS expiry.
@@ -509,18 +518,28 @@ func (s *Service) activeLeases(token string) int {
 	return count
 }
 
-// leaseRefused answers a lease the guest will fetch from GitHub instead. It is
-// an archive bypass: the guest waited for this answer, so it reports nothing.
-func (s *Service) leaseRefused(w http.ResponseWriter, token string, started time.Time, reason string, status int, size int64, code int) {
-	s.log.Warn("cache lease unavailable", "reason", reason, "status", status, "bytes", size, "elapsed_ms", time.Since(started).Milliseconds())
-	s.recordTransfer(token, false, cacheBypass, size, false)
+// leaseRefused answers a lease the guest will fetch from GitHub instead. A
+// guest still waiting receives it and reports nothing, so the host counts one
+// bypass with no delivered bytes; size, when known, appears only in the log. A
+// guest that already left reports its own timeout instead.
+func (s *Service) leaseRefused(w http.ResponseWriter, r *http.Request, token string, started time.Time, reason string, status int, size int64, code int) {
+	waiting := r.Context().Err() == nil
+	s.log.Warn("cache lease unavailable", "reason", reason, "status", status, "bytes", size, "elapsed_ms", time.Since(started).Milliseconds(), "guest_waiting", waiting)
+	if waiting {
+		s.recordTransfer(token, false, cacheBypass, 0, false)
+	}
 	http.Error(w, "lease unavailable", code)
 }
 
 func (s *Service) createLease(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
-	u, ok := s.readUpstreamRequest(w, r)
-	if !ok {
+	u, invalid := s.readUpstreamRequest(w, r)
+	if invalid == "unauthorized" {
+		return
+	}
+	if invalid != "" {
+		s.log.Warn("cache lease unavailable", "reason", invalid, "elapsed_ms", time.Since(started).Milliseconds())
+		s.recordTransfer(u.token, false, cacheBypass, 0, false)
 		return
 	}
 	token, g, parsed := u.token, u.grant, u.parsed
@@ -528,7 +547,7 @@ func (s *Service) createLease(w http.ResponseWriter, r *http.Request) {
 	count := s.activeLeases(token)
 	s.mu.Unlock()
 	if count >= 64 {
-		s.leaseRefused(w, token, started, "lease_limit", 0, 0, http.StatusTooManyRequests)
+		s.leaseRefused(w, r, token, started, "lease_limit", 0, 0, http.StatusTooManyRequests)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), leaseUpstreamTimeout)
@@ -546,7 +565,7 @@ func (s *Service) createLease(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		reason, _ := failureDetails(upstreamFailure(err))
-		s.leaseRefused(w, token, started, reason, 0, 0, http.StatusBadGateway)
+		s.leaseRefused(w, r, token, started, reason, 0, 0, http.StatusBadGateway)
 		return
 	}
 	_ = response.Body.Close()
@@ -561,12 +580,12 @@ func (s *Service) createLease(w http.ResponseWriter, r *http.Request) {
 		if response.StatusCode == http.StatusOK {
 			size = max(response.ContentLength, 0)
 		}
-		s.leaseRefused(w, token, started, reason, response.StatusCode, size, http.StatusBadGateway)
+		s.leaseRefused(w, r, token, started, reason, response.StatusCode, size, http.StatusBadGateway)
 		return
 	}
 	etag := response.Header.Get("ETag")
 	if etag == "" {
-		s.leaseRefused(w, token, started, "upstream_identity", response.StatusCode, response.ContentLength, http.StatusBadGateway)
+		s.leaseRefused(w, r, token, started, "upstream_identity", response.StatusCode, response.ContentLength, http.StatusBadGateway)
 		return
 	}
 	key := archiveKey(parsed, etag, response.ContentLength)
@@ -577,7 +596,7 @@ func (s *Service) createLease(w http.ResponseWriter, r *http.Request) {
 	}
 	expires = signedExpiry(parsed, expires)
 	if time.Now().After(expires) {
-		s.leaseRefused(w, token, started, "expired", 0, response.ContentLength, http.StatusForbidden)
+		s.leaseRefused(w, r, token, started, "expired", 0, response.ContentLength, http.StatusForbidden)
 		return
 	}
 	l := lease{token: token, upstream: u.raw, key: key, etag: etag, size: response.ContentLength, expires: expires}
@@ -588,7 +607,7 @@ func (s *Service) createLease(w http.ResponseWriter, r *http.Request) {
 	if !valid || s.activeLeases(token) >= 64 {
 		s.mu.Unlock()
 		if valid {
-			s.leaseRefused(w, token, started, "lease_limit", 0, l.size, http.StatusTooManyRequests)
+			s.leaseRefused(w, r, token, started, "lease_limit", 0, l.size, http.StatusTooManyRequests)
 		} else {
 			http.Error(w, "lease unavailable", http.StatusTooManyRequests)
 		}
@@ -613,23 +632,34 @@ func (s *Service) createLease(w http.ResponseWriter, r *http.Request) {
 	}{g.url + "/object/" + id})
 }
 
-// guestFallback records a claim the guest gave up on without a host answer
-// (timeout or lost connection) before going straight to GitHub. Only fixed
-// kinds and reasons are accepted, and each grant's reports are bounded.
+// guestFallback records a claim the guest abandoned without a usable host
+// answer before going straight to GitHub: a timeout, a lost connection, an
+// unusable success response, or one the preload could not map (its table is
+// full or the answer is outside the endpoint). Only fixed kinds
+// and reasons are accepted, from an authenticated grant, bounded per grant.
+// Reports are best effort: an outage or the bound can drop them.
 func (s *Service) guestFallback(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	s.mu.Lock()
+	g, ok := s.grants[token]
+	s.mu.Unlock()
+	if !ok || time.Now().After(g.expires) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	var body struct {
 		Kind   string `json:"kind"`
 		Reason string `json:"reason"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&body) != nil || (body.Kind != "lease" && body.Kind != "upload") || (body.Reason != "timeout" && body.Reason != "transport") {
+	if decoder.Decode(&body) != nil || (body.Kind != "lease" && body.Kind != "upload") || !slices.Contains([]string{"timeout", "transport", "response", "unmapped"}, body.Reason) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
+	// Recheck: the grant may have been revoked while the body was read.
 	s.mu.Lock()
-	g, ok := s.grants[token]
+	g, ok = s.grants[token]
 	ok = ok && time.Now().Before(g.expires)
 	admitted := ok && g.fallbacks < maxFallbackReports
 	if admitted {

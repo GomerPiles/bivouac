@@ -37,9 +37,11 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 	if err != nil {
 		t.Skip("Node needed for the guest adapter")
 	}
-	// slow answers the lease after the earlier 2.5 s guest bound but within
-	// the host-issued one; stalled outlasts it, so the guest reports a bypass.
-	for _, mode := range []string{"cached", "refused", "partial", "expired", "slow", "stalled"} {
+	// slow answers the lease after the earlier 2.5 s guest bound but well
+	// within the host-issued one; stalled outlasts its bound, so the guest
+	// reports a bypass. unreported also stalls the report, which must neither
+	// delay the download nor keep Node alive.
+	for _, mode := range []string{"cached", "refused", "partial", "expired", "slow", "stalled", "unreported"} {
 		for _, method := range []string{"GET", "get"} {
 			t.Run(mode+"_"+method, func(t *testing.T) {
 				payload := make([]byte, 65536)
@@ -72,7 +74,7 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 				upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					upstreamGets.Add(1)
 					// After a failed claim the program itself sends its fixed headers upstream.
-					private := mode != "stalled" && (r.Header.Get("Authorization") != "" || r.Header.Get("Proxy-Authorization") != "")
+					private := mode != "stalled" && mode != "unreported" && (r.Header.Get("Authorization") != "" || r.Header.Get("Proxy-Authorization") != "")
 					if r.URL.Path != "/archive" || r.URL.RawQuery != "sig=fixture" || private {
 						t.Error("fallback changed source or leaked a private header")
 						w.WriteHeader(403)
@@ -93,7 +95,7 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 						switch mode {
 						case "slow":
 							time.Sleep(2700 * time.Millisecond)
-						case "stalled":
+						case "stalled", "unreported":
 							select {
 							case <-r.Context().Done():
 							case <-time.After(10 * time.Second):
@@ -108,6 +110,22 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 							t.Error("fallback report changed", report)
 						}
 						reports.Add(1)
+						if mode == "unreported" {
+							// Trickle: an idle-socket timer alone would never end this.
+							w.WriteHeader(http.StatusOK)
+							for range 40 {
+								if _, err := w.Write([]byte(" ")); err != nil {
+									return
+								}
+								w.(http.Flusher).Flush()
+								select {
+								case <-r.Context().Done():
+									return
+								case <-time.After(500 * time.Millisecond):
+								}
+							}
+							return
+						}
 						w.WriteHeader(http.StatusNoContent)
 					case "/object/fixture":
 						localGets.Add(1)
@@ -140,7 +158,11 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 				preload := filepath.Join(dir, "preload.cjs")
 				settings := filepath.Join(dir, "cache.json")
 				cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: endpoint.Certificate().Raw})
-				data, _ := json.Marshal(Bootstrap{URL: endpoint.URL, Token: "guest-only", CA: string(cert), ClaimTimeoutMS: 3500})
+				claimBound := 8000
+				if mode == "stalled" || mode == "unreported" {
+					claimBound = 1000
+				}
+				data, _ := json.Marshal(Bootstrap{URL: endpoint.URL, Token: "guest-only", CA: string(cert), ClaimTimeoutMS: claimBound})
 				if os.WriteFile(preload, Preload(), 0600) != nil || os.WriteFile(settings, data, 0600) != nil {
 					t.Fatal("private fixture unavailable")
 				}
@@ -152,7 +174,11 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 				cmd := exec.CommandContext(ctx, node, "-e", downloadRetryProgram, port, method)
 				cmd.Env = MergeEnvironment(os.Environ(), []string{"NODE_OPTIONS=--require=" + preload, "BIVOUAC_CACHE_CONFIG=" + settings})
 				cmd.Stderr = io.Discard
+				started := time.Now()
 				output, err := cmd.Output()
+				if mode == "unreported" && time.Since(started) > 15*time.Second {
+					t.Fatal("a stalled fallback report kept the guest process alive")
+				}
 				if err != nil || !bytes.Equal(bytes.TrimSpace(output), []byte("download recovery verified")) {
 					t.Fatalf("download retry did not recover intact bytes: deadline=%t local_requests=%d upstream_requests=%d", ctx.Err() != nil, localGets.Load(), upstreamGets.Load())
 				}
@@ -160,7 +186,7 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 				switch mode {
 				case "cached", "slow":
 					expected = 0
-				case "stalled":
+				case "stalled", "unreported":
 					expectedLocal, expectedReports = 0, 1
 				}
 				if localGets.Load() != expectedLocal {

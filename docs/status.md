@@ -464,11 +464,12 @@ misses still wait for the whole fill.
 
 Under host load average 15-90, one of three parallel production restores
 went straight to GitHub (37-108 s against under 1 s local) without any count,
-though its object was stored. The guest's 2.5 s lease claim bound expired: once
-during the host's upstream HEAD (`reason=canceled`), otherwise before the host
-logged anything. Guests now wait a host-issued 10 s for the whole claim, refusals count
-as bypasses, and guests report unanswered claims. Covered by unit tests; not
-yet deployed or validated live.
+though its object was stored. Once the guest's 2.5 s lease claim bound expired
+during the host's upstream HEAD (`reason=canceled`); the other cases left no
+host line, consistent with the same timeout but unconfirmed. Guests now wait a
+host-issued 10 s for the whole claim, refusals count as bypasses, and guests
+report claims they abandon. Covered by unit tests; not yet deployed or
+validated live.
 
 The cause of a downstream project's earlier Linux release miss and two archive
 fill fallbacks is unknown; legacy logs could not distinguish eviction,

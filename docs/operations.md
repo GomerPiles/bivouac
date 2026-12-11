@@ -1283,12 +1283,14 @@ offset. `cache reader left during fill` is a guest that stopped waiting for
 another request's fill, which continues.
 `cache SSH transport ended during requests` names a guest whose transport
 dropped mid-transfer.
-A restore without a `cache object served` line went straight to GitHub at
-lease time: look for `cache lease unavailable` (host refusal, with `reason`
-and `elapsed_ms`), `cache lease abandoned by guest` (the guest stopped
-waiting, with `stage` and `elapsed_ms`) and `cache lease bypassed by guest`
-(the guest's own `timeout` or `transport` report). `cache lease slow` marks a
-lease that took over a second but still served locally. Keep the cache while investigating; it is evidence.
+A restore without a `cache object served` line probably went straight to
+GitHub. Clues: `cache lease unavailable` (host refusal, with `reason`,
+`elapsed_ms` and `guest_waiting`), `cache lease abandoned by guest` (with
+`stage` and `elapsed_ms`), `cache lease expired before read`, and `cache lease
+bypassed by guest` (the guest's `timeout`, `transport`, `response` or
+`unmapped` report). Reports can be lost during an outage or after 64 per
+guest. `cache lease slow` marks a lease over a second that still served
+locally. Keep the cache while investigating; it is evidence.
 
 A relayed save logs `cache upload relayed` with its `guest`, then
 `cache upload stored` (with `object`), `cache upload not stored` with a

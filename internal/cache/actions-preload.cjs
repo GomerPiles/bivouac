@@ -27,20 +27,25 @@ function remember(map, prefix, source, url) {
 }
 
 // A claim waits for the host's answer for the host-issued bound, which exceeds
-// the host's own upstream check. Without an answer the guest goes straight to
-// GitHub and reports why, since only the guest saw it. Host error answers are
-// already logged and counted by the host.
+// the host's own upstream check. A guest that goes straight to GitHub without
+// a usable answer reports why, since only the guest saw it. Host error answers
+// are already logged and counted by the host.
 const claimTimeout = Number.isInteger(config.claim_timeout_ms) && config.claim_timeout_ms > 0 ? config.claim_timeout_ms : 10000;
+// Reports are best effort: an absolute bound, and they never keep Node alive.
 function report(kind, reason) {
   const body = JSON.stringify({kind, reason});
   const request = original.call(https, new URL('/fallback', endpoint), {
     method: 'POST', ca: config.ca, agent: false,
     headers: {'Authorization': `Bearer ${config.token}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body)}
   }, response => response.resume());
-  request.setTimeout(claimTimeout, () => request.destroy());
+  const timer = setTimeout(() => request.destroy(), 2000);
+  timer.unref();
+  request.on('socket', socket => socket.unref());
+  request.on('close', () => clearTimeout(timer));
   request.on('error', () => {});
   request.end(body);
 }
+const claimKind = path => path === '/lease' ? 'lease' : 'upload';
 
 function claim(path, source) {
   return new Promise(resolve => {
@@ -49,7 +54,7 @@ function claim(path, source) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (reason) report(path === '/lease' ? 'lease' : 'upload', reason);
+      if (reason) report(claimKind(path), reason);
       resolve(url);
     };
     const body = JSON.stringify({url: source});
@@ -62,8 +67,10 @@ function claim(path, source) {
       response.on('error', () => finish(source, 'transport'));
       response.on('aborted', () => finish(source, 'transport'));
       response.on('end', () => {
-        try { const parsed = JSON.parse(data); finish(response.statusCode === 200 && typeof parsed.url === 'string' ? parsed.url : source); }
-        catch { finish(source); }
+        // The host counts its own refusals; an unusable success is the guest's.
+        const unusable = response.statusCode === 200 ? 'response' : undefined;
+        try { const parsed = JSON.parse(data); typeof parsed.url === 'string' && response.statusCode === 200 ? finish(parsed.url) : finish(source, unusable); }
+        catch { finish(source, unusable); }
       });
     });
     // One bound for the whole exchange: connect, TLS, the host's upstream
@@ -99,7 +106,9 @@ function inspect(response, names, path, claimed) {
           const field = names.find(name => typeof parsed[name] === 'string' && parsed[name]);
           if (field) {
             const local = await claim(path, parsed[field]);
-            if (local !== parsed[field] && (!claimed || claimed(parsed[field], local) !== false)) {
+            if (local !== parsed[field] && claimed && claimed(parsed[field], local) === false) {
+              report(claimKind(path), 'unmapped');
+            } else if (local !== parsed[field]) {
               parsed[field] = local;
               output = Buffer.from(JSON.stringify(parsed));
             }
