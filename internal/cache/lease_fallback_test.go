@@ -150,3 +150,19 @@ func TestLeaseFallbacksAreLoggedAndCountedOnce(t *testing.T) {
 		t.Fatal("log retained a signed URL", logs.String())
 	}
 }
+
+// A report still being read when the service closes must not change the
+// totals its final summary already logged.
+func TestFallbackReportAfterCloseIsRefused(t *testing.T) {
+	backend := httptest.NewTLSServer(http.NotFoundHandler())
+	defer backend.Close()
+	s, b, _ := testService(t, backend)
+	s.Close()
+	request := httptest.NewRequest(http.MethodPost, "/fallback", strings.NewReader(`{"kind":"lease","reason":"timeout"}`))
+	request.Header.Set("Authorization", "Bearer "+b.Token)
+	recorder := httptest.NewRecorder()
+	s.guestFallback(recorder, request)
+	if recorder.Code != http.StatusUnauthorized || s.Snapshot() != (Summary{}) {
+		t.Fatal("report counted after close", recorder.Code, s.Snapshot())
+	}
+}

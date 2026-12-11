@@ -12,9 +12,11 @@ import (
 // Counters counts resolved GET requests and actual response-body bytes written
 // to clients, including partial transfers. HEAD, service metadata and opaque
 // tunnels are excluded. Bypasses and transfer failures have separate counts.
-// GuestFallbacks (archives only) counts downloads a guest reports fetching
-// from GitHub after a failed claim or local read. It is a separate signal from
-// the host's bypasses: one event both sides saw appears once in each.
+// GuestFallbacks (archives only) counts accepted guest reports that a download
+// was handed its public URL after a failed claim, or started a direct retry
+// of a failed local read. A report does not prove an upstream GET followed. It
+// is a separate signal from the host's bypasses: one event both sides saw
+// appears once in each.
 type Counters struct {
 	Hits        uint64 `json:"hits"`
 	HitBytes    uint64 `json:"hit_bytes"`

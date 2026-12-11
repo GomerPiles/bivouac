@@ -102,7 +102,23 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 						switch mode {
 						case "slow":
 							time.Sleep(2700 * time.Millisecond)
-						case "stalled", "unreported":
+						case "stalled":
+							// Trickle: an idle-socket timer alone would never end this.
+							w.WriteHeader(http.StatusOK)
+							for range 40 {
+								if _, err := w.Write([]byte(" ")); err != nil {
+									return
+								}
+								w.(http.Flusher).Flush()
+								select {
+								case <-r.Context().Done():
+									return
+								case <-time.After(200 * time.Millisecond):
+								}
+							}
+							t.Error("guest kept waiting past its claim bound")
+							return
+						case "unreported":
 							select {
 							case <-r.Context().Done():
 							case <-time.After(10 * time.Second):

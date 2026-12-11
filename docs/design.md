@@ -1887,8 +1887,9 @@ locally. Only the guest knows which archives it fetched from GitHub. Once per
 download it posts a fixed `{kind, reason}` report (`lease`/`upload`;
 `timeout`, `transport`, `refused`, `response`, `unmapped`, or `read` when its
 first direct retry of a failed local read starts) to origin-form `/fallback`,
-authenticated before its body is read. Lease reports count as archive
-`guest_fallbacks`, a signal separate from host `bypasses`: an event both sides
+authenticated before its body is read. Accepted lease reports count as archive
+`guest_fallbacks` (a fallback decision, not proof of an upstream GET), a
+signal separate from host `bypasses`: an event both sides
 saw (a lost fill redirect, say) appears once in each. The host logs its
 refusals and expired reads without counting them. Reports are best effort: a
 2 s bound, never keeping Node alive, and at most 64 per grant, so an outage or

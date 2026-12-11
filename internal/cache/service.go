@@ -653,7 +653,7 @@ func (s *Service) guestFallback(w http.ResponseWriter, r *http.Request) {
 	// Recheck: the grant may have been revoked while the body was read.
 	s.mu.Lock()
 	g, ok = s.grants[token]
-	ok = ok && time.Now().Before(g.expires)
+	ok = ok && time.Now().Before(g.expires) && !s.closed
 	admitted := ok && g.fallbacks < maxFallbackReports
 	if admitted {
 		g.fallbacks++
