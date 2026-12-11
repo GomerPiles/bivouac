@@ -78,8 +78,8 @@ func (s *Service) createUpload(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	u, ok := s.readUpstreamRequest(w, r)
-	if !ok {
+	u, invalid := s.readUpstreamRequest(w, r)
+	if invalid != "" {
 		return
 	}
 	expires := signedExpiry(u.parsed, u.grant.expires)

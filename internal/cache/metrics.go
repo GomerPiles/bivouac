@@ -12,6 +12,11 @@ import (
 // Counters counts resolved GET requests and actual response-body bytes written
 // to clients, including partial transfers. HEAD, service metadata and opaque
 // tunnels are excluded. Bypasses and transfer failures have separate counts.
+// GuestFallbacks (archives only) counts accepted guest reports that a download
+// was handed its public URL after a failed claim, or started a direct retry
+// of a failed local read. A report does not prove an upstream GET followed. It
+// is a separate signal from the host's bypasses: one event both sides saw
+// appears once in each.
 type Counters struct {
 	Hits        uint64 `json:"hits"`
 	HitBytes    uint64 `json:"hit_bytes"`
@@ -20,6 +25,8 @@ type Counters struct {
 	Bypasses    uint64 `json:"bypasses"`
 	BypassBytes uint64 `json:"bypass_bytes"`
 	Failures    uint64 `json:"failures"`
+	// Guest-reported, archives only; see above.
+	GuestFallbacks uint64 `json:"guest_fallbacks"`
 }
 
 type Summary struct {
@@ -77,7 +84,7 @@ func (s *Service) recordTransfer(token string, release bool, outcome cacheOutcom
 func (s *Service) Snapshot() Summary { s.mu.Lock(); defer s.mu.Unlock(); return s.summary }
 
 func logCounters(log *slog.Logger, scope, kind string, c Counters) {
-	log.Info("cache summary", "scope", scope, "kind", kind, "hits", c.Hits, "hit_bytes", c.HitBytes, "misses", c.Misses, "miss_bytes", c.MissBytes, "bypasses", c.Bypasses, "bypass_bytes", c.BypassBytes, "transfer_failures", c.Failures)
+	log.Info("cache summary", "scope", scope, "kind", kind, "hits", c.Hits, "hit_bytes", c.HitBytes, "misses", c.Misses, "miss_bytes", c.MissBytes, "bypasses", c.Bypasses, "bypass_bytes", c.BypassBytes, "transfer_failures", c.Failures, "guest_fallbacks", c.GuestFallbacks)
 }
 
 // LogSummary uses the existing redacted controller sink and bounded fixed kinds.

@@ -7,12 +7,12 @@ import (
 )
 
 func TestMachineOptionsParse(t *testing.T) {
-	text := strings.Replace(Example, "# [providers.macos.vz.machine]\n# display = { width = 1920, height = 1080, ppi = 144 }\n# disk_sync = \"none\"", "[providers.macos.vz.machine]\ndisplay = { width = 1920, height = 1080, ppi = 144 }\ndisk_sync = \"none\"", 1)
+	text := strings.Replace(Example, "# [providers.macos.vz.machine]\n# display = { width = 1920, height = 1080, ppi = 144 }\n# disk_sync = \"full\"", "[providers.macos.vz.machine]\ndisplay = { width = 1920, height = 1080, ppi = 144 }\ndisk_sync = \"full\"", 1)
 	c, err := Parse([]byte(text))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m := c.Providers["macos"].VZ.Machine; m != (Machine{Display: Display{Width: 1920, Height: 1080, PPI: 144}, DiskSync: "none"}) {
+	if m := c.Providers["macos"].VZ.Machine; m != (Machine{Display: Display{Width: 1920, Height: 1080, PPI: 144}, DiskSync: "full"}) {
 		t.Fatalf("machine = %+v", m)
 	}
 }
@@ -79,7 +79,7 @@ func TestRejects(t *testing.T) {
 		"vz memory":        strings.Replace(Example, `memory_gb = 8`+"\n"+`host_vm_limit`, `memory_gb = 4096`+"\n"+`host_vm_limit`, 1),
 		"vz runner_dir":    strings.Replace(Example, `memory_gb = 8`+"\n", `memory_gb = 8`+"\n"+`runner_dir = "/Users/admin/actions-runner"`+"\n", 1),
 		"machine display":  strings.Replace(Example, "# [providers.macos.vz.machine]\n# display = { width = 1920, height = 1080, ppi = 144 }", "[providers.macos.vz.machine]\ndisplay = { width = 1920 }", 1),
-		"machine sync":     strings.Replace(Example, "# [providers.macos.vz.machine]\n# display = { width = 1920, height = 1080, ppi = 144 }\n# disk_sync = \"none\"", "[providers.macos.vz.machine]\ndisk_sync = \"unsafe\"", 1),
+		"machine sync":     strings.Replace(Example, "# [providers.macos.vz.machine]\n# display = { width = 1920, height = 1080, ppi = 144 }\n# disk_sync = \"full\"", "[providers.macos.vz.machine]\ndisk_sync = \"unsafe\"", 1),
 	}
 	for name, text := range cases {
 		if _, err := Parse([]byte(text)); err == nil {
@@ -131,17 +131,20 @@ func TestCacheConfiguration(t *testing.T) {
 	if explicit, err := Parse([]byte(good + "listen = \"127.0.0.1:8443\"\n")); err != nil || explicit.Cache.Listen != "127.0.0.1:8443" {
 		t.Fatalf("explicit listen not kept: %v", err)
 	}
-	if cfg.Cache.StoreUploads {
-		t.Fatal("upload storage must be opt-in")
+	if !cfg.Cache.StoreUploads || !cfg.Cache.ReleaseProxy {
+		t.Fatalf("vz cache defaults = %+v, want upload storage and release proxy on", cfg.Cache)
 	}
-	if _, err = Parse([]byte(good + "store_uploads = true\n")); err != nil {
-		t.Fatal("enabled upload storage rejected", err)
+	if off, err := Parse([]byte(good + "store_uploads = false\nrelease_proxy = false\n")); err != nil || off.Cache.StoreUploads || off.Cache.ReleaseProxy {
+		t.Fatalf("explicit off not kept: %v", err)
 	}
-	if cfg.Cache.ReleaseProxy {
-		t.Fatal("release interception must be opt-in")
+	if bare, err := Parse([]byte(Example)); err != nil || !bare.Cache.Enabled || !bare.Cache.ReleaseProxy || !bare.Cache.StoreUploads || bare.Cache.MaxGB != 20 {
+		t.Fatalf("omitted [cache] should enable every vz cache feature: %v", err)
 	}
-	if _, err = Parse([]byte(good + "release_proxy = true\n")); err != nil {
-		t.Fatal("enabled release proxy rejected", err)
+	if disabled, err := Parse([]byte(Example + "\n[cache]\nenabled = false\n")); err != nil || disabled.Cache.Enabled || disabled.Cache.ReleaseProxy || disabled.Cache.StoreUploads {
+		t.Fatalf("disabled cache kept features on: %v", err)
+	}
+	if hcs, err := Parse([]byte(hcsExample)); err != nil || !hcs.Cache.Enabled || !hcs.Cache.ReleaseProxy || hcs.Cache.StoreUploads {
+		t.Fatalf("HCS defaults must leave unvalidated upload storage off: %v", err)
 	}
 	for _, bad := range []Cache{{ReleaseProxy: true}, {StoreUploads: true}, {Enabled: true, GuestHost: "not-an-ip", Listen: "0.0.0.0:0", MaxGB: 4, MaxObjectMB: 512}, {Enabled: true, GuestHost: "192.168.64.1", Listen: "bad", MaxGB: 4, MaxObjectMB: 512}, {Enabled: true, GuestHost: "192.168.64.1", Listen: "0.0.0.0:0", MaxGB: 4, MaxObjectMB: 8192}} {
 		cfg.Cache = bad

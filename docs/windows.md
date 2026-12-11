@@ -5,7 +5,8 @@ Linux GPU guests use [Crosvm](crosvm.md). This page covers shared cache and logi
 
 ## Transparent caching
 
-Enable the same optional download accelerator as on macOS:
+The download accelerator is on by default, as on macOS, with upload storage
+off. The equivalent explicit settings:
 
 ```toml
 [cache]
@@ -31,8 +32,8 @@ the guest's own cache endpoint so Windows retains default revocation checks.
 Nothing is installed into the host or baseline. Cache settings/capabilities
 travel on the provider's command stdin and are excluded from diagnostics. Workflow cache keys,
 metadata and upstream authorization stay on GitHub. `store_uploads` would route
-saves through the host relay; it is not yet validated on Windows hosts, so leave
-it off. Cache setup failure removes the
+saves through the host relay; it is not yet validated on Windows hosts, so it
+defaults off whenever a non-vz provider is configured. Cache setup failure removes the
 partial adapter before normal runner startup. A lost host service falls back
 upstream with the same limits documented for macOS; an in-flight transfer can
 still fail and depend on caller retries.

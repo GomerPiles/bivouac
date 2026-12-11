@@ -27,6 +27,11 @@ type poller struct {
 	// assigned are run IDs the scale set assigned to us and not yet started.
 	assigned     map[int64]bool
 	cleanupSwept map[string]bool
+	// unserved counts assigned jobs the last converge left without a guest.
+	// Each wake (a change that may free capacity) retries them during the
+	// long poll; see serveUnserved.
+	unserved int
+	wake     chan struct{}
 }
 
 func (m *Manager) startPollers(ctx context.Context) {
@@ -37,7 +42,7 @@ func (m *Manager) startPollers(ctx context.Context) {
 			continue
 		}
 		pctx, cancel := context.WithCancel(ctx)
-		p := &poller{name: name, cancel: cancel, done: make(chan struct{}), assigned: map[int64]bool{}}
+		p := &poller{name: name, cancel: cancel, done: make(chan struct{}), assigned: map[int64]bool{}, wake: make(chan struct{}, 1)}
 		m.pollers[name] = p
 		go m.poll(pctx, p)
 	}
@@ -117,6 +122,7 @@ func (m *Manager) pollSession(ctx context.Context, p *poller, scaleSet string) (
 	defer func() { _ = sess.Close(context.WithoutCancel(ctx)) }()
 	log.Info("polling scale set", "id", id)
 	p.sweep = !m.o.NoSweep
+	p.unserved = 0 // demand comes from this session's statistics
 
 	var lastStats *github.Statistics
 	if st := sess.Statistics(); st != nil {
@@ -133,7 +139,7 @@ func (m *Manager) pollSession(ctx context.Context, p *poller, scaleSet string) (
 		pollCtx, cancelPoll := context.WithTimeout(ctx, pollBound)
 		started := time.Now()
 		log.Info("scale set poll", "capacity", capacity, "last_message_id", lastID)
-		msg, err := sess.Poll(pollCtx, lastID, capacity)
+		msg, err := m.awaitPoll(ctx, pollCtx, sess, p, id, lastID, capacity)
 		cancelPoll()
 		result := "empty"
 		if err != nil {
@@ -168,6 +174,73 @@ func (m *Manager) pollSession(ctx context.Context, p *poller, scaleSet string) (
 			return healthy, err
 		}
 		lastID = msg.MessageID
+	}
+}
+
+// awaitPoll runs one long poll. Until it returns, each wake retries assigned
+// jobs that converge left without a guest, so they need not wait for the next
+// poll result. A ready poll result takes precedence over a wake.
+func (m *Manager) awaitPoll(ctx, pollCtx context.Context, sess github.Session, p *poller, scaleSetID, lastID, capacity int) (*github.Message, error) {
+	type result struct {
+		msg *github.Message
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		msg, err := sess.Poll(pollCtx, lastID, capacity)
+		done <- result{msg, err}
+	}()
+	for {
+		select {
+		case r := <-done:
+			return r.msg, r.err
+		case <-p.wake:
+			polled := func() bool { return len(done) > 0 }
+			if !polled() {
+				m.serveUnserved(ctx, p, scaleSetID, polled)
+			}
+		}
+	}
+}
+
+// serveUnserved launches a pending sweep and guests for the assigned jobs
+// the last converge left without one, as capacity allows. It only launches,
+// and only for that count: acquisition, retirement, and any change in demand
+// (a guest or sweep that went away, whether or not it ran a job) wait for
+// poll results. Cached statistics would count a job again once its finished
+// guest's record is gone. After a launch failure it leaves the jobs to the
+// next poll result rather than retry in step with each failed teardown.
+// polled reports a poll result ready to supersede the saved count; it is
+// checked after the capacity check, which can block, and before each launch.
+func (m *Manager) serveUnserved(ctx context.Context, p *poller, scaleSetID int, polled func() bool) {
+	if ctx.Err() != nil || (p.unserved == 0 && !p.sweep) {
+		return
+	}
+	m.mu.Lock()
+	retry := m.launchRetry[p.name]
+	m.mu.Unlock()
+	if time.Now().Before(retry) {
+		return
+	}
+	log := m.o.Log.With("provider", p.name)
+	capacity, _ := m.capacity(ctx, p.name)
+	if p.sweep && capacity > 0 && !polled() {
+		if m.startSweep(ctx, p, scaleSetID) {
+			capacity--
+		}
+	}
+	if m.sweeping(p) {
+		return
+	}
+	for p.unserved > 0 && capacity > 0 && !polled() {
+		inst, err := m.launch(ctx, p.name, scaleSetID, false)
+		if err != nil {
+			log.Error("launch", "error", err)
+			return
+		}
+		p.unserved--
+		capacity--
+		log.Info("launching guest for assigned job", "instance", inst.ID, "name", inst.Name, "unserved", p.unserved, "trigger", "capacity")
 	}
 }
 
@@ -276,6 +349,7 @@ func (m *Manager) converge(ctx context.Context, sess github.Session, p *poller, 
 			log.Info("acquired jobs", "requested", len(ids), "acquired", len(got))
 		}
 	}
+	p.unserved = 0
 	if stats == nil {
 		return
 	}
@@ -302,22 +376,10 @@ func (m *Manager) converge(ctx context.Context, sess github.Session, p *poller, 
 		have++
 		capacity--
 	}
+	// A waiting sweep counts as a guest, as in have.
+	p.unserved = max(0, want-have)
 	if p.sweep && capacity > 0 {
-		sweeping := false
-		for _, inst := range active {
-			if inst.Sweep && inst.Job == nil && inst.Phase != state.PhaseDeregistering {
-				sweeping = true
-			}
-		}
-		if !sweeping {
-			inst, err := m.launch(ctx, p.name, scaleSetID, true)
-			if err != nil {
-				log.Error("launch sweep", "error", err)
-			} else {
-				log.Info("launching sweep runner for jobs routed by label", "instance", inst.ID, "name", inst.Name)
-				p.sweep = false
-			}
-		}
+		m.startSweep(ctx, p, scaleSetID)
 	}
 	// Retire idle non-sweep runners the scale set no longer has jobs for.
 	waiting := stats.TotalAssignedJobs - stats.TotalRunningJobs
@@ -354,6 +416,26 @@ func (m *Manager) converge(ctx context.Context, sess github.Session, p *poller, 
 	}
 }
 
+// startSweep launches the pending sweep runner unless one is still waiting
+// for a job. The sweep counts as the guest for one unserved assigned job.
+func (m *Manager) startSweep(ctx context.Context, p *poller, scaleSetID int) bool {
+	for _, inst := range m.activeFor(p.name) {
+		if waitingSweep(inst) {
+			return false
+		}
+	}
+	log := m.o.Log.With("provider", p.name)
+	inst, err := m.launch(ctx, p.name, scaleSetID, true)
+	if err != nil {
+		log.Error("launch sweep", "error", err)
+		return false
+	}
+	log.Info("launching sweep runner for jobs routed by label", "instance", inst.ID, "name", inst.Name)
+	p.sweep = false
+	p.unserved = max(0, p.unserved-1)
+	return true
+}
+
 // sweeping reports whether a sweep is pending or a sweep runner is still
 // waiting for a job. Assigned jobs are not served until it ends.
 func (m *Manager) sweeping(p *poller) bool {
@@ -361,9 +443,23 @@ func (m *Manager) sweeping(p *poller) bool {
 		return true
 	}
 	for _, inst := range m.activeFor(p.name) {
-		if inst.Sweep && inst.Job == nil && inst.Phase != state.PhaseDeregistering {
+		if waitingSweep(inst) {
 			return true
 		}
+	}
+	return false
+}
+
+// waitingSweep reports a sweep runner still waiting for a job. Once it runs
+// one, even before the job's identity is known, it no longer holds back
+// assigned guests.
+func waitingSweep(inst *state.Instance) bool {
+	if !inst.Sweep || inst.Job != nil {
+		return false
+	}
+	switch inst.Phase {
+	case state.PhaseCreating, state.PhaseBooting, state.PhaseReady, state.PhaseListening:
+		return true
 	}
 	return false
 }
