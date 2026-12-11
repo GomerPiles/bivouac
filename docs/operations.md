@@ -1239,7 +1239,9 @@ mostly unread evictions does not need a larger `max_gb`.
 blobs pulled from ghcr.io and Docker Hub by Docker in Linux guests. The guest
 adapter restarts Docker with the loopback bridge as its proxy before the
 runner starts; `runner.log` in the guest records the setup time or that pulls
-go upstream. Layers share the cache budget with archives and releases.
+go upstream. If Docker cannot be recovered, the runner does not start. The
+image counters count blob GETs only; registry pings, tokens and manifests pass
+upstream uncounted. Layers share the cache budget with archives and releases.
 Upload storage is validated on macOS guests only; leave it off on a Windows
 host until its guests are validated live. Misses stream as they fill. A service
 outage, or a fill that fails before its first byte, sends the request upstream.
@@ -1375,8 +1377,9 @@ store_uploads = true
   then, and both must finish directly and restore intact.
 - `images` runs on the Linux scale set only and needs `container_images = true`.
   For each of a pinned public image from ghcr.io and one from Docker Hub, it
-  pulls, removes and pulls again: every blob must go through the cache and the
-  repeat must be all local hits. It prints each pull's time and misses. For cold
+  pulls, removes and pulls again: every blob of the pulled platform (its config
+  and each layer) must go through the cache with no bypass, and the repeat must
+  be all local hits. It prints each pull's time and misses. For cold
   misses, first run it against an isolated home whose cache holds neither
   image. Check the guest's `runner.log` line for Docker's setup time. On Linux
   with `container_images`, `outage` also pulls both images before the outage

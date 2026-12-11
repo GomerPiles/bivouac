@@ -2036,7 +2036,7 @@ retries on 503. A change there shows as fewer `relayed` saves or more
 The store and HTTP service use pure Go and portable filesystem/network APIs.
 
 The service owns constant-space numeric request/byte counters for archive
-downloads, the release proxy and container images (registry-host requests),
+downloads, the release proxy and container images (registry blob GETs only),
 both per active guest capability and for the controller session. Hits/misses classify resolved cache GETs; bytes count actual
 response-body bytes accepted by the client writer, including partial ranges.
 Conditional reads can count as hits with zero body bytes. Bypasses and transfer

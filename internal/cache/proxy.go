@@ -275,10 +275,12 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, token, interce
 	request.RequestURI = ""
 	request.Host = u.Host
 	cleanHeaders(request.Header)
-	kind := releaseTransfer
+	kind, counted := releaseTransfer, r.Method == http.MethodGet
 	if registryHost(interceptedHost) {
 		// Registry requests arrive only through a decrypted CONNECT tunnel.
+		// Image counters cover blob GETs alone, not pings, tokens or manifests.
 		kind = imageTransfer
+		_, counted = blobDigest(request)
 		if s.cacheBlob(w, request, token) {
 			return
 		}
@@ -287,7 +289,7 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, token, interce
 	}
 	response, err := s.client.Transport.RoundTrip(request)
 	if err != nil {
-		if r.Method == http.MethodGet {
+		if counted {
 			s.recordTransfer(token, kind, cacheBypass, 0, true)
 		}
 		http.Error(w, "upstream unavailable", http.StatusBadGateway)
@@ -300,7 +302,7 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, token, interce
 	}
 	w.WriteHeader(response.StatusCode)
 	n, copyErr := io.Copy(w, response.Body)
-	if r.Method == http.MethodGet {
+	if counted {
 		s.recordTransfer(token, kind, cacheBypass, n, copyErr != nil || response.StatusCode >= 400)
 	}
 }

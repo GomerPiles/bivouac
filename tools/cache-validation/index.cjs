@@ -185,8 +185,6 @@ async function releases() {
   console.log('Fresh signed release URLs verified: distinct=true');
 }
 const timed = async args => { const start = Date.now(); await child('docker', args); return Date.now() - start; };
-// Pull one image after removing any local copy; report its time and how many
-// of its blobs the cache served as hits and misses.
 // Runs a Docker command whose failure is expected. Resolves with its exit code
 // and whether its bounded stderr reported a missing image; never prints it.
 const quiet = args => new Promise(resolve => {
@@ -196,6 +194,8 @@ const quiet = args => new Promise(resolve => {
   p.on('error', () => resolve({code: -1, missing: false}));
   p.on('close', code => resolve({code, missing: /no such image/i.test(err)}));
 });
+// Pull one image after removing any local copy; report its time and how many
+// of its blobs the cache served as hits and misses.
 async function pull(image, measure = true) {
   await quiet(['image', 'rm', '--force', image]);
   // Only Docker's own "no such image" answer shows the image is gone; the
@@ -204,33 +204,49 @@ async function pull(image, measure = true) {
   check(inspected.code === 1 && inspected.missing, 'image removal');
   const before = measure ? await metrics() : null;
   if (!measure) {
-    // The service is down: count the layers Docker reports downloading.
+    // The service is down: count the layers Docker reports downloading. The
+    // classic store prints "Pull complete" and the containerd store
+    // "Download complete"; either shows a fresh fetch.
     let layers = 0, tail = '';
+    const done = /(?:Pull|Download) complete/g;
     const start = Date.now();
     await child('docker', ['pull', image], process.env, chunk => {
       const text = tail + chunk.toString();
-      layers += (text.match(/Pull complete/g) || []).length - (tail.match(/Pull complete/g) || []).length;
+      layers += (text.match(done) || []).length - (tail.match(done) || []).length;
       tail = text.slice(-32);
     });
     check(layers >= 1, 'no layer fetched');
     return {ms: Date.now() - start, layers};
   }
   const ms = await timed(['pull', '--quiet', image]);
-  const after = await metrics();
-  const c = (field) => after.container_images[field] - before.container_images[field];
-  check(c('failures') === 0, 'container blob transfer failed');
-  return {ms, hits: c('hits'), misses: c('misses')};
+  // The pulled platform's blobs: its config and each layer.
+  let layers = '';
+  await child('docker', ['image', 'inspect', '--format', '{{len .RootFS.Layers}}', image], process.env,
+    chunk => { layers = (layers + chunk.toString()).slice(0, 64); });
+  const blobs = Number.parseInt(layers.trim(), 10) + 1;
+  check(Number.isSafeInteger(blobs) && blobs >= 2, 'image blob count');
+  // The host records a transfer after its last byte, which can trail the pull.
+  const c = (after, field) => after.container_images[field] - before.container_images[field];
+  const deadline = Date.now() + 10000;
+  let after = await metrics();
+  while (c(after, 'hits') + c(after, 'misses') + c(after, 'bypasses') < blobs && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 200));
+    after = await metrics();
+  }
+  check(c(after, 'failures') === 0, 'container blob transfer failed');
+  check(c(after, 'bypasses') === 0, 'container blob bypassed the cache');
+  check(c(after, 'hits') + c(after, 'misses') === blobs, 'container blobs not all served by the cache');
+  return {ms, blobs, hits: c(after, 'hits'), misses: c(after, 'misses')};
 }
-// Pull each image twice. Every blob of every image (a config and at least one
-// layer) must go through the cache, and every repeat must be a local hit.
+// Pull each image twice. Every blob of the pulled platform (its config and
+// each layer) must go through the cache, and every repeat must be a local hit.
 // A cold host cache makes the first pulls misses.
 async function pulls() {
   check(process.platform === 'linux' && images, 'images validation needs a Linux guest with container_images');
   const report = [];
   for (const [i, image] of containerImages.entries()) {
     const first = await pull(image), second = await pull(image);
-    check(first.hits + first.misses >= 2, 'image ' + i + ' blobs not served by the cache');
-    check(second.misses === 0 && second.hits === first.hits + first.misses, 'image ' + i + ' repeat not local');
+    check(second.blobs === first.blobs && second.misses === 0, 'image ' + i + ' repeat not local');
     report.push('image' + i + ': blobs=' + second.hits + ' first_misses=' + first.misses + ' first_ms=' + first.ms + ' repeat_ms=' + second.ms);
   }
   console.log('Container image pulls passed: ' + report.join('; '));

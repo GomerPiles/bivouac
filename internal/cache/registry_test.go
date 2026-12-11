@@ -120,6 +120,15 @@ func TestRegistryBlobsAreCachedByDigestAndAuthorizedUpstream(t *testing.T) {
 			t.Fatalf("unauthorized pull %v served %d %q", pull, code, data)
 		}
 	}
+	// A ping, a token and a manifest pass upstream uncounted.
+	for _, path := range []string{"/v2/", "/token?scope=repository:org/one:pull", "/v2/org/one/manifests/latest"} {
+		req, _ := http.NewRequest(http.MethodGet, "https://ghcr.io"+path, nil)
+		if response, err := client.Do(req); err != nil {
+			t.Fatal(err)
+		} else {
+			_ = response.Body.Close()
+		}
+	}
 	waitSummary(t, service, Summary{Images: Counters{Hits: 3, HitBytes: 33, Misses: 1, MissBytes: 11, Bypasses: 2, Failures: 2}})
 	if count, _, _ := service.store.Stats(); count != 1 {
 		t.Fatalf("layer stored %d times", count)
