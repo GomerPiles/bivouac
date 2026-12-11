@@ -141,18 +141,30 @@ func checkLinuxIdentity(ctx context.Context, exec LinuxExecutor) error {
 // cache and GitHub fails on a stale clock, so readiness fails closed instead.
 const maxClockSkew = 5 * time.Second
 
+// clockSamples bounds retries of a clock probe whose round trip was too slow
+// to decide. A sample taken at an unknown point between before and after is
+// accepted only if it is within maxClockSkew of every such point.
+const clockSamples = 3
+
 func checkLinuxClock(ctx context.Context, exec LinuxExecutor) error {
-	before := time.Now()
-	out, err := exec(ctx, []string{"/usr/bin/date", "+%s%3N"}, nil, 128)
-	after := time.Now()
-	ms, parseErr := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
-	if err != nil || parseErr != nil {
-		return errors.New("cannot read the Linux guest clock")
+	for range clockSamples {
+		before := time.Now()
+		out, err := exec(ctx, []string{"/usr/bin/date", "+%s%3N"}, nil, 128)
+		after := time.Now()
+		ms, parseErr := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+		if err != nil || parseErr != nil {
+			return errors.New("cannot read the Linux guest clock")
+		}
+		guest := time.UnixMilli(ms)
+		if !guest.Before(after.Add(-maxClockSkew)) && !guest.After(before.Add(maxClockSkew)) {
+			return nil
+		}
+		// Off by more than the skew plus the round trip is decided either way.
+		if guest.Before(before.Add(-maxClockSkew)) || guest.After(after.Add(maxClockSkew)) {
+			break
+		}
 	}
-	if guest := time.UnixMilli(ms); guest.Before(before.Add(-maxClockSkew)) || guest.After(after.Add(maxClockSkew)) {
-		return errors.New("linux guest clock differs from the host's by more than 5 s")
-	}
-	return nil
+	return errors.New("linux guest clock differs from the host's by more than 5 s")
 }
 
 // PrepareLinuxGuest verifies identity, pins the helper before execution and

@@ -478,3 +478,21 @@ func TestLinuxIsolationAndRecordAdmissionBeforeMutations(t *testing.T) {
 		t.Fatal("refused start mutated runtime")
 	}
 }
+
+func TestLinuxClockAccountsForProbeRoundTrip(t *testing.T) {
+	// The guest samples its clock at the end of a slow probe; the reply time
+	// would hide skew beyond the bound if only the request time were used.
+	probe := func(offset time.Duration) LinuxExecutor {
+		return func(context.Context, []string, io.Reader, int) ([]byte, error) {
+			entered := time.Now()
+			time.Sleep(350 * time.Millisecond)
+			return []byte(strconv.FormatInt(entered.Add(offset).UnixMilli(), 10) + "\n"), nil
+		}
+	}
+	if err := checkLinuxClock(t.Context(), probe(-4900*time.Millisecond)); err == nil {
+		t.Fatal("guest clock more than 5 s behind at sampling accepted")
+	}
+	if err := checkLinuxClock(t.Context(), probe(time.Second)); err != nil {
+		t.Fatal("slow probe of a close clock refused:", err)
+	}
+}

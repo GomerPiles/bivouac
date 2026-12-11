@@ -37,7 +37,7 @@ func TestHostClockOnTheKernelCommandLine(t *testing.T) {
 			t.Fatal("invalid launch command line accepted:", name)
 		}
 	}
-	for name, cmdline := range map[string]string{"none": pinned, "not-last": booted + " init=/bin/sh"} {
+	for name, cmdline := range map[string]string{"none": pinned, "not-last": booted + " init=/bin/sh", "return": booted + "\rinit=/bin/sh", "spaced": booted + " "} {
 		if _, ok := PinnedCommandLine(cmdline); ok {
 			t.Fatal("launch command line without a final host clock accepted:", name)
 		}

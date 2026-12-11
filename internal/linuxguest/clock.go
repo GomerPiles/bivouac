@@ -24,7 +24,7 @@ func PinnedCommandLine(booted string) (string, bool) {
 	if !found || strings.Contains(pinned, clockWord) {
 		return "", false
 	}
-	if _, ok, err := hostClock(clockWord + word); err != nil || !ok || strings.ContainsAny(word, " \t\n") {
+	if _, ok, err := hostClock(clockWord + word); err != nil || !ok || !clockDigits(word) {
 		return "", false
 	}
 	return pinned, true
@@ -52,7 +52,7 @@ func hostClock(cmdline string) (time.Time, bool, error) {
 		return time.Time{}, false, nil
 	}
 	ms, err := strconv.ParseInt(found[0], 10, 64)
-	if len(found) != 1 || err != nil || len(found[0]) > 16 || found[0][0] == '+' || found[0][0] == '-' {
+	if len(found) != 1 || err != nil || !clockDigits(found[0]) {
 		return time.Time{}, false, errors.New("invalid host clock on the kernel command line")
 	}
 	t := time.UnixMilli(ms).UTC()
@@ -60,4 +60,17 @@ func hostClock(cmdline string) (time.Time, bool, error) {
 		return time.Time{}, false, errors.New("implausible host clock on the kernel command line")
 	}
 	return t, true, nil
+}
+
+// clockDigits accepts 1..16 ASCII digits and nothing else.
+func clockDigits(value string) bool {
+	if len(value) == 0 || len(value) > 16 {
+		return false
+	}
+	for _, c := range []byte(value) {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
