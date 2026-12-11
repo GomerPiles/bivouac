@@ -13,11 +13,36 @@ function Read-PolicyDword([string]$Path,[string]$Name,[int]$Expected) {
 }
 
 function Get-FixedRoots {
+ # Lettered fixed volumes are the drives jobs use. Unlettered ones (the
+ # recovery partition) have no path a job can reach and are not excluded.
  foreach($volume in @(Get-CimInstance Win32_Volume -Filter 'DriveType = 3')){
-  if($volume.DriveLetter -match '^[A-Z]:$'){ $volume.DriveLetter+'\';continue }
-  if($volume.DeviceID -match '^\\\\\?\\Volume\{[0-9a-f-]{36}\}\\$'){ $volume.DeviceID;continue }
-  throw 'fixed volume has no usable root'
+  if($volume.DriveLetter -match '^[A-Z]:$'){ $volume.DriveLetter+'\' }
  }
+}
+
+function New-ExclusionProbe([string]$Root) {
+ # MpCmdRun checks only an existing path, so create a factory-owned file.
+ $path=$Root+'bivouac-exclusion-check.tmp'
+ [IO.File]::WriteAllBytes($path,[byte[]]@())
+ return $path
+}
+
+function Invoke-ExclusionCheck([string]$Tool,[string]$Path) {
+ $ErrorActionPreference='Continue'
+ $global:LASTEXITCODE=$null
+ $lines=@(& $Tool @('-CheckExclusion','-Path',$Path) 2>&1 | ForEach-Object {[string]$_})
+ $code=if($null -eq $LASTEXITCODE){-1}else{[int]$LASTEXITCODE}
+ return @{exit=$code;lines=$lines}
+}
+
+function Test-DefenderExclusion([string]$Tool,[string]$Root) {
+ # Only the exit code and a fixed-pattern verdict leave this function.
+ $path=New-ExclusionProbe $Root
+ try{$result=Invoke-ExclusionCheck $Tool $path}
+ finally{Remove-Item -Force -LiteralPath $path -ErrorAction SilentlyContinue}
+ $excluded=$result.exit -eq 0 -and @($result.lines | Where-Object {$_ -match '\bis excluded\b'}).Count -gt 0 -and
+  @($result.lines | Where-Object {$_ -match '\bis not excluded\b'}).Count -eq 0
+ return @{exit=$result.exit;excluded=$excluded}
 }
 
 function Get-DefenderTool([string]$Version) {
@@ -125,11 +150,10 @@ function Read-DefenderPolicy([string]$Mode,[bool]$Apply,[bool]$OfflineTamperWrit
  }
  $tool=Get-DefenderTool $status.AMProductVersion
  $checks=@(foreach($root in $roots){
-  # A stable representative descendant avoids accepting an exclusion for
-  # only the root itself. It does not require modifying the volume.
-  $exit=Invoke-ImageTool $tool @('-CheckExclusion','-Path',($root+'bivouac-exclusion-check.tmp'))
+  # A descendant file avoids accepting an exclusion for only the root itself.
+  $check=Test-DefenderExclusion $tool $root
   $listed=@($prefs.ExclusionPath | Where-Object {$_ -and $_.TrimEnd('\') -ieq $root.TrimEnd('\')}).Count -gt 0
-  @{root_listed=$listed;check_exit=$exit}
+  @{root_listed=$listed;check_exit=$check.exit;excluded=$check.excluded}
  })
  $minute=$null
  $schedule=Read-Optional $prefs 'SignatureScheduleTime'

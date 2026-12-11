@@ -169,7 +169,7 @@ func TestFactoryAgentConversation(t *testing.T) {
 			stages = append(stages, action)
 			cp := first
 			facts := policyObservation{
-				Defender:   &defenderObservation{Requested: &defenderRequested{}, Effective: &defenderEffective{}, FixedVolumes: 1, Exclusions: []exclusionObservation{{RootListed: true}}},
+				Defender:   &defenderObservation{Requested: &defenderRequested{}, Effective: &defenderEffective{}, FixedVolumes: 1, Exclusions: []exclusionObservation{{RootListed: true, Excluded: true}}},
 				Background: &backgroundObservation{SearchStopped: true, SearchDisabled: true, HighPerformance: true, UTC: true},
 			}
 			protected, live := false, uint32(4)

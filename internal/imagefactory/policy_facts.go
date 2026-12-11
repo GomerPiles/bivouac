@@ -49,6 +49,7 @@ type defenderEffective struct {
 type exclusionObservation struct {
 	RootListed bool  `json:"root_listed"`
 	CheckExit  int32 `json:"check_exit"`
+	Excluded   bool  `json:"excluded"`
 }
 
 type policyReadback struct {

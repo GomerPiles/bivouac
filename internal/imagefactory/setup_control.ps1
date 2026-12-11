@@ -43,7 +43,7 @@ try{
    if($journal.boot -ne $boot -or $data.boot -ne $boot -or $journal.reboots -ne 0){exit 40}
    Require-FactoryAutologon $data
    $facts=Read-FactoryPolicy $data.defender $true ($data.offline_tamper_written -eq $true)
-   if(@($facts.defender.exclusions | Where-Object {!$_.root_listed -or $_.check_exit -ne 0}).Count){
+   if(@($facts.defender.exclusions | Where-Object {!$_.root_listed -or $_.check_exit -ne 0 -or !$_.excluded}).Count){
     Save-SetupFailure $journal 60
     Write-SetupResult @{facts=$facts}
     exit 60
@@ -93,7 +93,7 @@ try{
    if($journal.boot -ne $boot -or $data.boot -ne $boot){exit 40}
    Require-FactoryAutologon $data
    $facts=Read-FactoryPolicy $data.defender $false ($data.offline_tamper_written -eq $true)
-   if(@($facts.defender.exclusions | Where-Object {!$_.root_listed -or $_.check_exit -ne 0}).Count){
+   if(@($facts.defender.exclusions | Where-Object {!$_.root_listed -or $_.check_exit -ne 0 -or !$_.excluded}).Count){
     Save-SetupFailure $journal 60
     Write-SetupResult @{facts=$facts}
     exit 60

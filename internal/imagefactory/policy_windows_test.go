@@ -29,14 +29,15 @@ func TestDefenderPolicyObservations(t *testing.T) {
 			input, _ := json.Marshal(map[string]any{"mode": tc.mode, "tamper": tc.tamper, "apply": tc.apply, "missing": tc.uncovered, "fail": tc.failB, "written": tc.written, "live": tc.live})
 			script := guestDefender + `
 $d=[Console]::In.ReadToEnd() | ConvertFrom-Json
-$script:roots=@('C:\','\\?\Volume{00112233-4455-6677-8899-aabbccddeeff}\')
+$script:roots=@('C:\','D:\')
 $script:added=0
 $script:scanWrites=0
 $script:scheduledDisabled=(!$d.apply -and $d.written -and !$d.tamper)
 function Get-CimInstance($Class,$Filter){
  if($Class -ne 'Win32_Volume' -or $Filter -ne 'DriveType = 3'){throw 'volume selector'}
  [pscustomobject]@{DriveLetter='C:'}
- [pscustomobject]@{DeviceID=$script:roots[1]}
+ [pscustomobject]@{DriveLetter='D:'}
+ [pscustomobject]@{DriveLetter=$null;DeviceID='\\?\Volume{00112233-4455-6677-8899-aabbccddeeff}\'}
 }
 function Add-MpPreference($ExclusionPath,$ErrorAction){
  if($ExclusionPath -notin $script:roots){throw 'wrong root'}
@@ -70,10 +71,12 @@ function Get-ScheduledTask {
 function Disable-ScheduledTask {param([Parameter(ValueFromPipeline)]$Task) process{$script:scheduledDisabled=$true}}
 function Get-DefenderTool($Version){'fixture'}
 function Get-WinEvent($FilterHashtable){if($FilterHashtable.Id -eq 5013){1;2}}
-function Invoke-ImageTool($Tool,$Arguments){
- if($Arguments[0] -cne '-CheckExclusion' -or $Arguments[1] -cne '-Path' -or $Arguments[2] -notlike '*bivouac-exclusion-check.tmp'){throw 'wrong exclusion check'}
- if($d.missing -and !$Arguments[2].StartsWith('C:')){return 1}
- return 0
+function New-ExclusionProbe($Root){$Root+'bivouac-exclusion-check.tmp'}
+function Remove-Item {}
+function Invoke-ExclusionCheck($Tool,$Path){
+ if($Tool -cne 'fixture' -or $Path -notlike '?:\bivouac-exclusion-check.tmp'){throw 'wrong exclusion check'}
+ if($d.missing -and !$Path.StartsWith('C:')){return @{exit=0;lines=@("$Path is not excluded from scanning")}}
+ return @{exit=0;lines=@("$Path is excluded from scanning")}
 }
 $facts=Read-DefenderPolicy $d.mode $d.apply $d.written
 [Console]::Out.Write((@{facts=$facts;adds=$script:added;scanWrites=$script:scanWrites}|ConvertTo-Json -Compress -Depth 6))

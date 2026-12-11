@@ -138,7 +138,7 @@ func (c setupCheckpoint) sameBoot(prior setupCheckpoint) bool {
 func (d *defenderObservation) uncovered() uint32 {
 	missing := d.FixedVolumes
 	for _, e := range d.Exclusions {
-		if e.RootListed && e.CheckExit == 0 {
+		if e.RootListed && e.CheckExit == 0 && e.Excluded {
 			missing--
 		}
 	}
