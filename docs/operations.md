@@ -1374,13 +1374,13 @@ store_uploads = true
   logs two `cache upload relayed` lines. At least one save must still be open
   then, and both must finish directly and restore intact.
 - `images` runs on the Linux scale set only and needs `container_images = true`.
-  It pulls a pinned public image from ghcr.io and one from Docker Hub, removes
-  them and pulls them again: every blob must go through the cache and every
-  repeat must be a local hit. It prints both pulls' times. For a cold miss,
-  first run it against an isolated home whose cache holds neither image. Also
-  check the guest's `runner.log` line for Docker's setup time, and run it with
-  the isolated controller stopped mid-job (as for `outage`): pulls must still
-  finish directly.
+  For each of a pinned public image from ghcr.io and one from Docker Hub, it
+  pulls, removes and pulls again: every blob must go through the cache and the
+  repeat must be all local hits. It prints each pull's time and misses. For cold
+  misses, first run it against an isolated home whose cache holds neither
+  image. Check the guest's `runner.log` line for Docker's setup time. On Linux
+  with `container_images`, `outage` also pulls both images before the outage
+  and again after it, directly.
 - `fallback` expects caching disabled.
 - Every mode checks release downloads through fresh signed URLs.
 

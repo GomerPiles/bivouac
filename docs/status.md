@@ -437,12 +437,14 @@ private releases, and GHES; tools with their own trust stores need setup.
 Container image blobs (`cache.container_images`, ghcr.io and Docker Hub, by
 digest) are implemented for Linux guests' Docker daemons with unit coverage
 only: not yet run in a guest, so the Docker restart, its trust of the guest
-root, the registries' redirect hosts and the setup time are unverified.
+root, the registries' redirect hosts and the setup time are unverified. Docker
+Hub storage hosts other than its CloudFront and Cloudflare origins are not
+cached (those pulls go upstream).
 
 Eviction ranks idle objects by reuse, size and recency (unit coverage only).
 At 10 GiB, a production session evicted about 10 GiB, nearly all saves never
-restored; replaying three weeks of logged requests, misses were first fetches
-under either policy.
+restored. Three weeks of logs show 8 local misses: 4 first fetches and 4
+saves evicted before a late restore; in replay the ranking keeps 2 of those.
 
 Categorized store, fill and delivery diagnostics passed isolated Windows-host
 jobs; object labels and in-flight SSH loss reports are covered by tests only.

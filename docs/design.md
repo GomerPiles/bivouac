@@ -1847,15 +1847,17 @@ to 4096 objects, including fills.
 Eviction ranks idle objects by reuse (greedy-dual size-frequency with aging).
 A fill or save, and each read, adds `1 + 16 MiB/size` to an object's priority,
 on top of the store's floor at its last use; each capacity eviction raises the
-floor to the evicted priority, so objects that stop being read age out. Objects
-used within the last hour are evicted last, by last use, so a save stays until
-later jobs of its run restore it. Objects whose file is missing go first.
-Reads and priority persist in each descriptor, which is replaced atomically.
-Replaying three weeks of production request logs at 10 GiB, last-use eviction
-already missed only on first fetches (8 of 1,649 requests); most evicted bytes
-were saves never restored. In replay the ranking removed two of those misses
-and kept a frequently pulled image set through bursts of unread saves, without
-a larger budget.
+floor to the evicted priority, so objects that stop being read age out; the
+floor is persisted. Objects used within the last hour are evicted last, by last
+use, so a save stays until later jobs of its run restore it; only the newest
+half of the budget is protected this way, so a burst of new objects cannot
+evict everything read often. Objects whose file is missing go first. Reads and
+priority persist in each descriptor, replaced by rename (atomic on Unix; on
+Windows a crash can lose a descriptor and so its object). In three weeks of
+production logs at 10 GiB, 8 of 1,649 cached reads missed: 4 first fetches and
+4 saves evicted before a restore about 41 hours later. Replaying those requests,
+the ranking kept 2 of the 4 saves and kept a frequently pulled image set
+through bursts of unread saves, without a larger budget.
 Interrupted or corrupt objects are discarded. Archives are never
 extracted on the host, and no host directory is shared with a guest.
 
@@ -1960,16 +1962,20 @@ blobs. Grants carry it only for Linux guests (vz and Crosvm), whose adapter
 gives Docker the guest bridge as its HTTPS proxy in a systemd drop-in and
 restarts it before the runner starts; the daemon then trusts the root that
 cache setup put in the system bundle. If that fails, the drop-in is removed and
-pulls go direct. For these grants the host also decrypts `ghcr.io` and
+Docker restarted under a separate deadline, so pulls go direct; if even that
+fails the runner log says Docker is unavailable. For these grants the host also decrypts `ghcr.io` and
 `registry-1.docker.io`; other grants keep them opaque. Only plain blob GETs
 (`/v2/<name>/blobs/sha256:<hex>`) are candidates. Each one, hit or miss,
-first sends an upstream HEAD with the guest's own registry credentials and needs
-a 200 with a length (and a matching `Docker-Content-Digest`, if present), so a
-guest gets stored bytes only for a repository its credentials can pull. Blobs
-are keyed by digest alone and shared across repositories and registries. A
-fill follows the registry's redirect only to its storage hosts (Go drops the
-credential across hosts), resumes without If-Match, and commits only bytes
-whose SHA-256 is the digest; the guest that started it receives the stream and
+first sends the registry a HEAD with the guest's own registry credentials and
+needs the registry itself (no redirect) to answer 200 with a length and a
+`Docker-Content-Digest` naming the digest, so a guest gets stored bytes only
+for a repository its credentials can pull. Blobs are keyed by digest alone and
+shared across repositories and registries. A fill follows the registry's
+redirect only to fixed storage origins (`pkg-containers.githubusercontent.com`
+and Docker Hub's CloudFront and Cloudflare hosts); Go drops the credential
+across hosts and no hop sends a Referer. Any other storage host fails the fill
+before its first byte, which sends the pull upstream. A fill resumes without
+If-Match and commits only bytes whose SHA-256 is the digest; the guest that started it receives the stream and
 its engine verifies the digest, as for a direct pull. Manifests, tags, token
 endpoints and all other requests pass upstream uncached. Docker's
 `registry-mirrors` reaches only Docker Hub, and containerd `hosts.toml` is not
