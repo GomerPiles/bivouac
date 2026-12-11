@@ -20,6 +20,12 @@ import (
 
 func proxyFixture(t *testing.T, handler http.Handler) (*Service, *http.Client, Bootstrap) {
 	t.Helper()
+	return proxyFixtureWith(t, handler, func(*Service) {})
+}
+
+// proxyFixtureWith runs enable after the release proxy and before the grant.
+func proxyFixtureWith(t *testing.T, handler http.Handler, enable func(*Service)) (*Service, *http.Client, Bootstrap) {
+	t.Helper()
 	backend := httptest.NewTLSServer(handler)
 	t.Cleanup(backend.Close)
 	service, bootstrap, _ := testService(t, backend)
@@ -31,7 +37,8 @@ func proxyFixture(t *testing.T, handler http.Handler) (*Service, *http.Client, B
 	transport.Proxy = nil
 	service.client = &http.Client{Transport: transport, Timeout: time.Minute}
 	service.EnableReleaseProxy()
-	data, err := service.Issue("guest", GrantCapabilities{ReleaseProxy: true})
+	enable(service)
+	data, err := service.Issue("guest", GrantCapabilities{ReleaseProxy: true, ContainerImages: true})
 	if err != nil || json.Unmarshal(data, &bootstrap) != nil {
 		t.Fatal("proxy fixture grant unavailable")
 	}

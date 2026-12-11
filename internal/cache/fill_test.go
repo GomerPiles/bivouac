@@ -321,7 +321,7 @@ func TestFillIdleExcludesDestinationWrites(t *testing.T) {
 	})}
 	req, _ := http.NewRequest(http.MethodGet, "https://example.invalid/object", nil)
 	out := &slowFillWriter{}
-	err := s.download(req, "object", `"id"`, 10, func(*http.Response) error { return nil }, out)
+	err := s.download(req, "object", `"id"`, 10, func(*http.Response) error { return nil }, out, nil)
 	if err != nil || out.data.String() != strings.Repeat("x", 10) || attempts.Load() != 1 {
 		t.Fatalf("healthy upstream with slow writer: attempts=%d bytes=%d error=%v", attempts.Load(), out.data.Len(), err)
 	}

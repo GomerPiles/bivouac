@@ -43,14 +43,16 @@ type Config struct {
 
 // Cache configures the optional guest download accelerator. No credentials.
 type Cache struct {
-	MaxConnections int    `toml:"max_connections"`
-	Enabled        bool   `toml:"enabled"`
-	ReleaseProxy   bool   `toml:"release_proxy"`
-	StoreUploads   bool   `toml:"store_uploads"`
-	Listen         string `toml:"listen"`
-	GuestHost      string `toml:"guest_host"`
-	MaxGB          int64  `toml:"max_gb"`
-	MaxObjectMB    int64  `toml:"max_object_mb"`
+	MaxConnections int  `toml:"max_connections"`
+	Enabled        bool `toml:"enabled"`
+	ReleaseProxy   bool `toml:"release_proxy"`
+	// ContainerImages caches registry blobs pulled by guest container engines.
+	ContainerImages bool   `toml:"container_images"`
+	StoreUploads    bool   `toml:"store_uploads"`
+	Listen          string `toml:"listen"`
+	GuestHost       string `toml:"guest_host"`
+	MaxGB           int64  `toml:"max_gb"`
+	MaxObjectMB     int64  `toml:"max_object_mb"`
 }
 
 // GitHub names the App and where runners register.
@@ -429,6 +431,9 @@ func (c *Config) Validate() error {
 	var errs []error
 	if c.Cache.ReleaseProxy && !c.Cache.Enabled {
 		errs = append(errs, errors.New("cache.release_proxy requires cache.enabled"))
+	}
+	if c.Cache.ContainerImages && !c.Cache.ReleaseProxy {
+		errs = append(errs, errors.New("cache.container_images requires cache.release_proxy"))
 	}
 	if c.Cache.StoreUploads && !c.Cache.Enabled {
 		errs = append(errs, errors.New("cache.store_uploads requires cache.enabled"))

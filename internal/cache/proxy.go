@@ -25,13 +25,17 @@ import (
 	"time"
 )
 
-// Only these hosts are decrypted. Other public destinations use opaque tunnels.
-// The guest root's name constraints permit exactly these DNS names.
+// Only these hosts are decrypted: release hosts for every release-proxy grant,
+// registry hosts only for grants with container images. Other public
+// destinations use opaque tunnels. The guest root's name constraints permit
+// exactly these DNS names.
 func interceptedHosts() []string {
-	return []string{"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}
+	return append([]string{"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}, registryHosts()...)
 }
 
-func releaseHost(host string) bool { return slices.Contains(interceptedHosts(), host) }
+func releaseHost(host string) bool {
+	return slices.Contains(interceptedHosts(), host) && !registryHost(host)
+}
 
 type releaseProxy struct {
 	// enabled may be set after Serve starts; handlers read it concurrently.
@@ -123,7 +127,7 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var upstream net.Conn
-	if !releaseHost(host) {
+	if !releaseHost(host) && (!registryHost(host) || !s.imagesAuthorized(token)) {
 		// Use the same public-only DNS policy as the cache client; no host LAN access.
 		transport := upstreamTransport(s.client)
 		upstream, err = transport.DialContext(r.Context(), "tcp", net.JoinHostPort(host, port))
@@ -151,7 +155,7 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request) {
 			count++
 		}
 	}
-	if !valid || !g.releaseProxy || !s.proxy.enabled.Load() || time.Now().After(g.expires) || count >= 32 {
+	if !valid || !g.releaseProxy || !s.proxy.enabled.Load() || time.Now().After(g.expires) || count >= 32 || upstream == nil && registryHost(host) && !g.containerImages {
 		s.mu.Unlock()
 		_, _ = buffer.WriteString("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
 		_ = buffer.Flush()
@@ -266,13 +270,20 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, token, interce
 	request.RequestURI = ""
 	request.Host = u.Host
 	cleanHeaders(request.Header)
-	if s.cacheRelease(w, request, token) {
+	kind := releaseTransfer
+	if registryHost(interceptedHost) {
+		// Registry requests arrive only through a decrypted CONNECT tunnel.
+		kind = imageTransfer
+		if s.cacheBlob(w, request, token) {
+			return
+		}
+	} else if s.cacheRelease(w, request, token) {
 		return
 	}
 	response, err := s.client.Transport.RoundTrip(request)
 	if err != nil {
 		if r.Method == http.MethodGet {
-			s.recordTransfer(token, true, cacheBypass, 0, true)
+			s.recordTransfer(token, kind, cacheBypass, 0, true)
 		}
 		http.Error(w, "upstream unavailable", http.StatusBadGateway)
 		return
@@ -285,7 +296,7 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, token, interce
 	w.WriteHeader(response.StatusCode)
 	n, copyErr := io.Copy(w, response.Body)
 	if r.Method == http.MethodGet {
-		s.recordTransfer(token, true, cacheBypass, n, copyErr != nil || response.StatusCode >= 400)
+		s.recordTransfer(token, kind, cacheBypass, n, copyErr != nil || response.StatusCode >= 400)
 	}
 }
 
@@ -364,12 +375,28 @@ func (s *Service) cacheRelease(w http.ResponseWriter, r *http.Request, token str
 				return &fault{reason: "upstream_identity_or_policy", status: fetched.StatusCode}
 			}
 			return nil
-		}, tee)
+		}, tee, nil)
 		if err == nil && tee.storeErr != nil {
 			err = tee.storeErr
 		}
 		return err
 	})
+	return s.finishObject(w, r, token, releaseTransfer, label, size, func() {
+		// Preserve the caller-visible response metadata; no header/URL is persisted.
+		for key, values := range response.Header {
+			w.Header()[key] = values
+		}
+	}, object, hit, err, tee)
+}
+
+// finishObject completes a proxied cache read once the store has returned:
+// it accounts for a streamed fill, or serves the stored object. It reports
+// false when the request must go upstream instead.
+func (s *Service) finishObject(w http.ResponseWriter, r *http.Request, token string, kind transferKind, label string, size int64, headers func(), object *Object, hit bool, err error, tee *streamTee) bool {
+	name, bypass := "github_release", "release cache bypass"
+	if kind == imageTransfer {
+		name, bypass = "container_blob", "registry cache bypass"
+	}
 	if tee.started() {
 		// The response is committed: a failed fill ends it early, as a failed
 		// direct download would.
@@ -379,32 +406,29 @@ func (s *Service) cacheRelease(w http.ResponseWriter, r *http.Request, token str
 		delivered := tee.delivered
 		if err != nil {
 			reason, status := failureDetails(err)
-			s.log.Warn("cache fill unavailable", "kind", "github_release", "object", label, "reason", reason, "status", status, "bytes", size, "delivered_bytes", delivered)
+			s.log.Warn("cache fill unavailable", "kind", name, "object", label, "reason", reason, "status", status, "bytes", size, "delivered_bytes", delivered)
 		} else {
-			s.log.Info("cache object served", "kind", "github_release", "object", label, "hit", false, "bytes", size)
+			s.log.Info("cache object served", "kind", name, "object", label, "hit", false, "bytes", size)
 			if tee.clientErr != nil || delivered != size {
-				s.log.Warn("cache response incomplete", "kind", "github_release", "object", label, "reason", deliveryFailure(tee.clientErr), "expected_bytes", size, "delivered_bytes", delivered)
+				s.log.Warn("cache response incomplete", "kind", name, "object", label, "reason", deliveryFailure(tee.clientErr), "expected_bytes", size, "delivered_bytes", delivered)
 			}
 		}
-		s.recordTransfer(token, true, cacheMiss, delivered, err != nil || tee.clientErr != nil || delivered != size)
+		s.recordTransfer(token, kind, cacheMiss, delivered, err != nil || tee.clientErr != nil || delivered != size)
 		return true
 	}
 	if err != nil && r.Context().Err() != nil {
 		// This guest left while another request's fill ran; the fill continues.
-		s.log.Info("cache reader left during fill", "kind", "github_release", "object", label)
+		s.log.Info("cache reader left during fill", "kind", name, "object", label)
 		return true
 	}
 	if err != nil {
 		reason, status := failureDetails(err)
-		s.log.Info("release cache bypass", "object", label, "reason", reason, "status", status, "bytes", size)
+		s.log.Info(bypass, "object", label, "reason", reason, "status", status, "bytes", size)
 		return false
 	}
 	defer func() { _ = object.Close() }()
-	// Preserve the caller-visible response metadata; no header/URL is persisted.
-	for key, values := range response.Header {
-		w.Header()[key] = values
-	}
-	s.log.Info("cache object served", "kind", "github_release", "object", label, "hit", hit, "bytes", size)
+	headers()
+	s.log.Info("cache object served", "kind", name, "object", label, "hit", hit, "bytes", size)
 	w.WriteHeader(http.StatusOK)
 	n, copyErr := io.Copy(w, object)
 	if copyErr != nil || n != size {
@@ -412,12 +436,12 @@ func (s *Service) cacheRelease(w http.ResponseWriter, r *http.Request, token str
 		if r.Context().Err() != nil {
 			reason = deliveryFailure(r.Context().Err())
 		}
-		s.log.Warn("cache response incomplete", "kind", "github_release", "object", label, "reason", reason, "expected_bytes", size, "delivered_bytes", n)
+		s.log.Warn("cache response incomplete", "kind", name, "object", label, "reason", reason, "expected_bytes", size, "delivered_bytes", n)
 	}
 	outcome := cacheMiss
 	if hit {
 		outcome = cacheHit
 	}
-	s.recordTransfer(token, true, outcome, n, copyErr != nil || n != response.ContentLength)
+	s.recordTransfer(token, kind, outcome, n, copyErr != nil || n != size)
 	return true
 }

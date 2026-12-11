@@ -143,6 +143,15 @@ func TestCacheConfiguration(t *testing.T) {
 	if _, err = Parse([]byte(good + "release_proxy = true\n")); err != nil {
 		t.Fatal("enabled release proxy rejected", err)
 	}
+	if cfg.Cache.ContainerImages {
+		t.Fatal("container image caching must be opt-in")
+	}
+	if images, err := Parse([]byte(good + "release_proxy = true\ncontainer_images = true\n")); err != nil || !images.Cache.ContainerImages {
+		t.Fatal("enabled container image caching rejected", err)
+	}
+	if _, err = Parse([]byte(good + "container_images = true\n")); err == nil {
+		t.Fatal("container image caching accepted without the release proxy")
+	}
 	for _, bad := range []Cache{{ReleaseProxy: true}, {StoreUploads: true}, {Enabled: true, GuestHost: "not-an-ip", Listen: "0.0.0.0:0", MaxGB: 4, MaxObjectMB: 512}, {Enabled: true, GuestHost: "192.168.64.1", Listen: "bad", MaxGB: 4, MaxObjectMB: 512}, {Enabled: true, GuestHost: "192.168.64.1", Listen: "0.0.0.0:0", MaxGB: 4, MaxObjectMB: 8192}} {
 		cfg.Cache = bad
 		if cfg.Validate() == nil {

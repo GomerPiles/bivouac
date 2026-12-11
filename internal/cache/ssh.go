@@ -277,7 +277,9 @@ func (s *Service) AttachSSHClient(ctx context.Context, name string, client *ssh.
 		_ = client.Close()
 		return nil, errors.New("guest cache listener not loopback")
 	}
-	bootstrap, err := s.issueAt(name, "https://"+listener.Addr().String(), GrantCapabilities{ReleaseProxy: true})
+	// SSH carries the cache only for Linux guests, whose adapter configures
+	// their container engine; both remain bounded by the service settings.
+	bootstrap, err := s.issueAt(name, "https://"+listener.Addr().String(), GrantCapabilities{ReleaseProxy: true, ContainerImages: true})
 	if err != nil {
 		_ = client.Close()
 		return nil, err

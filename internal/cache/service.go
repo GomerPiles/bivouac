@@ -35,22 +35,29 @@ type Bootstrap struct {
 	Token         string `json:"token"`
 	CA            string `json:"ca"`
 	ReleaseProxy  bool   `json:"release_proxy"`
-	StoreUploads  bool   `json:"store_uploads"`
+	// ContainerImages asks the guest to send its container engine's registry
+	// traffic through the release proxy bridge. It implies ReleaseProxy.
+	ContainerImages bool `json:"container_images,omitempty"`
+	StoreUploads    bool `json:"store_uploads"`
 }
 
 // GrantCapabilities is host-selected authority, never guest-supplied bootstrap
 // data. The service-wide settings remain an upper bound on each issued grant.
 type GrantCapabilities struct {
 	ReleaseProxy bool
+	// ContainerImages is for guests whose container engine the guest adapter
+	// configures (Linux). It needs ReleaseProxy and cache.container_images.
+	ContainerImages bool
 }
 
 type grant struct {
-	releaseProxy bool
-	summary      Summary
-	name         string
-	expires      time.Time
-	url          string
-	crlURL       string
+	releaseProxy    bool
+	containerImages bool
+	summary         Summary
+	name            string
+	expires         time.Time
+	url             string
+	crlURL          string
 }
 type lease struct {
 	token, upstream, key, etag string
@@ -81,6 +88,7 @@ type Service struct {
 	transports    map[string]io.Closer
 	closed        bool
 	storing       atomic.Bool
+	images        atomic.Bool     // Container registry caching; needs the release proxy.
 	work          context.Context // Canceled by Close; owns fills and upload commits.
 	stopWork      context.CancelFunc
 	held          sync.WaitGroup // Work with store files open: fills, readers, relays and commits.
@@ -195,9 +203,10 @@ func (s *Service) issueAt(name, endpoint string, capabilities GrantCapabilities)
 		return nil, errors.New("cache service closed")
 	}
 	release := capabilities.ReleaseProxy && s.proxy.enabled.Load()
-	s.grants[token] = grant{releaseProxy: release, name: name, expires: time.Now().Add(s.ttl), url: endpoint, crlURL: endpoint + "/ca.crl"}
+	images := release && capabilities.ContainerImages && s.images.Load()
+	s.grants[token] = grant{releaseProxy: release, containerImages: images, name: name, expires: time.Now().Add(s.ttl), url: endpoint, crlURL: endpoint + "/ca.crl"}
 	s.mu.Unlock()
-	return json.Marshal(Bootstrap{URL: endpoint, Token: token, CA: s.ca, ReleaseProxy: release, StoreUploads: s.storing.Load()})
+	return json.Marshal(Bootstrap{URL: endpoint, Token: token, CA: s.ca, ReleaseProxy: release, ContainerImages: images, StoreUploads: s.storing.Load()})
 }
 func (s *Service) Revoke(name string) {
 	var abandoned []*uploadLease
@@ -279,6 +288,13 @@ func (s *Service) hold() bool {
 func (s *Service) EnableReleaseProxy() {
 	s.proxy.enabled.Store(true)
 	s.log.Info("optional GitHub release proxy enabled")
+}
+
+// EnableContainerImages caches container registry blobs for grants issued
+// afterwards. It needs the release proxy, which carries the registry traffic.
+func (s *Service) EnableContainerImages() {
+	s.images.Store(true)
+	s.log.Info("container image caching enabled")
 }
 
 // GuestUnavailable records only the owned name, never bootstrap or tool output.
@@ -375,7 +391,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		reason, status := failureDetails(err)
 		s.log.Warn("cache fill unavailable", "kind", "actions_archive", "object", label, "reason", reason, "status", status, "bytes", l.size)
-		s.recordTransfer(l.token, false, cacheBypass, 0, true)
+		s.recordTransfer(l.token, archiveTransfer, cacheBypass, 0, true)
 		// The original signed URL is a GitHub-issued capability. Redirect remains
 		// authorized by the upstream; no local object is exposed after a failed fill.
 		w.Header().Set("Location", l.upstream)
@@ -404,7 +420,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.log.Warn("cache response incomplete", "kind", "actions_archive", "object", label, "reason", reason, "status", measured.status, "expected_bytes", length, "delivered_bytes", measured.bytes)
 	}
-	s.recordTransfer(l.token, false, outcome, measured.bytes, measured.failed || incomplete)
+	s.recordTransfer(l.token, archiveTransfer, outcome, measured.bytes, measured.failed || incomplete)
 }
 
 // finishStream accounts for a miss streamed to the guest that started its fill.
@@ -423,7 +439,7 @@ func (s *Service) finishStream(l lease, label string, f *Object, err error, tee 
 	if err == nil && (tee.clientErr != nil || measured.bytes != l.size) {
 		s.log.Warn("cache response incomplete", "kind", "actions_archive", "object", label, "reason", deliveryFailure(tee.clientErr), "status", http.StatusOK, "expected_bytes", l.size, "delivered_bytes", measured.bytes)
 	}
-	s.recordTransfer(l.token, false, cacheMiss, measured.bytes, err != nil || tee.clientErr != nil || measured.bytes != l.size)
+	s.recordTransfer(l.token, archiveTransfer, cacheMiss, measured.bytes, err != nil || tee.clientErr != nil || measured.bytes != l.size)
 }
 
 func (s *Service) objectHeaders(w http.ResponseWriter, l lease) {
@@ -587,7 +603,7 @@ func (s *Service) fetch(l lease, label string, out io.Writer) error {
 			return failure("length_mismatch")
 		}
 		return nil
-	}, out)
+	}, out, nil)
 }
 
 func allowedURL(u *url.URL) bool {

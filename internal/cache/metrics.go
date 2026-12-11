@@ -25,8 +25,18 @@ type Counters struct {
 type Summary struct {
 	Archives Counters       `json:"archives"`
 	Releases Counters       `json:"release_proxy"`
+	Images   Counters       `json:"container_images"`
 	Uploads  UploadCounters `json:"uploads"`
 }
+
+// transferKind selects the counters a transfer adds to.
+type transferKind int
+
+const (
+	archiveTransfer transferKind = iota
+	releaseTransfer              // Release proxy, including its uncached forwards.
+	imageTransfer                // Container registry hosts.
+)
 
 type cacheOutcome int
 
@@ -55,20 +65,23 @@ func (c *Counters) add(outcome cacheOutcome, bytes int64, failed bool) {
 	}
 }
 
-func (s *Summary) add(release bool, outcome cacheOutcome, n int64, failed bool) {
-	if release {
+func (s *Summary) add(kind transferKind, outcome cacheOutcome, n int64, failed bool) {
+	switch kind {
+	case releaseTransfer:
 		s.Releases.add(outcome, n, failed)
-	} else {
+	case imageTransfer:
+		s.Images.add(outcome, n, failed)
+	default:
 		s.Archives.add(outcome, n, failed)
 	}
 }
 
-func (s *Service) recordTransfer(token string, release bool, outcome cacheOutcome, n int64, failed bool) {
+func (s *Service) recordTransfer(token string, kind transferKind, outcome cacheOutcome, n int64, failed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.summary.add(release, outcome, n, failed)
+	s.summary.add(kind, outcome, n, failed)
 	if g, ok := s.grants[token]; ok {
-		g.summary.add(release, outcome, n, failed)
+		g.summary.add(kind, outcome, n, failed)
 		s.grants[token] = g
 	}
 }
@@ -85,6 +98,9 @@ func (s *Service) LogSummary() {
 	snapshot := s.Snapshot()
 	logCounters(s.log, "controller_session", "archives", snapshot.Archives)
 	logCounters(s.log, "controller_session", "release_proxy", snapshot.Releases)
+	if s.images.Load() {
+		logCounters(s.log, "controller_session", "container_images", snapshot.Images)
+	}
 	if u := snapshot.Uploads; s.storing.Load() {
 		s.log.Info("cache upload summary", "scope", "controller_session", "relayed", u.Relayed, "stored", u.Stored, "stored_bytes", u.StoredBytes, "skipped", u.Skipped, "fallbacks", u.Fallbacks)
 	}

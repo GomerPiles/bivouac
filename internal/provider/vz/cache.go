@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/GomerPiles/bivouac/internal/cache"
+	"github.com/GomerPiles/bivouac/internal/vm"
 )
 
 // attachCacheEndpoint is the host transport for either guest OS. The caller
@@ -14,10 +15,11 @@ func (p *Provider) attachCacheEndpoint(ctx context.Context, name, helper string)
 	if err := p.runnerIsolation(name); err != nil {
 		return nil, err
 	}
-	guest, err := p.guestContract(name)
+	m, err := vm.ReadManifest(p.vmDir(name))
 	if err != nil {
 		return nil, err
 	}
+	guest := m.Guest
 	stream, err := p.rt.Duplex(context.WithoutCancel(ctx), name, []string{helper, "cache", "endpoint"})
 	if err != nil {
 		return nil, errors.New("open guest cache control stream")
@@ -28,5 +30,5 @@ func (p *Provider) attachCacheEndpoint(ctx context.Context, name, helper string)
 		_ = stream.Close()
 		return nil, err
 	}
-	return p.cache.AttachEndpoint(ctx, name, stream, listener, revocation, cache.GrantCapabilities{ReleaseProxy: guest.Sudo})
+	return p.cache.AttachEndpoint(ctx, name, stream, listener, revocation, cache.GrantCapabilities{ReleaseProxy: guest.Sudo, ContainerImages: guest.Sudo && m.OS == "linux"})
 }
