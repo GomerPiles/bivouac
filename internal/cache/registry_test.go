@@ -129,14 +129,23 @@ func TestRegistryBlobsAreCachedByDigestAndAuthorizedUpstream(t *testing.T) {
 			_ = response.Body.Close()
 		}
 	}
-	waitSummary(t, service, Summary{Images: Counters{Hits: 3, HitBytes: 33, Misses: 1, MissBytes: 11, Bypasses: 2, Failures: 2}})
+	// A ranged blob GET is not cacheable but still counts as a bypass.
+	ranged, _ := http.NewRequest(http.MethodGet, "https://ghcr.io/v2/org/one/blobs/sha256:"+backend.digest, nil)
+	ranged.Header.Set("Authorization", "Bearer pull")
+	ranged.Header.Set("Range", "bytes=0-")
+	direct := *client
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if response, err := direct.Do(ranged); err != nil {
+		t.Fatal(err)
+	} else {
+		_ = response.Body.Close()
+	}
+	waitSummary(t, service, Summary{Images: Counters{Hits: 3, HitBytes: 33, Misses: 1, MissBytes: 11, Bypasses: 3, Failures: 2}})
 	if count, _, _ := service.store.Stats(); count != 1 {
 		t.Fatalf("layer stored %d times", count)
 	}
 	// Only the registry's own 200 naming the digest authorizes a stored read:
 	// a redirect or an unnamed digest sends the request upstream.
-	direct := *client
-	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	for _, set := range []func(){func() { backend.headRedirects.Store(true) }, func() { backend.headRedirects.Store(false); backend.headDigest.Store(false) }} {
 		set()
 		gets := backend.gets.Load()
@@ -348,5 +357,25 @@ func TestRegistryStreamEndsWhenItsGrantExpires(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("stream ended %s after the request, not at grant expiry", elapsed)
+	}
+}
+
+func TestGuestEngineProxyMustCoverBothRegistries(t *testing.T) {
+	const endpoint = "http://127.0.0.1:41234"
+	for info, want := range map[string]bool{
+		endpoint + "\n127.0.0.1,localhost,192.0.2.1\n": true,
+		endpoint + "\n": true,
+		endpoint + "\nexample.com,ghcr.io.example\n": true,
+		"http://127.0.0.1:9\n127.0.0.1\n":            false,
+		"\n\n":                                       false,
+		endpoint + "\n127.0.0.1,ghcr.io\n":           false,
+		endpoint + "\n.docker.io\n":                  false,
+		endpoint + "\nDOCKER.IO:443\n":               false,
+		endpoint + "\n*.io\n":                        false,
+		endpoint + "\n*\n":                           false,
+	} {
+		if got := engineProxied(info, endpoint); got != want {
+			t.Errorf("engineProxied(%q) = %v", info, got)
+		}
 	}
 }

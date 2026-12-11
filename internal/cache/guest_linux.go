@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -51,9 +50,9 @@ func guestEngine(ctx context.Context, dir string, unit []byte, endpoint string) 
 		run(setup, "/usr/bin/systemctl", "daemon-reload") == nil &&
 		run(setup, "/usr/bin/systemctl", "restart", "docker.service") == nil
 	if ok {
-		// The effective proxy is compared, never logged.
-		out, err := exec.CommandContext(setup, "/usr/bin/sudo", "-n", "/usr/bin/docker", "info", "--format", "{{.HTTPSProxy}}").Output() // #nosec G204 -- Fixed argument array; no shell.
-		ok = err == nil && strings.TrimSpace(string(out)) == endpoint
+		// The effective settings are compared, never logged.
+		out, err := exec.CommandContext(setup, "/usr/bin/sudo", "-n", "/usr/bin/docker", "info", "--format", "{{.HTTPSProxy}}\n{{.NoProxy}}").Output() // #nosec G204 -- Fixed argument array; no shell.
+		ok = err == nil && engineProxied(string(out), endpoint)
 	}
 	cancel()
 	if ok {
@@ -64,7 +63,7 @@ func guestEngine(ctx context.Context, dir string, unit []byte, endpoint string) 
 	if run(rollback, "/usr/bin/rm", "-f", engineDropIn) == nil &&
 		run(rollback, "/usr/bin/systemctl", "daemon-reload") == nil &&
 		run(rollback, "/usr/bin/systemctl", "restart", "docker.service") == nil &&
-		exec.CommandContext(rollback, "/usr/bin/systemctl", "is-active", "--quiet", "docker.service").Run() == nil {
+		run(rollback, "/usr/bin/docker", "info", "--format", "{{.ID}}") == nil { // The API answers.
 		return false, errors.New("configure guest engine proxy")
 	}
 	return false, ErrEngineUnavailable

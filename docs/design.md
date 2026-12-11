@@ -1929,7 +1929,9 @@ The capability goes only to the host proxy: in CONNECT headers, or on plain-HTTP
 forward requests. It never travels inside a tunnel or on direct fallback.
 The root is name-constrained to the intercepted hosts (and their
 subdomains) and the service address; registry hosts are added only when the
-service caches container images. The constraint is non-critical, for
+service caches container images. Then every guest's root names them, but only
+image grants are ever served a registry leaf, and the signing key never leaves
+host memory. The constraint is non-critical, for
 verifiers that do not support it.
 
 CONNECT to `github.com`, `release-assets.githubusercontent.com`, and
@@ -1965,10 +1967,11 @@ blobs. Grants carry it only for Linux guests (vz and Crosvm), whose adapter
 gives Docker the guest bridge as its HTTPS proxy in a systemd drop-in and
 restarts it before the runner starts; the daemon then trusts the root that
 cache setup put in the system bundle. Setup counts only once `docker info`
-reports the bridge as the effective HTTPS proxy (daemon.json or flags override
-the environment). If not, the drop-in is removed and Docker restarted under a
+reports the bridge as the effective HTTPS proxy and an effective `NO_PROXY`
+that covers neither registry (daemon.json or flags override the environment). If not, the drop-in is removed and Docker restarted under a
 separate deadline, so pulls go direct; if even that leaves Docker down, the
-runner does not start and the guest takes no jobs. For these grants the host also decrypts `ghcr.io` and
+runner does not start and the guest takes no jobs; recovery needs the Docker
+API to answer. For these grants the host also decrypts `ghcr.io` and
 `registry-1.docker.io`; other grants keep them opaque. Only plain blob GETs
 (`/v2/<name>/blobs/sha256:<hex>`) are candidates. Each one, hit or miss,
 first sends the registry a HEAD with the guest's own registry credentials and
@@ -1983,8 +1986,9 @@ before its first byte, which sends the pull upstream. A fill resumes without
 If-Match and commits only bytes whose SHA-256 is the digest; the guest that started it receives the stream and
 its engine verifies the digest, as for a direct pull. Manifests, tags, token
 endpoints and all other requests pass upstream uncached. Docker's
-`registry-mirrors` reaches only Docker Hub, and containerd `hosts.toml` is not
-read by Docker's default image store, so the proxy is the one route for both.
+`registry-mirrors` reaches only Docker Hub, and containerd `hosts.toml` mirrors
+apply only when Docker uses its containerd image store; the proxy covers both
+registries with either store.
 
 The guest bridge uses direct upstream transport when the host is unavailable
 before CONNECT succeeds, and retries failed idempotent forward downloads directly.
@@ -2036,7 +2040,7 @@ retries on 503. A change there shows as fewer `relayed` saves or more
 The store and HTTP service use pure Go and portable filesystem/network APIs.
 
 The service owns constant-space numeric request/byte counters for archive
-downloads, the release proxy and container images (registry blob GETs only),
+downloads, the release proxy and container images (every registry blob GET, cacheable or not),
 both per active guest capability and for the controller session. Hits/misses classify resolved cache GETs; bytes count actual
 response-body bytes accepted by the client writer, including partial ranges.
 Conditional reads can count as hits with zero body bytes. Bypasses and transfer

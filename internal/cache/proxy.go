@@ -278,9 +278,10 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, token, interce
 	kind, counted := releaseTransfer, r.Method == http.MethodGet
 	if registryHost(interceptedHost) {
 		// Registry requests arrive only through a decrypted CONNECT tunnel.
-		// Image counters cover blob GETs alone, not pings, tokens or manifests.
+		// Image counters cover every blob GET, cacheable or not, and no pings,
+		// tokens or manifests.
 		kind = imageTransfer
-		_, counted = blobDigest(request)
+		counted = blobGET(request)
 		if s.cacheBlob(w, request, token) {
 			return
 		}

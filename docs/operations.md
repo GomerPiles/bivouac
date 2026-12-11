@@ -1240,8 +1240,8 @@ blobs pulled from ghcr.io and Docker Hub by Docker in Linux guests. The guest
 adapter restarts Docker with the loopback bridge as its proxy before the
 runner starts; `runner.log` in the guest records the setup time or that pulls
 go upstream. If Docker cannot be recovered, the runner does not start. The
-image counters count blob GETs only; registry pings, tokens and manifests pass
-upstream uncounted. Layers share the cache budget with archives and releases.
+image counters count every blob GET, ranged ones as bypasses; registry pings,
+tokens and manifests pass upstream uncounted. Layers share the cache budget with archives and releases.
 Upload storage is validated on macOS guests only; leave it off on a Windows
 host until its guests are validated live. Misses stream as they fill. A service
 outage, or a fill that fails before its first byte, sends the request upstream.

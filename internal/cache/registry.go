@@ -53,10 +53,21 @@ func registryRedirect(r *http.Request, via []*http.Request) error {
 // registry's own answer shows that this repository grants the digest.
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
+// blobGET reports whether r is a GET for a registry blob, cacheable or not.
+// The image counters cover exactly these requests.
+func blobGET(r *http.Request) bool {
+	if r.Method != http.MethodGet || !registryHost(strings.ToLower(r.URL.Hostname())) {
+		return false
+	}
+	path := r.URL.Path
+	i := strings.LastIndex(path, "/blobs/")
+	return strings.HasPrefix(path, "/v2/") && i > len("/v2")
+}
+
 // blobDigest returns the lowercase hex SHA-256 named by a plain registry blob
 // GET. Ranged, conditional and cookie-carrying requests are not candidates.
 func blobDigest(r *http.Request) (string, bool) {
-	if r.Method != http.MethodGet || r.URL.Scheme != "https" || r.URL.RawQuery != "" || r.Body != nil && r.ContentLength != 0 || !registryHost(strings.ToLower(r.URL.Hostname())) {
+	if !blobGET(r) || r.URL.Scheme != "https" || r.URL.RawQuery != "" || r.Body != nil && r.ContentLength != 0 {
 		return "", false
 	}
 	for _, header := range []string{"Cookie", "Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", "If-Range", "Cache-Control"} {
@@ -67,7 +78,7 @@ func blobDigest(r *http.Request) (string, bool) {
 	const marker = "/blobs/sha256:"
 	path := r.URL.Path
 	i := strings.LastIndex(path, marker)
-	if !strings.HasPrefix(path, "/v2/") || i <= len("/v2") {
+	if i <= len("/v2") {
 		return "", false
 	}
 	digest := path[i+len(marker):]

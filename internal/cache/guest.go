@@ -174,6 +174,32 @@ func engineProxyUnit(endpoint, bypass string) ([]byte, error) {
 	return []byte("[Service]\nEnvironment=\"HTTPS_PROXY=" + endpoint + "\" \"NO_PROXY=" + bypass + "\"\n"), nil
 }
 
+// engineProxied reports whether docker info's effective HTTPS proxy (first
+// line) is endpoint and its effective NO_PROXY (second line) leaves both
+// registries on it. daemon.json or flags can override the drop-in.
+func engineProxied(info, endpoint string) bool {
+	proxy, bypass, _ := strings.Cut(strings.TrimSpace(info), "\n")
+	if strings.TrimSpace(proxy) != endpoint {
+		return false
+	}
+	for _, rule := range strings.Split(strings.ToLower(bypass), ",") {
+		rule = strings.TrimSpace(rule)
+		if rule == "*" {
+			return false
+		}
+		if host, _, err := net.SplitHostPort(rule); err == nil {
+			rule = host
+		}
+		rule = strings.TrimPrefix(strings.TrimPrefix(rule, "*"), ".")
+		for _, registry := range registryHosts() {
+			if rule != "" && (registry == rule || strings.HasSuffix(registry, "."+rule)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // MergeEnvironment replaces each supplied key; Windows keys are case-insensitive.
 func MergeEnvironment(existing, added []string) []string {
 	var result []string
