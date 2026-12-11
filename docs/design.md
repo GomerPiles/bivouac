@@ -1880,7 +1880,20 @@ stores archives, not a second cache-key database. Each new read validates its fr
 an upstream HEAD, including on a local hit; expired or denied capabilities
 cannot expose cached bytes. Object identity excludes URL query credentials.
 A lease request carries only that URL. HEAD on a lease answers from the
-lease's upstream metadata without filling.
+lease's upstream metadata without filling. The upstream HEAD is bounded at 5 s;
+the bootstrap's `claim_timeout_ms` (10 s) bounds the guest's whole lease or
+upload claim, connection included, so a slow but answered lease still serves
+locally. Only the guest knows which archives it fetched from GitHub. Once per
+download it posts a fixed `{kind, reason}` report (`lease`/`upload`;
+`timeout`, `transport`, `refused`, `response`, `unmapped`, or `read` when its
+first direct retry of a failed local read starts) to origin-form `/fallback`,
+authenticated before its body is read. Accepted lease reports count as archive
+`guest_fallbacks` (a fallback decision, not proof of an upstream GET), a
+signal separate from host `bypasses`: an event both sides
+saw (a lost fill redirect, say) appears once in each. The host logs its
+refusals and expired reads without counting them. Reports are best effort: a
+2 s bound, never keeping Node alive, and at most 64 per grant, so an outage or
+the bound can lose them.
 The preload retains each rewritten download's original signed URL only in the
 Node process, with at most 4096 mappings. When full it leaves new lookups public
 instead of discarding an in-flight reader's recovery source. A failed local
@@ -1998,7 +2011,8 @@ response-body bytes accepted by the client writer, including partial ranges.
 Conditional reads can count as hits with zero body bytes. Bypasses and transfer
 failures are separate; failed fills redirected upstream have no observable
 fallback body bytes, and a streamed fill that fails counts its delivered bytes
-as a failed miss. HEAD, cache-service metadata and opaque tunnels are
+as a failed miss. Guest-reported lease fallbacks are counted apart, as
+`guest_fallbacks`. HEAD, cache-service metadata and opaque tunnels are
 excluded, and concurrent coalesced reads count as hits. Proxy bypass totals
 include uncached forwarded GETs, not only release assets. These are delivered
 bytes, not unique stored bytes, total upstream traffic or a bandwidth benchmark.

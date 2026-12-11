@@ -77,5 +77,5 @@ func PrintGuestSummary(parent context.Context, out io.Writer, dir string) {
 	if storing {
 		uploads = fmt.Sprintf("; uploads: relayed=%d stored=%d (%d bytes) skipped=%d fallbacks=%d", u.Relayed, u.Stored, u.StoredBytes, u.Skipped, u.Fallbacks)
 	}
-	_, _ = fmt.Fprintf(out, "[bivouac cache] archives: hits=%d (%d bytes) misses=%d (%d bytes) bypasses=%d (%d bytes) failures=%d; release proxy: hits=%d (%d bytes) misses=%d (%d bytes) bypasses=%d (%d bytes) failures=%d%s\n", a.Hits, a.HitBytes, a.Misses, a.MissBytes, a.Bypasses, a.BypassBytes, a.Failures, r.Hits, r.HitBytes, r.Misses, r.MissBytes, r.Bypasses, r.BypassBytes, r.Failures, uploads)
+	_, _ = fmt.Fprintf(out, "[bivouac cache] archives: hits=%d (%d bytes) misses=%d (%d bytes) bypasses=%d (%d bytes) failures=%d guest_fallbacks=%d; release proxy: hits=%d (%d bytes) misses=%d (%d bytes) bypasses=%d (%d bytes) failures=%d%s\n", a.Hits, a.HitBytes, a.Misses, a.MissBytes, a.Bypasses, a.BypassBytes, a.Failures, a.GuestFallbacks, r.Hits, r.HitBytes, r.Misses, r.MissBytes, r.Bypasses, r.BypassBytes, r.Failures, uploads)
 }

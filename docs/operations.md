@@ -12,8 +12,8 @@ it is not Activity Monitor memory pressure. macOS has no Windows commit reading.
 New macOS clones receive job-start/completion hooks without baseline or workflow
 edits. GitHub's Set up runner and Complete runner logs include guest CPU/RAM/disk
 summaries; diagnostics retain a validated numeric `guest/performance.json`.
-Completion also prints archive/release cache hits, misses, bypasses, failures
-and delivered bytes when cache setup exists, and with `store_uploads` the
+Completion also prints archive/release cache hits, misses, bypasses, failures,
+archive guest fallbacks and delivered bytes when cache setup exists, and with `store_uploads` the
 relayed, stored, skipped and fallen-back saves. Disabled caching emits no cache
 line; an unavailable service reports an unavailable summary. Controller cache
 counters reset at manager restart, guest counters at capability replacement.
@@ -1282,7 +1282,16 @@ local filesystem failures. `cache fill resumed` names each resume's reason and
 offset. `cache reader left during fill` is a guest that stopped waiting for
 another request's fill, which continues.
 `cache SSH transport ended during requests` names a guest whose transport
-dropped mid-transfer. Keep the cache while investigating; it is evidence.
+dropped mid-transfer.
+A restore without a `cache object served` line probably went straight to
+GitHub. Clues: `cache lease unavailable` (host refusal, with `reason` and
+`elapsed_ms`), `cache lease abandoned by guest` (with `stage` and
+`elapsed_ms`), `cache lease expired before read`, and `cache lease bypassed by
+guest` (the guest's report, with `reason`). Guest reports count as archive
+`guest_fallbacks`, apart from host `bypasses` (failed fills redirected); one
+event both sides saw appears in each. Reports can be lost during an outage or
+after 64 per guest. `cache lease slow` marks a lease claim over a second, before
+any object read. Keep the cache while investigating; it is evidence.
 
 A relayed save logs `cache upload relayed` with its `guest`, then
 `cache upload stored` (with `object`), `cache upload not stored` with a
