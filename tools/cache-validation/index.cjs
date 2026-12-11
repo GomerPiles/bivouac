@@ -187,19 +187,35 @@ async function releases() {
 const timed = async args => { const start = Date.now(); await child('docker', args); return Date.now() - start; };
 // Pull one image after removing any local copy; report its time and how many
 // of its blobs the cache served as hits and misses.
-// Runs a Docker command whose failure is expected, without reporting it.
+// Runs a Docker command whose failure is expected. Resolves with its exit code
+// and whether its bounded stderr reported a missing image; never prints it.
 const quiet = args => new Promise(resolve => {
-  const p = spawn('docker', args, {stdio: 'ignore'});
-  p.on('error', () => resolve(false));
-  p.on('close', code => resolve(code === 0));
+  const p = spawn('docker', args, {stdio: ['ignore', 'ignore', 'pipe']});
+  let err = '';
+  p.stderr.on('data', chunk => { err = (err + chunk.toString()).slice(-4096); });
+  p.on('error', () => resolve({code: -1, missing: false}));
+  p.on('close', code => resolve({code, missing: /no such image/i.test(err)}));
 });
 async function pull(image, measure = true) {
   await quiet(['image', 'rm', '--force', image]);
-  // The images share no layers, so an absent image means every blob is fetched.
-  check(!(await quiet(['image', 'inspect', image])), 'image removal');
+  // Only Docker's own "no such image" answer shows the image is gone; the
+  // images share no layers, so every blob must then be fetched.
+  const inspected = await quiet(['image', 'inspect', image]);
+  check(inspected.code === 1 && inspected.missing, 'image removal');
   const before = measure ? await metrics() : null;
+  if (!measure) {
+    // The service is down: count the layers Docker reports downloading.
+    let layers = 0, tail = '';
+    const start = Date.now();
+    await child('docker', ['pull', image], process.env, chunk => {
+      const text = tail + chunk.toString();
+      layers += (text.match(/Pull complete/g) || []).length - (tail.match(/Pull complete/g) || []).length;
+      tail = text.slice(-32);
+    });
+    check(layers >= 1, 'no layer fetched');
+    return {ms: Date.now() - start, layers};
+  }
   const ms = await timed(['pull', '--quiet', image]);
-  if (!measure) return {ms};
   const after = await metrics();
   const c = (field) => after.container_images[field] - before.container_images[field];
   check(c('failures') === 0, 'container blob transfer failed');

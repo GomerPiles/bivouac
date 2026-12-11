@@ -1849,7 +1849,8 @@ A fill or save, and each read, adds `1 + 16 MiB/size` to an object's priority,
 on top of the store's floor at its last use; each capacity eviction raises the
 floor to the evicted priority, so objects that stop being read age out; the
 floor is persisted. Objects used within the last hour are evicted last, by last
-use, so a save stays until later jobs of its run restore it. That protection
+use, so a save is likely still present when later jobs of its run restore it
+(a preference, not a guarantee: they too go when room requires). That protection
 is capped at the newest half of the budget: within the cap, recent objects
 outrank often-read ones; beyond it, a burst of new objects is ranked like
 everything else. Objects whose file is missing go first. Reads and
