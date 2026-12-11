@@ -24,7 +24,7 @@ func TestDisplayMediaAndManifest(t *testing.T) {
 			t.Fatal("specialize retained mode selection")
 		}
 		if output {
-			return []byte(`{"offline_tamper_written":false}`), nil
+			return []byte(`{"offline_tamper_written":false,"offline_tamper_features_created":false}`), nil
 		}
 		return nil, nil
 	}

@@ -21,7 +21,7 @@ const (
 	firstLogonBudget      = 120 * time.Second
 	policyBudget          = 120 * time.Second
 	settleBudget          = 150 * time.Second
-	quiescenceBudget      = 300 * time.Second
+	quiescenceBudget      = 420 * time.Second
 	validateBudget        = 300 * time.Second
 	sanitizeBudget        = 90 * time.Second
 	shutdownRequestBudget = 15 * time.Second
@@ -146,7 +146,7 @@ func (d *defenderObservation) uncovered() uint32 {
 }
 
 func (q *quiescenceObservation) valid() bool {
-	return q.RebootMask == 0 && q.PnPWait == 0 && q.DeviceProblems == 0 && q.RunOnce == 0 && q.NGenMask == 0 &&
+	return q.RebootMask == 0 && q.PnPWait == 0 && q.DeviceProblems == 0 && q.RunOnce == 0 && q.NGenMask == 0 && q.NGenTimeoutMask == 0 &&
 		q.CacheBytes > 0 && q.FirstMS > 0 && q.WarmMS > 0 && q.WarmMS <= 5000
 }
 
@@ -173,8 +173,8 @@ func (o *policyObservation) verify(quiescence bool) error {
 			return errors.New("quiescence facts missing")
 		}
 		if !q.valid() {
-			return fmt.Errorf("quiescence failed: reboot_mask=%d pnp_wait=%d device_problems=%d run_once=%d ngen_mask=%d cache_bytes=%d powershell_first_ms=%d powershell_warm_ms=%d",
-				q.RebootMask, q.PnPWait, q.DeviceProblems, q.RunOnce, q.NGenMask, q.CacheBytes, q.FirstMS, q.WarmMS)
+			return fmt.Errorf("quiescence failed: reboot_mask=%d pnp_wait=%d device_problems=%d run_once=%d ngen_mask=%d ngen_timeout_mask=%d ngen_x86_drain_ms=%d ngen_x64_drain_ms=%d cache_bytes=%d powershell_first_ms=%d powershell_warm_ms=%d",
+				q.RebootMask, q.PnPWait, q.DeviceProblems, q.RunOnce, q.NGenMask, q.NGenTimeoutMask, q.NGenX86DrainMS, q.NGenX64DrainMS, q.CacheBytes, q.FirstMS, q.WarmMS)
 		}
 	}
 	return nil

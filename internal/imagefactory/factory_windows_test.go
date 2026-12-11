@@ -51,18 +51,20 @@ func TestGrantsNeverTargetInput(t *testing.T) {
 }
 func TestSetupMediaGeneration(t *testing.T) {
 	for _, tc := range []struct {
-		name, mode string
-		written    bool
+		name, mode                   string
+		written, created, logFailure bool
 	}{
 		{name: "exclusions only", mode: defenderExclusions},
 		{name: "offline write failed", mode: defenderTamper},
 		{name: "offline write succeeded", mode: defenderTamper, written: true},
+		{name: "offline write created Features", mode: defenderTamper, written: true, created: true},
+		{name: "log cleanup failed after replacement", mode: defenderTamper, written: true, created: true, logFailure: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) { checkSetupMediaGeneration(t, tc.mode, tc.written) })
+		t.Run(tc.name, func(t *testing.T) { checkSetupMediaGeneration(t, tc.mode, tc.written, tc.created, tc.logFailure) })
 	}
 }
 
-func checkSetupMediaGeneration(t *testing.T, mode string, tamperWritten bool) {
+func checkSetupMediaGeneration(t *testing.T, mode string, tamperWritten, created, logFailure bool) {
 	t.Helper()
 	c := testConfig()
 	c.Defender = mode
@@ -97,7 +99,13 @@ func checkSetupMediaGeneration(t *testing.T, mode string, tamperWritten bool) {
 			if answer != data["unattend"] || data["defender"] != mode || !output {
 				t.Fatal("offline staging input or bounded receipt differs")
 			}
-			return json.Marshal(map[string]bool{"offline_tamper_written": tamperWritten})
+			receipt := map[string]any{"offline_tamper_written": tamperWritten, "offline_tamper_features_created": created}
+			if logFailure {
+				receipt["failure"] = 13
+				b, _ := json.Marshal(receipt)
+				return b, &HostScriptError{Step: 67013}
+			}
+			return json.Marshal(receipt)
 		default:
 			t.Fatal("unexpected script")
 		}
@@ -106,7 +114,18 @@ func checkSetupMediaGeneration(t *testing.T, mode string, tamperWritten bool) {
 		}
 		return nil, nil
 	}
-	if err := prepareMediaWith(context.Background(), c, r, func(p string) error { return os.Mkdir(p, 0700) }, copyFile, run); err != nil {
+	err := prepareMediaWith(context.Background(), c, r, func(p string) error { return os.Mkdir(p, 0700) }, copyFile, run)
+	if r.Manifest.Defender != mode || r.Manifest.OfflineTamperWritten != tamperWritten || r.Manifest.OfflineTamperFeaturesCreated != created {
+		t.Fatal("offline Tamper Protection receipt differs")
+	}
+	if logFailure {
+		var step *HostScriptError
+		if !errors.As(err, &step) || step.Step != 67013 {
+			t.Fatal("post-replacement log failure must fail preparation with its numeric step")
+		}
+		return
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(phases, []string{"iso", "answer"}) || len(copied) != len(c.SetupAssets)+2 {
@@ -114,9 +133,6 @@ func checkSetupMediaGeneration(t *testing.T, mode string, tamperWritten bool) {
 	}
 	if !pin(r.Manifest.AgentSHA256) || r.Manifest.WindowsContract != guestagent.WindowsContract || !r.Manifest.PreventDeviceEncryption {
 		t.Fatal("agent manifest pin missing")
-	}
-	if r.Manifest.Defender != mode || r.Manifest.OfflineTamperWritten != tamperWritten {
-		t.Fatal("offline Tamper Protection receipt differs")
 	}
 	for name, script := range mediaScripts() {
 		b, err := os.ReadFile(filepath.Join(r.Workspace, "setup-assets", name))

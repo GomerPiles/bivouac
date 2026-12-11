@@ -91,17 +91,24 @@ func prepareMediaWith(ctx context.Context, c Config, r *record, mkdir func(strin
 	data["defender"] = c.Defender
 	r.Manifest.Defender = c.Defender
 	b, err := run(ctx, offlineEncryption+offlinePayload+stageSetup, data, true)
+	var result struct {
+		Written *bool  `json:"offline_tamper_written"`
+		Created *bool  `json:"offline_tamper_features_created"`
+		Failure uint32 `json:"failure"`
+	}
+	valid := json.Unmarshal(b, &result) == nil && result.Written != nil && result.Created != nil &&
+		(!*result.Written || c.Defender == defenderTamper) && (!*result.Created || *result.Written)
+	if valid {
+		r.Manifest.OfflineTamperWritten = *result.Written
+		r.Manifest.OfflineTamperFeaturesCreated = *result.Created
+	}
 	if err != nil {
 		r.hostError("stage_setup", err)
 		return fmt.Errorf("offline owned-child answer staging failed: %w", err)
 	}
-	var result struct {
-		OfflineTamperWritten *bool `json:"offline_tamper_written"`
-	}
-	if json.Unmarshal(b, &result) != nil || result.OfflineTamperWritten == nil || (*result.OfflineTamperWritten && c.Defender != defenderTamper) {
+	if !valid || result.Failure != 0 {
 		return errors.New("invalid bounded offline staging result")
 	}
-	r.Manifest.OfflineTamperWritten = *result.OfflineTamperWritten
 	r.Manifest.PreventDeviceEncryption = true
 	return nil
 }

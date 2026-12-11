@@ -178,7 +178,7 @@ $checked=Read-FactoryPolicy 'exclusions' $false
 func TestQuiescenceFacts(t *testing.T) {
 	for _, tc := range []struct{ field, failure string }{
 		{"", ""}, {"reboot", "reboot_mask=4"}, {"pnp", "pnp_wait=258"}, {"device", "device_problems=1"},
-		{"runonce", "run_once=2"}, {"ngen", "ngen_mask=8"}, {"cache", "cache_bytes=0"},
+		{"runonce", "run_once=2"}, {"ngen", "ngen_mask=8"}, {"timeout", "ngen_mask=2 ngen_timeout_mask=2 ngen_x86_drain_ms=100 ngen_x64_drain_ms=200"}, {"cache", "cache_bytes=0"},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			t.Parallel()
@@ -186,16 +186,29 @@ func TestQuiescenceFacts(t *testing.T) {
 			script := guestQuiescence + `
 $case=[Console]::In.ReadToEnd()|ConvertFrom-Json
 $script:saved=$false
+$script:ngenRuns=0
+$env:PSModuleAnalysisCachePath='fixture-original'
 function Get-FactoryRebootMask {if($case -eq 'reboot'){return 4};return 0}
 function Get-FactoryPnPWait {if($case -eq 'pnp'){return 258};return 0}
 function Get-FactoryDeviceProblems {if($case -eq 'device'){return 1};return 0}
 function Get-FactoryRunOnce {if($case -eq 'runonce'){return 2};return 0}
 function Get-FactoryCacheSize {if($script:saved){return 2048};return 0}
-function Invoke-NGenQueue($Tool,$Verify){
- if($Verify -and $case -eq 'ngen' -and $Tool -like '*\Framework64\*'){return $false}
- return $true
+function Invoke-QuiescenceProcess($Tool,$Arguments,$TimeoutMS){
+ if($Arguments.Count -ne 1 -or $Arguments[0] -cne 'executeQueuedItems'){throw 'wrong native arguments'}
+ $script:ngenRuns++
+ if($TimeoutMS -ne @(55000,165000,12000,12000)[$script:ngenRuns-1]){throw 'wrong native timeout'}
+ $run=@{Code=0;TimedOut=$false;OutputComplete=$true;HasStderr=$false;Output='Microsoft (R) CLR Native Image Generator - Version 4.8.10002.0';Milliseconds=($script:ngenRuns*100)}
+ if($script:ngenRuns -eq 2 -and $case -eq 'timeout'){$run.TimedOut=$true;$run.Code=-1}
+ if($script:ngenRuns -eq 4 -and $case -eq 'ngen'){$run.Output+=[string][char]10+'Compiling assembly Example'}
+ return $run
 }
-function Invoke-FactoryPowerShell($Hold){
+
+function Invoke-FactoryPowerShell($Timeout,$Hold){
+ if($Timeout -eq 25000){
+  if($env:PSModuleAnalysisCachePath -cne 'nul' -or $Hold){throw 'expected cold child'}
+  return 8700
+ }
+ if($env:PSModuleAnalysisCachePath -cne 'fixture-original'){throw 'measurement cache override leaked'}
  if($Hold -and $case -ne 'cache'){$script:saved=$true}
  if($script:saved){return 400}
  return 8700
@@ -209,12 +222,55 @@ function Invoke-FactoryPowerShell($Hold){
 			o := policyObservation{Defender: &defenderObservation{}, Background: &backgroundObservation{SearchStopped: true, SearchDisabled: true, HighPerformance: true, UTC: true}, Quiet: &q}
 			err := o.verify(true)
 			if tc.failure == "" {
-				if err != nil || q.CacheBytes != 2048 || q.FirstMS != 8700 || q.WarmMS != 400 {
+				if err != nil || q.CacheBytes != 2048 || q.FirstMS != 8700 || q.WarmMS != 400 || q.NGenX86DrainMS != 100 || q.NGenX64DrainMS != 200 {
 					t.Fatal("cache warming facts differ")
 				}
 			} else if err == nil || !strings.Contains(err.Error(), tc.failure) {
 				t.Fatal("numeric quiescence refusal missing")
 			}
 		})
+	}
+}
+
+func TestNGenEmptyResult(t *testing.T) {
+	script := guestQuiescence + `
+$ErrorActionPreference='Stop'
+$banner=@('Microsoft (R) CLR Native Image Generator - Version 4.8.10002.0','Copyright (c) Microsoft Corporation. All rights reserved.','','') -join [char]10
+$run=@{Code=0;OutputComplete=$true;HasStderr=$false;TimedOut=$false;Output=$banner}
+foreach($suffix in @('','All compilation targets are up to date.','Compilation targets are already up-to-date','No queued items.')){
+ $run.Output=$banner+$suffix
+ if(!(Test-NGenEmpty $run)){throw 'idle output refused'}
+}
+$run.Output=$banner+'Compiling assembly Example'+[char]10+'All compilation targets are up to date.'
+if(Test-NGenEmpty $run){throw 'compilation output accepted'}
+$run.Output=$banner
+$run.Code=1
+if(Test-NGenEmpty $run){throw 'native failure accepted'}
+$run.Code=0;$run.HasStderr=$true
+if(Test-NGenEmpty $run){throw 'stderr accepted'}
+$run.HasStderr=$false;$run.OutputComplete=$false
+if(Test-NGenEmpty $run){throw 'truncated output accepted'}
+[Console]::Out.Write('ngen outputs checked')
+`
+	if runTestPS(t, script, nil) != "ngen outputs checked" {
+		t.Fatal("NGen output verification failed")
+	}
+}
+
+func TestQuiescenceProcessTimeout(t *testing.T) {
+	script := guestQuiescence + `
+$ErrorActionPreference='Stop'
+$tool=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$command='[Console]::Write("fixture");exit 7'
+$encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+$run=Invoke-QuiescenceProcess $tool @('-NoProfile','-EncodedCommand',$encoded) 12000
+if($run.Code -ne 7 -or $run.TimedOut -or !$run.OutputComplete -or $run.Output -cne 'fixture'){throw 'native exit facts differ'}
+$encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('[Threading.Thread]::Sleep(30000)'))
+$run=Invoke-QuiescenceProcess $tool @('-NoProfile','-EncodedCommand',$encoded) 1500
+if(!$run.TimedOut -or $run.Code -ne -1 -or $run.Milliseconds -lt 1500 -or $run.Milliseconds -ge 10000){throw 'timeout facts differ'}
+[Console]::Out.Write('bounded child')
+`
+	if runTestPS(t, script, nil) != "bounded child" {
+		t.Fatal("bounded child execution failed")
 	}
 }

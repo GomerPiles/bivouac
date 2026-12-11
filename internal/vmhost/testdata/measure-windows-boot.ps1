@@ -11,7 +11,13 @@ function Get-DesktopTime {
   foreach($shell in @(Get-Process -Name explorer -ErrorAction SilentlyContinue)){
    try {
     if($session -ne 0 -and $shell.SessionId -eq $session -and $shell.WaitForInputIdle(0)){
-     return [long][BivouacBootMeasure]::GetTickCount64()
+     $observed=[long][BivouacBootMeasure]::GetTickCount64()
+     $started=$null
+     try {
+      $age=([DateTime]::UtcNow-$shell.StartTime.ToUniversalTime()).TotalMilliseconds
+      if($age -ge 0 -and $age -le $observed){$started=$observed-[long]$age}
+     }catch{}
+     return @{observed=$observed;started=$started}
     }
    }catch{}
   }
@@ -159,7 +165,8 @@ public static class BivouacBootMeasure {
  $workload=$null
  if($DefenderWorkload){$workload=Measure-DefenderWorkload}
  [Console]::Out.Write((@{
-  desktop_ready_since_boot_ms=$desktop;window_seconds=$window;samples=$samples;top_processes=$top
+  desktop_ready_since_boot_ms=$desktop.observed;console_explorer_start_since_boot_ms=$desktop.started
+  window_seconds=$window;samples=$samples;top_processes=$top
   powershell_autoload_ms=$powershell;defender_workload=$workload
  } | ConvertTo-Json -Compress -Depth 5))
  exit 0

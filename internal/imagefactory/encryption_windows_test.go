@@ -133,13 +133,13 @@ foreach($mode in 0..7){
 }
 
 func TestOfflineTamperProtectionStaging(t *testing.T) {
-	const stage = "$tamperWritten=Set-OfflineTamperProtection $mount $data.defender"
+	const stage = "$tamper=Set-OfflineTamperProtection $mount $data.defender"
 	if !strings.Contains(stageSetup, stage) {
 		t.Fatal("offline tamper write absent from staging")
 	}
 	input, _ := json.Marshal(map[string]string{"root": t.TempDir()})
 	script := offlineEncryption + offlinePayload + offlineHiveFixture + `
-foreach($case in @('absent','present','pure-a','occupied','log-directory','invalid-hive')){
+foreach($case in @('absent','present','pure-a','occupied','log-directory','log-locked','invalid-hive')){
  $mount=Join-Path $d.root $case
  $parent=Join-Path $mount 'Windows\System32\config'
  $null=New-Item -ItemType Directory -Path $parent
@@ -155,16 +155,24 @@ foreach($case in @('absent','present','pure-a','occupied','log-directory','inval
  if($case -eq 'log-directory'){$null=New-Item -ItemType Directory -Path ($path+'.LOG2')}
  $before=(Get-FileHash -LiteralPath $path).Hash
  $acl=Get-Acl -LiteralPath $path
- ` + stage + `
- if($tamperWritten -ne ($case -in @('absent','present'))){throw 'staging result differs'}
- if($tamperWritten){
+ $locked=$null
+ if($case -eq 'log-locked'){$locked=[IO.File]::Open(($path+'.LOG1'),'Open','Read','None')}
+ try{
+  ` + stage + `
+ }finally{if($locked){$locked.Dispose()}}
+ $expectedFailure=if($locked){13}else{0}
+ if($tamper.offline_tamper_written -ne ($case -in @('absent','present','log-locked')) -or
+    $tamper.offline_tamper_features_created -ne ($case -in @('absent','log-locked')) -or $tamper.failure -ne $expectedFailure){
+  throw 'staging receipt differs'
+ }
+ if($tamper.offline_tamper_written){
   [OfflineHiveFixture]::VerifySoftware($path,($case -eq 'present'))
   $after=Get-Acl -LiteralPath $path
   if($acl.Owner -ne $after.Owner -or $acl.AreAccessRulesProtected -ne $after.AreAccessRulesProtected -or
      (Compare-Object @($acl.Access) @($after.Access) -Property IdentityReference,FileSystemRights,AccessControlType,InheritanceFlags,PropagationFlags,IsInherited)){
     throw 'hive ACL changed'
   }
-  if(Test-Path -LiteralPath ($path+'.LOG1')){throw 'replaced hive log remains'}
+  if((Test-Path -LiteralPath ($path+'.LOG1')) -ne [bool]$locked){throw 'replaced hive log outcome differs'}
  }else{
   if((Get-FileHash -LiteralPath $path).Hash -ne $before -or [IO.File]::ReadAllText(($path+'.LOG1')) -cne 'test log'){
    throw 'failed or skipped write changed the hive or logs'
@@ -179,6 +187,36 @@ foreach($case in @('absent','present','pure-a','occupied','log-directory','inval
 `
 	if got := runTestPS(t, script, input); got != "tamper staging" {
 		t.Fatal("offline Tamper Protection staging failed")
+	}
+}
+
+func TestOfflineTamperProtectionPartialSave(t *testing.T) {
+	input, _ := json.Marshal(map[string]string{"root": t.TempDir()})
+	script := offlineEncryption + offlinePayload + offlineHiveFixture + `
+Add-Type -TypeDefinition @"
+public static class FactoryOfflineHive {
+ public static bool PrepareTamperProtection(string source,string next,out bool created) {
+  System.IO.File.WriteAllText(next,"partial hive");
+  created=false;
+  return false;
+ }
+}
+"@
+$mount=$d.root
+$parent=Join-Path $mount 'Windows\System32\config'
+$null=New-Item -ItemType Directory -Path $parent
+$path=Join-Path $parent 'SOFTWARE'
+[OfflineHiveFixture]::SeedSoftware($path,$false)
+$before=(Get-FileHash -LiteralPath $path).Hash
+$result=Set-OfflineTamperProtection $mount 'exclusions-tamper'
+if($result.offline_tamper_written -or $result.offline_tamper_features_created -or $result.failure -or
+   (Test-Path -LiteralPath ($path+'.tamper-protection')) -or (Get-FileHash -LiteralPath $path).Hash -ne $before){
+ throw 'partial save cleanup or outcome differs'
+}
+[Console]::Out.Write('partial save cleaned')
+`
+	if got := runTestPS(t, script, input); got != "partial save cleaned" {
+		t.Fatal("offline partial save cleanup failed")
 	}
 }
 

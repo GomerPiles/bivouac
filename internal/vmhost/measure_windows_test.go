@@ -14,12 +14,13 @@ import (
 )
 
 type bootMeasurement struct {
-	DesktopMS *int64                `json:"desktop_ready_since_boot_ms"`
-	Window    int                   `json:"window_seconds"`
-	Samples   []bootSample          `json:"samples"`
-	Processes []backgroundProcess   `json:"top_processes"`
-	PSMS      int64                 `json:"powershell_autoload_ms"`
-	Workload  *defenderWorkloadTime `json:"defender_workload"`
+	DesktopMS       *int64                `json:"desktop_ready_since_boot_ms"`
+	ExplorerStartMS *int64                `json:"console_explorer_start_since_boot_ms"`
+	Window          int                   `json:"window_seconds"`
+	Samples         []bootSample          `json:"samples"`
+	Processes       []backgroundProcess   `json:"top_processes"`
+	PSMS            int64                 `json:"powershell_autoload_ms"`
+	Workload        *defenderWorkloadTime `json:"defender_workload"`
 }
 
 type bootSample struct {
@@ -49,6 +50,9 @@ func parseBootMeasurement(b []byte, allowHeadless, workload bool) (*bootMeasurem
 		m.PSMS <= 0 || len(m.Processes) > 6 || (m.DesktopMS == nil && !allowHeadless) || (m.DesktopMS != nil && *m.DesktopMS < 0) ||
 		(m.Workload != nil) != workload {
 		return nil, errors.New("invalid boot measurement")
+	}
+	if m.ExplorerStartMS != nil && (m.DesktopMS == nil || *m.ExplorerStartMS < 0 || *m.ExplorerStartMS > *m.DesktopMS) {
+		return nil, errors.New("invalid console Explorer start time")
 	}
 	for i, sample := range m.Samples {
 		if sample.Second != i+1 || sample.IntervalMS <= 0 || sample.CPU < 0 || sample.CPU > 100 || sample.Read < 0 || sample.Written < 0 {
@@ -87,5 +91,9 @@ func TestBootMeasurementWindowsPowerShell(t *testing.T) {
 	}
 	if _, err := parseBootMeasurement(b, true, false); err != nil {
 		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(b, &fields) != nil || fields["console_explorer_start_since_boot_ms"] == nil {
+		t.Fatal("console Explorer start observation missing")
 	}
 }

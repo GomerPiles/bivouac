@@ -81,12 +81,15 @@ type backgroundObservation struct {
 }
 
 type quiescenceObservation struct {
-	RebootMask     uint32 `json:"reboot_mask"`
-	PnPWait        uint32 `json:"pnp_wait"`
-	DeviceProblems uint32 `json:"device_problems"`
-	RunOnce        uint32 `json:"run_once"`
-	NGenMask       uint32 `json:"ngen_mask"`
-	CacheBytes     int64  `json:"cache_bytes"`
-	FirstMS        int64  `json:"powershell_first_ms"`
-	WarmMS         int64  `json:"powershell_warm_ms"`
+	RebootMask      uint32 `json:"reboot_mask"`
+	PnPWait         uint32 `json:"pnp_wait"`
+	DeviceProblems  uint32 `json:"device_problems"`
+	RunOnce         uint32 `json:"run_once"`
+	NGenMask        uint32 `json:"ngen_mask"`
+	NGenTimeoutMask uint32 `json:"ngen_timeout_mask"`
+	NGenX86DrainMS  int64  `json:"ngen_x86_drain_ms"`
+	NGenX64DrainMS  int64  `json:"ngen_x64_drain_ms"`
+	CacheBytes      int64  `json:"cache_bytes"`
+	FirstMS         int64  `json:"powershell_first_ms"`
+	WarmMS          int64  `json:"powershell_warm_ms"`
 }

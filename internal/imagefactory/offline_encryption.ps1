@@ -39,7 +39,8 @@ public static class FactoryOfflineHive {
    return 0;
   }catch{return 10;}finally{if(h!=IntPtr.Zero)ORCloseHive(h);}
  }
- public static bool PrepareTamperProtection(string path,string next){
+ public static bool PrepareTamperProtection(string path,string next,out bool featuresCreated){
+  featuresCreated=false;
   IntPtr h=IntPtr.Zero;
   try{
    IntPtr opened;
@@ -50,7 +51,9 @@ public static class FactoryOfflineHive {
    try{
     if(ORSetValue(features,"TamperProtection",4,BitConverter.GetBytes((uint)4),4)!=0)return false;
    }finally{ORCloseKey(features);}
-   return ORSaveHive(h,next,6,1)==0;
+   if(ORSaveHive(h,next,6,1)!=0)return false;
+   featuresCreated=disposition==1;
+   return true;
   }catch{return false;}finally{if(h!=IntPtr.Zero)ORCloseHive(h);}
  }
  public static uint Dacl(string path,string sddl,bool protect){
@@ -95,29 +98,45 @@ function Set-OfflineEncryptionPolicy([string]$Mount){
 }
 
 function Set-OfflineTamperProtection([string]$Mount,[string]$Mode){
- if($Mode -cne 'exclusions-tamper'){return $false}
+ $receipt=@{offline_tamper_written=$false;offline_tamper_features_created=$false;failure=0}
+ if($Mode -cne 'exclusions-tamper'){return $receipt}
  $path=Join-Path $Mount 'Windows\System32\config\SOFTWARE'
  $next=$path+'.tamper-protection'
- $prepared=$false
+ $ownsNext=$false
  try{
   Assert-OfflinePath $Mount $path
   Assert-OfflinePath $Mount $next
-  if(Get-Item -Force -LiteralPath $next -ErrorAction SilentlyContinue){return $false}
+  try{
+   $null=Get-Item -Force -LiteralPath $next -ErrorAction Stop
+   return $receipt
+  }catch [Management.Automation.ItemNotFoundException]{}
   $hive=Get-Item -Force -LiteralPath $path
-  if($hive.PSIsContainer -or $hive.Length -gt 256MB){return $false}
+  if($hive.PSIsContainer -or $hive.Length -gt 256MB){return $receipt}
   # Refuse unexpected transaction-log types before replacing the hive.
   foreach($log in @(($path+'.LOG1'),($path+'.LOG2'))){
    Assert-OfflinePath $Mount $log
    $entry=Get-Item -Force -LiteralPath $log -ErrorAction SilentlyContinue
-   if($entry -and $entry.PSIsContainer){return $false}
+   if($entry -and $entry.PSIsContainer){return $receipt}
   }
   $acl=Get-Acl -LiteralPath $path
   Initialize-OfflineHive
-  $prepared=[FactoryOfflineHive]::PrepareTamperProtection($path,$next)
-  if(!$prepared){return $false}
-  return ((Complete-OfflineHiveReplacement $path $next $acl) -eq 0)
- }catch{return $false}
+  $created=$false
+  $ownsNext=$true
+  if([FactoryOfflineHive]::PrepareTamperProtection($path,$next,[ref]$created)){
+   $code=Complete-OfflineHiveReplacement $path $next $acl
+   if($code -in @(0,13)){
+    $receipt.offline_tamper_written=$true
+    $receipt.offline_tamper_features_created=$created
+    $receipt.failure=$code
+   }
+  }
+ }catch{}
  finally{
-  if($prepared -and (Test-Path -LiteralPath $next)){Remove-Item -LiteralPath $next -Force -ErrorAction SilentlyContinue}
+  if($ownsNext){
+   # ORSaveHive can leave a partial file even when it returns an error.
+   try{Assert-OfflinePath $Mount $next;[IO.File]::Delete($next)}
+   catch{if(!$receipt.failure){$receipt.failure=14}}
+  }
  }
+ return $receipt
 }
