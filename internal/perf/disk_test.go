@@ -30,7 +30,9 @@ func TestDiskBlockArithmeticBoundsAndReservedSpace(t *testing.T) {
 }
 
 func TestDiskFailuresDoNotLoseCPUAndMemory(t *testing.T) {
-	s := &Sampler{read: func() (counters, error) { return counters{cpu: []cpuTime{{1, 10}}, total: 100, available: 50}, nil }}
+	s := &Sampler{read: func() (counters, error) {
+		return counters{cpu: []cpuTime{{busy: 1, total: 10}}, total: 100, available: 50}, nil
+	}}
 	for _, reader := range []func() (DiskSpace, error){
 		func() (DiskSpace, error) { return DiskSpace{}, errors.New("unavailable") },
 		func() (DiskSpace, error) { return DiskSpace{100, 101}, nil },
@@ -80,7 +82,7 @@ func TestDiskOutputBoundedNumericAndUnavailableHonest(t *testing.T) {
 	}
 	var out bytes.Buffer
 	PrintEnd(context.Background(), &out, directory)
-	if strings.Contains(out.String(), "synthetic-private") || !strings.Contains(out.String(), "runner disk minimum available=3.00 GiB; latest=3.00/8.00 GiB available; samples=1") || strings.Count(out.String(), "\n") != 1 {
+	if strings.Contains(out.String(), "synthetic-private") || !strings.Contains(out.String(), "runner disk minimum available=3.00 GiB; latest=3.00/8.00 GiB available; samples=1") || strings.Count(out.String(), "\n") != 2 {
 		t.Fatal(out.String())
 	}
 	r.Disk = nil

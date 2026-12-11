@@ -228,6 +228,7 @@ func (p *Provider) CollectDiagnostics(ctx context.Context, name, dir string) err
 	if err != nil {
 		return err
 	}
+	copyHostPerformance(r.Directory, dir)
 	if !s.Running {
 		return nil
 	}

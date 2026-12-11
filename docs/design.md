@@ -315,15 +315,36 @@ replaced, rather than appended. No process names, arguments, environment values,
 host identifiers or credentials are collected. Only validated numeric fields
 are re-encoded at both the guest archive producer and host extraction boundary;
 invalid optional reports are skipped without losing official runner diagnostics.
+Linux samples include `some` and `full` pressure for I/O, memory and CPU from
+the change in PSI totals over elapsed time, plus I/O wait and steal shares of
+total logical CPU time. Each available share has a duration-weighted average
+and a sampled peak with its timestamp. Missing or reset counters leave the
+affected interval unavailable. On every OS the report window starts at the
+first wake that observes the job. The one-second recorder loop uses the
+monotonic clock to keep the longest gap between active wakes, its end time and
+the count of gaps of at least two seconds.
 
 The official runner's job-start hook prints a memory/capacity snapshot in
-GitHub's Set up runner log. Its job-completed hook prints two compact resource
-summary lines in Complete runner; it allows at most two seconds for a final
+GitHub's Set up runner log. Its job-completed hook prints compact resource and
+stall summaries in Complete runner and allows at most two seconds for a final
 sample. Hooks report unavailable intervals honestly and telemetry errors cannot
 fail the job. Optional completion-hook installation failure leaves normal runner
 startup intact. No detached logging process, extra service, host endpoint or
 workflow change is needed. Hook output on a lost guest may be unavailable, while
 its last retained report remains eligible for normal diagnostics.
+
+On Windows, each Crosvm supervisor samples its Linux instance every five
+seconds. The bounded `host-performance.json` stores duration-weighted averages
+and dated peaks for job CPU and I/O rates, CPU by thread class and the busiest
+thread in each class, and latency, throughput and queue depth of the instance
+volume. CPU shares use one core as 100%. Thread descriptions are reduced to
+fixed classes at capture and discarded. The report also records the longest
+monotonic wake-up gap and the count of gaps of at least two seconds.
+Unavailable intervals leave the affected statistics unchanged, including
+their last observation time. Sampling and atomic writes run independently of
+the one-second stop, network inventory and log-limit checks. The controller
+re-encodes validated reports for diagnostics and logs numeric peaks and CPU
+averages during owned deletion.
 
 The macOS provider uploads the current host binary once per disposable clone
 at `/tmp/bivouac-helper`, shared by telemetry, optional caching and the macOS
@@ -1688,6 +1709,27 @@ identities, unmarked directories or unknown files retain the record and
 reservation and are listed as unmanaged. Overlay admission conservatively
 reserves full possible raw-sized growth, metadata, capped native logs and host
 disk headroom.
+
+Crosvm serves the QCOW overlay from one blocking-pool thread under one file
+lock. By default the guest feeds it six 256-entry queues of single-segment
+requests up to 4 MiB. Cached host writes then let one throttled write, or a
+FlushFileBuffers of gigabytes of dirty host cache, hold the lock for seconds
+while guest reads (page-ins, `dlopen`, metadata) wait behind every queued write.
+Jobs saw this as multi-second whole-guest slowdowns with idle vCPUs. The launch
+therefore opens the overlay write-through, using the runtime patch's
+`write-through` block option (`FILE_FLAG_WRITE_THROUGH`). It also limits the
+guest to one eight-entry virtio-blk queue on the kernel command line. Crosvm
+guest preparation sets the root disk to `mq-deadline`, which dispatches reads
+ahead of writes, and to 128 KiB requests, which bound each lock hold. It reads
+both back and fails preparation if either is missing.
+
+Each part was tried alone and rejected:
+- Write-through without the queue bounds made reads worse: the backlog drains
+  at device speed.
+- Guest limits on the cached runtime left about 0.6 s outliers from host
+  flushes.
+- More pool threads did not help, because the lock serializes them.
+- `direct=true` cannot open the unaligned QCOW.
 
 Raw baseline contents are operator-managed and are not hashed. Admission checks
 regular-file size, freezes the configured path and verifies each QCOW overlay's

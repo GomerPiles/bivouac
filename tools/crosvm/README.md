@@ -5,7 +5,11 @@ Its `RESERVED` list must match `netpolicy.Reserved()`, enforced by a Go test.
 `windows-runtime.patch` applies to Crosvm
 `b2c03d01cdee82e72707ec34c470805d5998ab5f` and includes loopback-only SSH
 management forwarding, the pre-Slirp packet hook, IPv6/host-loopback disabling,
-and the previously tested Windows net/input/QCOW portability fixes. Copy the
+and the previously tested Windows net/input/QCOW portability fixes, plus a
+`write-through` block option that opens writable disks with
+`FILE_FLAG_WRITE_THROUGH`. The provider always passes it: deploy a runtime
+built with this patch before a controller that requires it, because an older
+runtime rejects the unknown option and no Linux guest boots. Copy the
 module as `third_party/libslirp-rs/src/bivouac_public.rs` after applying the
 patch. These source changes preserve Crosvm's upstream licensing; the new
 module is MIT licensed. No third-party binary is redistributed here.

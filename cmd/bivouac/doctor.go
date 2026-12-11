@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -85,7 +86,7 @@ func (e env) doctor(ctx context.Context, args []string) error {
 				add("FAIL", "state", err.Error())
 				continue
 			}
-			lp, err := buildLinuxProvider(ctx, name, *p.Crosvm, st)
+			lp, err := buildLinuxProvider(ctx, name, *p.Crosvm, st, slog.Default())
 			if err != nil {
 				add("FAIL", "crosvm "+name, err.Error())
 				continue

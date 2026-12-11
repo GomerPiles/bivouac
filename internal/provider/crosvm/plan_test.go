@@ -36,13 +36,16 @@ func TestLaunchHasOnlyOwnedDiskAndMandatoryPublicPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(args, r.Disk) || !slices.Contains(args, gpuOptions) || !slices.Contains(environment, "BIVOUAC_SLIRP_POLICY="+Policy) {
+	if !slices.Contains(args, r.Disk+",write-through=true") || !slices.Contains(args, gpuOptions) || !slices.Contains(environment, "BIVOUAC_SLIRP_POLICY="+Policy) {
 		t.Fatal("missing fixed isolation/GPU fields")
 	}
 	for _, argument := range args {
 		if strings.HasPrefix(argument, "--dir") || strings.HasPrefix(argument, "--shared-dir") || strings.HasPrefix(argument, "--disable-sandbox") || strings.HasPrefix(argument, "--vsock") {
 			t.Fatal("host exposure in fixed plan")
 		}
+	}
+	if i := slices.Index(args, "--params"); i < 0 || i+1 >= len(args) || !strings.Contains(args[i+1], " virtio_blk.num_request_queues=1 virtio_blk.queue_depth=8") {
+		t.Fatal("bounded virtio-blk queue missing")
 	}
 	if !slices.Contains(environment, "BIVOUAC_SLIRP_HOST_PREFIXES=192.168.1.0/24,8.8.8.0/24") {
 		t.Fatal("host public/private networks missing")

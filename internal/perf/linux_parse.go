@@ -17,9 +17,11 @@ func parseLinux(stat, memory io.Reader) (counters, error) {
 			continue
 		}
 		id, err := strconv.Atoi(strings.TrimPrefix(f[0], "cpu"))
-		if err != nil || id != len(result.cpu) || len(result.cpu) >= maxCPUs || len(f) < 5 {
+		if err != nil || id < 0 || len(result.cpu) >= maxCPUs || len(f) < 5 ||
+			(len(result.cpu) > 0 && id <= result.cpu[len(result.cpu)-1].id) {
 			return result, errors.New("invalid logical CPU counters")
 		}
+		cpu := cpuTime{id: id}
 		var total, idle uint64
 		// Guest/guest_nice are already counted in user/nice, so exclude them.
 		for i := 1; i < min(len(f), 9); i++ {
@@ -28,11 +30,18 @@ func parseLinux(stat, memory io.Reader) (counters, error) {
 				return result, errors.New("invalid logical CPU counters")
 			}
 			total += n
-			if i == 4 || i == 5 {
+			switch i {
+			case 4:
 				idle += n
-			} // Idle plus I/O wait do not consume CPU.
+			case 5:
+				idle += n // I/O wait does not consume CPU.
+				cpu.iowait = stallCounter{total: n, valid: true}
+			case 8:
+				cpu.steal = stallCounter{total: n, valid: true}
+			}
 		}
-		result.cpu = append(result.cpu, cpuTime{busy: total - idle, total: total})
+		cpu.busy, cpu.total = total-idle, total
+		result.cpu = append(result.cpu, cpu)
 	}
 	if lines.Err() != nil {
 		return result, errors.New("CPU counter read failed")
@@ -60,4 +69,52 @@ func parseLinux(stat, memory io.Reader) (counters, error) {
 		return result, errors.New("incomplete performance counters")
 	}
 	return result, nil
+}
+
+func parsePressure(input io.Reader) pressureTotals {
+	var result pressureTotals
+	var someSeen, fullSeen bool
+	lines := bufio.NewScanner(input)
+	for lines.Scan() {
+		fields := strings.Fields(lines.Text())
+		if len(fields) == 0 {
+			continue
+		}
+		switch fields[0] {
+		case "some":
+			if someSeen {
+				result.some = stallCounter{}
+			} else {
+				result.some = parsePressureTotal(fields[1:])
+			}
+			someSeen = true
+		case "full":
+			if fullSeen {
+				result.full = stallCounter{}
+			} else {
+				result.full = parsePressureTotal(fields[1:])
+			}
+			fullSeen = true
+		}
+	}
+	if lines.Err() != nil {
+		return pressureTotals{}
+	}
+	return result
+}
+
+func parsePressureTotal(fields []string) stallCounter {
+	var result stallCounter
+	for _, field := range fields {
+		value, found := strings.CutPrefix(field, "total=")
+		if !found {
+			continue
+		}
+		total, err := strconv.ParseUint(value, 10, 64)
+		if result.valid || err != nil {
+			return stallCounter{}
+		}
+		result = stallCounter{total: total, valid: true}
+	}
+	return result
 }
