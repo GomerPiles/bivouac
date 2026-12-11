@@ -27,11 +27,20 @@ func (j *hostJobAccess) disable() {
 	j.handle = 0
 }
 
-func (j *hostJobAccess) query(class int32, output unsafe.Pointer, size uint32, returned *uint32) bool {
+// query fills output through LazyProc.Call, whose uintptr arguments keep the
+// buffer on the heap. The x/sys wrapper takes a bare uintptr instead: a stack
+// buffer then moves when the call grows the stack, and the kernel writes into
+// the stale copy.
+func (j *hostJobAccess) query(class uint32, output unsafe.Pointer, size uint32, returned *uint32) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.handle == 0 {
+		return false
+	}
+	proc := windows.NewLazySystemDLL("kernel32.dll").NewProc("QueryInformationJobObject")
 	// #nosec G103 -- Output is a fixed Win32 structure supplied by the caller.
-	return j.handle != 0 && windows.QueryInformationJobObject(j.handle, class, uintptr(output), size, returned) == nil
+	ok, _, _ := proc.Call(uintptr(j.handle), uintptr(class), uintptr(output), uintptr(size), uintptr(unsafe.Pointer(returned)))
+	return ok != 0
 }
 
 func (j *hostJobAccess) contains(proc *windows.LazyProc, process windows.Handle) bool {
@@ -116,13 +125,13 @@ func sampleHostVolumes(ctx context.Context, directory string, requests <-chan ch
 }
 
 func readHostJob(job *hostJobAccess) *jobCounters {
-	var raw struct {
+	raw := new(struct {
 		User, Kernel, PeriodUser, PeriodKernel int64
 		Faults, Processes, Active, Terminated  uint32
 		IO                                     windows.IO_COUNTERS
-	}
+	})
 	// #nosec G103 -- JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION.
-	if !job.query(windows.JobObjectBasicAndIoAccountingInformation, unsafe.Pointer(&raw), uint32(unsafe.Sizeof(raw)), nil) ||
+	if !job.query(windows.JobObjectBasicAndIoAccountingInformation, unsafe.Pointer(raw), uint32(unsafe.Sizeof(*raw)), nil) ||
 		raw.User < 0 || raw.Kernel < 0 {
 		return nil
 	}
@@ -134,13 +143,13 @@ func readHostJob(job *hostJobAccess) *jobCounters {
 }
 
 func (api hostThreadAPI) jobThreads(ctx context.Context, job *hostJobAccess) map[threadKey]threadCPU {
-	var list struct {
+	list := new(struct {
 		Assigned, Listed uint32
 		PIDs             [256]uintptr
-	}
+	})
 	var returned uint32
 	// #nosec G103 -- Fixed-capacity JOBOBJECT_BASIC_PROCESS_ID_LIST.
-	if !job.query(windows.JobObjectBasicProcessIdList, unsafe.Pointer(&list), uint32(unsafe.Sizeof(list)), &returned) ||
+	if !job.query(windows.JobObjectBasicProcessIdList, unsafe.Pointer(list), uint32(unsafe.Sizeof(*list)), &returned) ||
 		list.Assigned != list.Listed || list.Listed > uint32(len(list.PIDs)) ||
 		uintptr(returned) < 8+uintptr(list.Listed)*unsafe.Sizeof(uintptr(0)) {
 		return nil

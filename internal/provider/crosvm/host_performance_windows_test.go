@@ -3,6 +3,8 @@
 package crosvm
 
 import (
+	"os"
+	"os/exec"
 	"runtime"
 	"testing"
 	"time"
@@ -68,5 +70,61 @@ func TestHostPerformanceNativeJobAccounting(t *testing.T) {
 	job := hostJobAccess{handle: h}
 	if counters := readHostJob(&job); counters == nil || *counters != (jobCounters{}) {
 		t.Fatal("empty native job did not return zero accounting counters")
+	}
+}
+
+// A fresh goroutine starts with a small stack, so the first native query grows
+// it. Stack buffers passed to the kernel as bare uintptrs would then be filled
+// in their stale copy and read back empty.
+func TestHostPerformanceJobQueriesSurviveStackGrowth(t *testing.T) {
+	if os.Getenv("BIVOUAC_HOST_PERF_CHILD") == "1" {
+		time.Sleep(30 * time.Second)
+		return
+	}
+	api, ok := loadHostThreadAPI()
+	if !ok {
+		t.Skip("thread accounting API unavailable")
+	}
+	h, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		t.Skip("temporary job object unavailable")
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	limits := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
+	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	// #nosec G103 -- Fixed Win32 limit structure.
+	if _, err := windows.SetInformationJobObject(h, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
+		t.Skip("temporary job limits unavailable")
+	}
+	// #nosec G702 -- Re-runs this test binary as a fixed sleeping helper.
+	child := exec.Command(os.Args[0], "-test.run=^TestHostPerformanceJobQueriesSurviveStackGrowth$")
+	child.Env = append(os.Environ(), "BIVOUAC_HOST_PERF_CHILD=1")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
+	// #nosec G115 -- Windows process IDs are 32-bit.
+	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(child.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = windows.CloseHandle(process) }()
+	if err := windows.AssignProcessToJobObject(h, process); err != nil {
+		t.Skip("child could not join the temporary job")
+	}
+	job := hostJobAccess{handle: h}
+	type result struct {
+		threads int
+		job     bool
+	}
+	done := make(chan result)
+	for range 4 {
+		go func() {
+			threads := api.jobThreads(t.Context(), &job)
+			done <- result{threads: len(threads), job: readHostJob(&job) != nil}
+		}()
+		if r := <-done; r.threads == 0 || !r.job {
+			t.Fatalf("first query on a fresh goroutine lost its output: %+v", r)
+		}
 	}
 }
