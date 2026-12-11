@@ -24,6 +24,9 @@ type ProvisionRequest struct {
 	// Mask and Enable are the image profile's systemd units.
 	Mask   []string `json:"mask,omitempty"`
 	Enable []string `json:"enable,omitempty"`
+	// ExportBoot writes the installed kernel, initrd and root filesystem
+	// UUID to BootExportDevice for a direct kernel boot.
+	ExportBoot bool `json:"export_boot,omitempty"`
 }
 
 // ProvisionRecipeName is shared with host configuration and the factory registry.

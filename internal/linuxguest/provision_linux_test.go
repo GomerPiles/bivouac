@@ -133,6 +133,7 @@ func TestProvisionFilesystemAndFixedCommandFlow(t *testing.T) {
 		"usr/local/bin/bivouac": helper, "usr/local/libexec/bivouac-guest": helper,
 		"etc/systemd/system/bivouac-guest-agent.service":               linuxassets.GuestAgentUnit(),
 		"etc/systemd/system/bivouac-guest-agent.service.d/runner.conf": []byte(provisionAgentDropin),
+		"etc/systemd/system/bivouac-guest-clock.service":               linuxassets.GuestClockUnit(),
 		"etc/netplan/99-bivouac.yaml":                                  []byte(provisionNetwork),
 	} {
 		got, err := p.root.ReadFile(name)
@@ -162,7 +163,7 @@ func TestProvisionFilesystemAndFixedCommandFlow(t *testing.T) {
 		}
 	}
 	all := strings.Join(joined, "\n")
-	for _, want := range []string{"/usr/sbin/usermod --append --groups docker bivouac", "/usr/bin/systemctl mask apt-daily.timer snapd.service", "/usr/bin/systemctl unmask fstrim.timer", "/usr/bin/systemctl enable fstrim.timer", "/usr/bin/systemctl disable ssh.service", "/usr/bin/systemctl disable ssh.socket", "/usr/bin/cloud-init clean --logs --seed", "/usr/sbin/netplan generate", provisionStage + " guest linux prepare-image"} {
+	for _, want := range []string{"/usr/sbin/usermod --append --groups docker bivouac", "/usr/bin/systemctl mask apt-daily.timer snapd.service", "/usr/bin/systemctl unmask fstrim.timer", "/usr/bin/systemctl enable fstrim.timer", "/usr/bin/systemctl disable ssh.service", "/usr/bin/systemctl disable ssh.socket", "/usr/bin/systemctl enable bivouac-guest-agent.service bivouac-guest-clock.service", "/usr/bin/cloud-init clean --logs --seed", "/usr/sbin/netplan generate", provisionStage + " guest linux prepare-image"} {
 		if !strings.Contains(all, want) {
 			t.Fatal("missing recipe step", want)
 		}

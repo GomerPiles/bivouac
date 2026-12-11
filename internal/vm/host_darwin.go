@@ -76,13 +76,13 @@ func readTartConfig(dir string) (tartConfig, error) {
 	return parseTartConfig(data)
 }
 
-// stage copies src's disk and NVRAM, writes m, and renames the result to
-// name.
+// stage copies src's image files (m.Files), writes m, and renames the result
+// to name.
 func (h Store) stage(src, name string, m Manifest) error {
 	if err := validName(name); err != nil {
 		return err
 	}
-	for _, f := range []string{DiskFile, NVRAMFile} {
+	for _, f := range m.Files() {
 		if _, err := os.Stat(filepath.Join(src, f)); err != nil {
 			return fmt.Errorf("%s lacks %s (stacked disks are unsupported)", src, f)
 		}
@@ -107,7 +107,7 @@ func (h Store) stage(src, name string, m Manifest) error {
 			_ = os.RemoveAll(stage)
 		}
 	}()
-	for _, f := range []string{DiskFile, NVRAMFile} {
+	for _, f := range m.Files() {
 		if err := copyFile(filepath.Join(src, f), filepath.Join(stage, f)); err != nil {
 			return fmt.Errorf("copy %s: %w", f, err)
 		}

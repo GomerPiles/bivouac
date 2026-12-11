@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 type linuxRecorder struct {
 	*recorder
 	os, arch, uid, hash string
+	clockSkew           time.Duration
 	report              []byte
 	status              []byte
 	diagnostics         []byte
@@ -57,6 +59,8 @@ func (r *linuxRecorder) Run(ctx context.Context, args []string, in io.Reader, ou
 		}
 	case "/usr/bin/id":
 		value = r.uid
+	case "/usr/bin/date":
+		value = strconv.FormatInt(time.Now().Add(r.clockSkew).UnixMilli(), 10) + "\n"
 	case "/bin/sh":
 		value = r.hash + "  " + linuxguest.PreparedHelper + "\n"
 	case linuxguest.PreparedHelper:
@@ -472,5 +476,23 @@ func TestLinuxIsolationAndRecordAdmissionBeforeMutations(t *testing.T) {
 	}
 	if len(r.calls) != before {
 		t.Fatal("refused start mutated runtime")
+	}
+}
+
+func TestLinuxClockAccountsForProbeRoundTrip(t *testing.T) {
+	// The guest samples its clock at the end of a slow probe; the reply time
+	// would hide skew beyond the bound if only the request time were used.
+	probe := func(offset time.Duration) LinuxExecutor {
+		return func(context.Context, []string, io.Reader, int) ([]byte, error) {
+			entered := time.Now()
+			time.Sleep(350 * time.Millisecond)
+			return []byte(strconv.FormatInt(entered.Add(offset).UnixMilli(), 10) + "\n"), nil
+		}
+	}
+	if err := checkLinuxClock(t.Context(), probe(-4900*time.Millisecond)); err == nil {
+		t.Fatal("guest clock more than 5 s behind at sampling accepted")
+	}
+	if err := checkLinuxClock(t.Context(), probe(time.Second)); err != nil {
+		t.Fatal("slow probe of a close clock refused:", err)
 	}
 }

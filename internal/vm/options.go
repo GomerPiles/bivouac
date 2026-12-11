@@ -32,6 +32,8 @@ type MachineOptions struct {
 	// Factory disks are Linux-only, fixed-role attachments; never runner devices.
 	SeedDisk    string
 	ReceiptDisk string
+	// BootDisk receives the guest's exported kernel and initrd.
+	BootDisk string
 	// Display overrides the manifest's display (macOS guests).
 	Display Display
 	// DiskSync is "full" (default: guest flushes reach the disk), "fsync",
@@ -52,7 +54,7 @@ var ErrNestedUnsupported = errors.New("this Mac does not support nested virtuali
 // virtualization for a guest other than Linux, or a display for a guest
 // other than macOS.
 func (o MachineOptions) CheckGuest(m Manifest) error {
-	if (o.SeedDisk != "" || o.ReceiptDisk != "") && m.OS != "linux" {
+	if o.factoryDisks() && m.OS != "linux" {
 		return errors.New("factory disks require a Linux guest")
 	}
 	if o.Nested && m.OS != "linux" {
@@ -62,6 +64,10 @@ func (o MachineOptions) CheckGuest(m Manifest) error {
 		return fmt.Errorf("a display applies only to macOS guests, not %s", m.OS)
 	}
 	return nil
+}
+
+func (o MachineOptions) factoryDisks() bool {
+	return o.SeedDisk != "" || o.ReceiptDisk != "" || o.BootDisk != ""
 }
 
 // VZDiskImageSynchronizationMode values.
@@ -85,12 +91,12 @@ func diskSyncMode(name string) (int, error) {
 
 // Validate checks the options without a VM.
 func (o MachineOptions) Validate() error {
-	for _, p := range []string{o.SeedDisk, o.ReceiptDisk} {
+	for _, p := range []string{o.SeedDisk, o.ReceiptDisk, o.BootDisk} {
 		if p != "" && (!filepath.IsAbs(p) || strings.ContainsAny(p, "\x00\r\n")) {
 			return errors.New("factory disk path must be absolute")
 		}
 	}
-	if o.SeedDisk != "" || o.ReceiptDisk != "" {
+	if o.factoryDisks() {
 		if o.DiskSync != "" && o.DiskSync != "full" {
 			return errors.New("factory disks require full synchronization")
 		}
@@ -183,6 +189,9 @@ func (o RunOptions) Args() []string {
 	if o.Machine.ReceiptDisk != "" {
 		args = append(args, "--receipt-disk", o.Machine.ReceiptDisk)
 	}
+	if o.Machine.BootDisk != "" {
+		args = append(args, "--boot-disk", o.Machine.BootDisk)
+	}
 	if o.Machine.Nested {
 		args = append(args, "--nested")
 	}
@@ -208,6 +217,7 @@ func ParseArgs(args []string) (RunOptions, error) {
 	fs.StringVar(&o.Machine.DiskSync, "disk-sync", "", "")
 	fs.StringVar(&o.Machine.SeedDisk, "seed-disk", "", "")
 	fs.StringVar(&o.Machine.ReceiptDisk, "receipt-disk", "", "")
+	fs.StringVar(&o.Machine.BootDisk, "boot-disk", "", "")
 	fs.BoolVar(&o.Machine.Nested, "nested", false, "")
 	if err := fs.Parse(args); err != nil {
 		return o, err

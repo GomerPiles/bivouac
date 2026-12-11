@@ -2,13 +2,19 @@ package vz
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/GomerPiles/bivouac/internal/guestagent"
 	"github.com/GomerPiles/bivouac/internal/linuxguest"
 	"github.com/GomerPiles/bivouac/internal/vm"
 	"github.com/GomerPiles/bivouac/internal/vzrecipe"
@@ -32,6 +38,7 @@ func TestLinuxBaselineAdmissionBuildMessagesAndHelperFreshness(t *testing.T) {
 	}
 	m.Guest.Sudo = false
 	m.Build = &vm.Build{Recipe: recipe.Name, SourceURL: recipe.Source.URLs[0], SourceSHA256: recipe.Source.SHA256, RunnerURL: recipe.Runner.URLs[0], RunnerSHA256: recipe.Runner.SHA256, HelperSHA256: strings.Repeat("a", 64), HostSHA256: strings.Repeat("b", 64), DiskBytes: 64 * vzrecipe.GiB}
+	pinDirectBoot(t, p.vmDir(spec.Baseline), &m)
 	if err := vm.WriteManifest(p.vmDir(spec.Baseline), m); err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +55,16 @@ func TestLinuxBaselineAdmissionBuildMessagesAndHelperFreshness(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Build.HelperSHA256 = hash
+	boot := m.Boot
+	m.Boot = nil
+	if err := vm.WriteManifest(p.vmDir(spec.Baseline), m); err != nil {
+		t.Fatal(err)
+	}
+	stale := "baseline build is stale; run `" + BaselineBuildCommand(spec.Baseline, p.name, true) + "`"
+	if _, err := CheckRunnerBaseline(string(p.store), spec.Baseline, p.name, p.runner); err == nil || err.Error() != stale {
+		t.Fatal("factory baseline without direct-boot pins admitted", err)
+	}
+	m.Boot = boot
 	if err := vm.WriteManifest(p.vmDir(spec.Baseline), m); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +75,8 @@ func TestLinuxBaselineAdmissionBuildMessagesAndHelperFreshness(t *testing.T) {
 func TestFactoryGateSharesReadinessAndRequiresRootGrowth(t *testing.T) {
 	cfg := linuxguest.GuestConfig{Profile: linuxguest.VZ, Name: "bivouac-factory-fixture", ControllerID: "factory-fixture", RunnerDir: "/opt/actions-runner"}
 	hash := strings.Repeat("a", 64)
-	for _, kind := range []string{"success", "small-root", "root-overflow", "root-output", "cloud-init", "helper", "root-agent", "profile", "output-bound"} {
+	const cmdline = "root=UUID=0b0c6a9e-2f4e-4c9b-9a51-7a1d0d6f2a10 ro quiet cloud-init=disabled"
+	for _, kind := range []string{"success", "small-root", "root-overflow", "root-output", "cloud-init", "helper", "root-agent", "profile", "output-bound", "efi-boot", "cmdline-extra", "cmdline-no-clock", "clock-stale", "clock-ahead"} {
 		t.Run(kind, func(t *testing.T) {
 			calls := 0
 			exec := func(ctx context.Context, args []string, in io.Reader, limit int) ([]byte, error) {
@@ -96,6 +114,26 @@ func TestFactoryGateSharesReadinessAndRequiresRootGrowth(t *testing.T) {
 						c.Profile = linuxguest.Crosvm
 					}
 					return json.Marshal(linuxguest.GuestPreparation{Config: c, DNSDHCP: true})
+				case "/usr/bin/date":
+					now := time.Now()
+					switch kind {
+					case "clock-stale":
+						now = now.Add(-6 * time.Second)
+					case "clock-ahead":
+						now = now.Add(6 * time.Second)
+					}
+					return []byte(strconv.FormatInt(now.UnixMilli(), 10) + "\n"), nil
+				case "/usr/bin/cat":
+					booted := linuxguest.LaunchCommandLine(cmdline, time.Now())
+					switch kind {
+					case "efi-boot":
+						booted = "BOOT_IMAGE=/vmlinuz-6.8.0-49-generic root=LABEL=cloudimg-rootfs ro"
+					case "cmdline-extra":
+						booted = linuxguest.LaunchCommandLine(cmdline+" init=/bin/sh", time.Now())
+					case "cmdline-no-clock":
+						booted = cmdline
+					}
+					return []byte(booted + "\n"), nil
 				case "/usr/bin/test":
 					if kind == "cloud-init" {
 						return nil, errors.New("missing marker")
@@ -116,7 +154,7 @@ func TestFactoryGateSharesReadinessAndRequiresRootGrowth(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 			defer cancel()
-			err := CheckLinuxFactoryGate(ctx, exec, cfg, hash, 64*vzrecipe.GiB)
+			err := CheckLinuxFactoryGate(ctx, exec, cfg, hash, 64*vzrecipe.GiB, cmdline)
 			if (err == nil) != (kind == "success") || calls == 0 {
 				t.Fatal("wrong gate result", err)
 			}
@@ -139,6 +177,7 @@ func TestHistoricalFactoryPinsAreReadableButRefuseNewAdmission(t *testing.T) {
 			r := vzrecipe.Registry()[0]
 			m.Guest.Sudo = false
 			m.Build = &vm.Build{Recipe: r.Name, SourceURL: r.Source.URLs[0], SourceSHA256: r.Source.SHA256, RunnerURL: r.Runner.URLs[0], RunnerSHA256: r.Runner.SHA256, HelperSHA256: hash, HostSHA256: strings.Repeat("b", 64), DiskBytes: 64 * vzrecipe.GiB}
+			pinDirectBoot(t, p.vmDir(spec.Baseline), &m)
 			if err := vm.WriteManifest(p.vmDir(spec.Baseline), m); err != nil {
 				t.Fatal(err)
 			}
@@ -210,4 +249,44 @@ func TestSharedAgentWaitKeepsRunnerDeadline(t *testing.T) {
 	if err := WaitAgent(ctx, exec, nil, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Readiness is observed about one poll after the agent answers, not at the
+// next step of a backoff schedule.
+func TestAgentWaitObservesReadinessPromptly(t *testing.T) {
+	start := time.Now()
+	ready := start.Add(350 * time.Millisecond)
+	probes := 0
+	exec := func(context.Context, []string, io.Reader, int) ([]byte, error) {
+		probes++
+		if time.Now().Before(ready) {
+			return nil, guestagent.ErrUnavailable
+		}
+		return nil, nil
+	}
+	if err := WaitAgent(context.Background(), exec, nil, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if late := time.Since(ready); late > agentPoll+150*time.Millisecond || probes < 3 {
+		t.Fatalf("readiness observed %s late after %d probes", late, probes)
+	}
+	done := make(chan struct{})
+	close(done)
+	unavailable := func(context.Context, []string, io.Reader, int) ([]byte, error) { return nil, guestagent.ErrUnavailable }
+	if err := WaitAgent(context.Background(), unavailable, done, func() error { return nil }); err == nil {
+		t.Fatal("stopped helper reported ready")
+	}
+}
+
+// pinDirectBoot gives a factory manifest the kernel-only boot block a current
+// build records, with a matching kernel beside it.
+func pinDirectBoot(t *testing.T, dir string, m *vm.Manifest) {
+	t.Helper()
+	kernel := make([]byte, 4096)
+	copy(kernel[56:], "ARM\x64")
+	if err := os.WriteFile(filepath.Join(dir, vm.KernelFile), kernel, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(kernel)
+	m.Boot = &vm.LinuxBoot{KernelSHA256: hex.EncodeToString(sum[:]), CommandLine: "root=PARTUUID=fae547bb-4216-4aee-853e-91e653bc3459 rootfstype=ext4 rootwait ro quiet cloud-init=disabled"}
 }

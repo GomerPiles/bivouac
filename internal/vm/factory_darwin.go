@@ -33,7 +33,7 @@ func (h Store) CloneFactory(build, gate string) error {
 	if err = os.Mkdir(dst, 0700); err != nil {
 		return err
 	}
-	for _, name := range []string{DiskFile, NVRAMFile} {
+	for _, name := range m.Files() {
 		if err := unix.Clonefile(filepath.Join(src, name), filepath.Join(dst, name), unix.CLONE_NOFOLLOW); err != nil {
 			return err
 		}
@@ -98,7 +98,7 @@ func (h Store) CloneBaselineToFactory(source, build string, cpu int, memoryMiB u
 		m.MemoryMiB = max(memoryMiB, m.MemoryMinMiB)
 	}
 	m.Prepared = nil
-	for _, name := range []string{DiskFile, NVRAMFile} {
+	for _, name := range m.Files() {
 		if err := unix.Clonefile(filepath.Join(src, name), filepath.Join(dst, name), unix.CLONE_NOFOLLOW); err != nil {
 			return err
 		}

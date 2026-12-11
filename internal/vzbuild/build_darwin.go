@@ -165,12 +165,16 @@ func Build(ctx context.Context, o Options) (result error) {
 	if err = writeReceipt(receipt); err != nil {
 		return err
 	}
+	bootExport := filepath.Join(buildDir, bootExportFile)
+	if err = writeBootExport(bootExport); err != nil {
+		return err
+	}
 	rec.Phase = "provisioning"
 	if err = writeRecord(f.dir, rec); err != nil {
 		return err
 	}
 	provisionCtx, cancel := context.WithTimeout(ctx, r.ProvisionTimeout)
-	opts := vm.RunOptions{Dir: buildDir, AgentPort: guestagent.Port, RootlessNetwork: true, Network: o.Network, Machine: vm.MachineOptions{SeedDisk: filepath.Join(buildDir, "seed.iso"), ReceiptDisk: receipt, DiskSync: "full"}}
+	opts := vm.RunOptions{Dir: buildDir, AgentPort: guestagent.Port, RootlessNetwork: true, Network: o.Network, Machine: vm.MachineOptions{SeedDisk: filepath.Join(buildDir, "seed.iso"), ReceiptDisk: receipt, BootDisk: bootExport, DiskSync: "full"}}
 	opts.AgentSocket, err = f.store.SocketPath(buildName)
 	if err == nil {
 		err = provisionVM(provisionCtx, exe, opts)
@@ -188,13 +192,16 @@ func Build(ctx context.Context, o Options) (result error) {
 	if err != nil {
 		return err
 	}
-	for _, name := range []string{vm.NVRAMFile, "seed.iso", "receipt.img", "launch.log"} {
+	// Clones boot the exported kernel directly: no firmware, boot loader or
+	// NVRAM. The disk keeps its own EFI boot path.
+	manifest.Boot, err = captureBoot(bootExport, buildDir)
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{vm.NVRAMFile, "seed.iso", "receipt.img", bootExportFile, "launch.log"} {
 		if err = os.Remove(filepath.Join(buildDir, name)); err != nil {
 			return err
 		}
-	}
-	if err = vm.CreateEFIStore(filepath.Join(buildDir, vm.NVRAMFile)); err != nil {
-		return err
 	}
 	manifest.Build = &vm.Build{Recipe: r.Name, SourceURL: r.Source.URLs[0], SourceSHA256: r.Source.SHA256, RunnerURL: r.Runner.URLs[0], RunnerSHA256: r.Runner.SHA256, HelperSHA256: helperDigest, HostSHA256: hostDigest, DiskBytes: diskBytes, ProfileSHA256: o.plan.SHA256()}
 	if len(o.plan.Keep) != 0 {
@@ -310,7 +317,11 @@ func writeSeed(dir string, r vzrecipe.Recipe, plan guesttune.Plan, helper, helpe
 	return out.Sync()
 }
 func syncVM(dir string) error {
-	for _, name := range []string{vm.ManifestFile, vm.DiskFile, vm.NVRAMFile} {
+	m, err := vm.ReadManifest(dir)
+	if err != nil {
+		return err
+	}
+	for _, name := range append(m.Files(), vm.ManifestFile) {
 		f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDWR, 0)
 		if err != nil {
 			return err

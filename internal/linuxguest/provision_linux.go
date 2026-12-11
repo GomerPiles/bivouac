@@ -107,6 +107,12 @@ func provisionLinux(ctx context.Context, input io.Reader, out io.Writer) (result
 		return err
 	}
 	stage = 17
+	if request.ExportBoot {
+		if err := p.exportBoot(ctx, BootExportDevice); err != nil {
+			return err
+		}
+	}
+	stage = 18
 	return json.NewEncoder(out).Encode(report)
 }
 
@@ -385,13 +391,14 @@ func (p provisioner) provision(ctx context.Context, request ProvisionRequest, he
 		{"usr/local/bin/bivouac", helper, 0755},
 		{"etc/systemd/system/bivouac-guest-agent.service", linuxassets.GuestAgentUnit(), 0644},
 		{"etc/systemd/system/bivouac-guest-agent.service.d/runner.conf", []byte(provisionAgentDropin), 0644},
+		{"etc/systemd/system/bivouac-guest-clock.service", linuxassets.GuestClockUnit(), 0644},
 		{strings.TrimPrefix(provisionStage, "/"), helper, 0755},
 	} {
 		if err := p.install(file.name, file.data, file.mode); err != nil {
 			return empty, err
 		}
 	}
-	for _, args := range [][]string{{"daemon-reload"}, {"enable", "bivouac-guest-agent.service"}} {
+	for _, args := range [][]string{{"daemon-reload"}, {"enable", "bivouac-guest-agent.service", "bivouac-guest-clock.service"}} {
 		if _, err := p.run(ctx, "/usr/bin/systemctl", args, nil); err != nil {
 			return empty, err
 		}
@@ -420,7 +427,7 @@ func (p provisioner) provision(ctx context.Context, request ProvisionRequest, he
 }
 
 func (p provisioner) preflight() error {
-	for _, name := range []string{"opt/actions-runner", "tmp/bivouac-runner", "usr/local/bin/bivouac", "usr/local/libexec/bivouac-guest", "usr/local/libexec/bivouac-provision", "etc/bivouac/prepared-image.json", "etc/systemd/system/bivouac-guest-agent.service", "etc/systemd/system/bivouac-guest-agent.service.d"} {
+	for _, name := range []string{"opt/actions-runner", "tmp/bivouac-runner", "usr/local/bin/bivouac", "usr/local/libexec/bivouac-guest", "usr/local/libexec/bivouac-provision", "etc/bivouac/prepared-image.json", "etc/systemd/system/bivouac-guest-agent.service", "etc/systemd/system/bivouac-guest-agent.service.d", "etc/systemd/system/bivouac-guest-clock.service"} {
 		if _, err := p.root.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
 			return errors.New("recipe requires a fresh unprepared image")
 		}

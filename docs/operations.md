@@ -857,7 +857,11 @@ validation baseline, reserve CPU/memory, and set `BIVOUAC_EXE`,
 `BIVOUAC_VZ_CAPACITY_CONFIRMED=1`. The gated `TestRealLinuxGuest` integration test
 uses two recorded disposable clones and checks virtual DNS, public access, owned
 host-listener denial and privileged-container isolation. It never registers a
-GitHub runner. Tests and cross-builds do not establish these live gates.
+GitHub runner. `TestRealLinuxBootTiming` with `BIVOUAC_VZ_BOOT_BASELINES`
+(comma-separated) times interleaved fresh clones of each from start to agent
+and to readiness (`BIVOUAC_VZ_BOOT_ROUNDS`, default 5;
+`BIVOUAC_VZ_BOOT_DIAG=1` adds the guest's systemd milestones). Tests and
+cross-builds do not establish these live gates.
 
 **Startup timing.** The daemon writes `startup stage`
 records to its normal redacted log, with provider, guest name, `stage`,
@@ -1615,6 +1619,9 @@ cloud disk (`release-20261017`) and Actions runner 2.338.2 by size and SHA-256.
 Inputs are kept by digest in the home's `baseline-inputs` and reverified before
 reuse; `--image FILE` and `--runner-archive FILE` supply local copies. Packages
 still come from Ubuntu's repositories, so builds are verified, not reproducible.
+Built baselines boot the image's kernel directly with cloud-init disabled;
+imported ones boot through EFI. Baselines built before direct boot are stale:
+rebuild them with `--replace`.
 
 The provider's `[providers.<name>.image]` profile masks background units in the
 image: groups `updates` (apt timers, unattended upgrades), `snap`, `telemetry`,

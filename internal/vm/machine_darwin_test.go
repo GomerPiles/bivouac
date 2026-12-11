@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -68,14 +69,17 @@ func TestConfigurationsValidate(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = unix.Close(fds[0]); _ = unix.Close(fds[1]) })
 
-	for _, guest := range []string{"darwin", "linux"} {
-		t.Run(guest, func(t *testing.T) {
+	for _, variant := range []string{"darwin", "linux", "linux-direct"} {
+		t.Run(variant, func(t *testing.T) {
+			guest, _, direct := strings.Cut(variant, "-")
 			dir := t.TempDir()
 			if err := os.WriteFile(filepath.Join(dir, DiskFile), make([]byte, 1<<20), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			c := Manifest{Version: ManifestVersion, OS: guest, Arch: "arm64", CPU: 2, MemoryMiB: 4096, MAC: "02:00:00:00:00:01", Guest: Guest{AgentVersion: 1}}
-			if guest == "linux" {
+			if direct {
+				c.Boot = writeBootFiles(t, dir)
+			} else if guest == "linux" {
 				if err := CreateEFIStore(filepath.Join(dir, NVRAMFile)); err != nil {
 					t.Fatal(err)
 				}
@@ -86,7 +90,6 @@ func TestConfigurationsValidate(t *testing.T) {
 				if guest == "linux" {
 					return
 				}
-
 				hw := f.send(f.send(f.class("VZMacHardwareModel"), "alloc"), "initWithDataRepresentation:", f.data(model))
 				if hw == 0 || !objc.Send[bool](hw, f.sel("isSupported")) {
 					setupErr = "unsupported macOS hardware model"
@@ -109,7 +112,7 @@ func TestConfigurationsValidate(t *testing.T) {
 				{networkFD: -1, display: display, diskSync: syncFsync},
 			}
 			if guest == "linux" {
-				for _, name := range []string{"seed.iso", "receipt.img"} {
+				for _, name := range []string{"seed.iso", "receipt.img", "boot.img"} {
 					if err := os.WriteFile(filepath.Join(dir, name), make([]byte, 1<<20), 0600); err != nil {
 						t.Fatal(err)
 					}
@@ -118,6 +121,7 @@ func TestConfigurationsValidate(t *testing.T) {
 					{networkFD: fds[0], seedDisk: filepath.Join(dir, "seed.iso"), diskSync: syncFull},
 					{networkFD: fds[0], receiptDisk: filepath.Join(dir, "receipt.img"), diskSync: syncFull},
 					{networkFD: fds[0], seedDisk: filepath.Join(dir, "seed.iso"), receiptDisk: filepath.Join(dir, "receipt.img"), diskSync: syncFull},
+					{networkFD: fds[0], seedDisk: filepath.Join(dir, "seed.iso"), receiptDisk: filepath.Join(dir, "receipt.img"), bootDisk: filepath.Join(dir, "boot.img"), diskSync: syncFull},
 				}...)
 			}
 			for _, opts := range combinations {

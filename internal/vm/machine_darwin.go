@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/GomerPiles/bivouac/internal/linuxguest"
 	"github.com/ebitengine/purego/objc"
 	"golang.org/x/sys/unix"
 )
@@ -53,8 +54,8 @@ type machineOptions struct {
 	// diskSync is a VZDiskImageSynchronizationMode.
 	diskSync int
 	// nested enables nested virtualization (Linux guests only).
-	nested                bool
-	seedDisk, receiptDisk string
+	nested                          bool
+	seedDisk, receiptDisk, bootDisk string
 }
 
 // machine is one VZVirtualMachine on its own serial queue.
@@ -103,7 +104,7 @@ func buildConfiguration(f *framework, dir string, c Manifest, opts machineOption
 			return 0, err
 		}
 	} else {
-		if err := linuxPlatform(f, config, dir, opts.nested); err != nil {
+		if err := linuxPlatform(f, config, dir, c.Boot, opts.nested); err != nil {
 			return 0, err
 		}
 		caching = 2 // VZDiskImageCachingModeCached avoids Linux file system corruption
@@ -126,7 +127,7 @@ func buildConfiguration(f *framework, dir string, c Manifest, opts machineOption
 	for _, extra := range []struct {
 		path, id string
 		readOnly bool
-	}{{opts.seedDisk, "bivouac-seed", true}, {opts.receiptDisk, "bivouac-receipt", false}} {
+	}{{opts.seedDisk, "bivouac-seed", true}, {opts.receiptDisk, "bivouac-receipt", false}, {opts.bootDisk, "bivouac-boot", false}} {
 		if extra.path == "" {
 			continue
 		}
@@ -288,17 +289,35 @@ func macPlatform(f *framework, config objc.ID, dir string, c Manifest, d Display
 	return nil
 }
 
-func linuxPlatform(f *framework, config objc.ID, dir string, nested bool) error {
-	store, err := f.make("VZEFIVariableStore", "initWithURL:", f.url(filepath.Join(dir, NVRAMFile)))
-	if err != nil {
-		return err
+// linuxPlatform boots the pinned kernel directly when the manifest has one,
+// otherwise EFI firmware from the disk with the VM's NVRAM.
+func linuxPlatform(f *framework, config objc.ID, dir string, direct *LinuxBoot, nested bool) error {
+	if direct != nil {
+		if err := verifyBootFiles(dir, *direct); err != nil {
+			return err
+		}
+		boot, err := f.make("VZLinuxBootLoader", "initWithKernelURL:", f.url(filepath.Join(dir, KernelFile)))
+		if err != nil {
+			return err
+		}
+		if direct.InitrdSHA256 != "" {
+			f.send(boot, "setInitialRamdiskURL:", f.url(filepath.Join(dir, InitrdFile)))
+		}
+		// Without firmware the guest has no real-time clock: pass the host's.
+		f.send(boot, "setCommandLine:", f.str(linuxguest.LaunchCommandLine(direct.CommandLine, time.Now())))
+		f.send(config, "setBootLoader:", boot)
+	} else {
+		store, err := f.make("VZEFIVariableStore", "initWithURL:", f.url(filepath.Join(dir, NVRAMFile)))
+		if err != nil {
+			return err
+		}
+		boot, err := f.make("VZEFIBootLoader", "")
+		if err != nil {
+			return err
+		}
+		f.send(boot, "setVariableStore:", store)
+		f.send(config, "setBootLoader:", boot)
 	}
-	boot, err := f.make("VZEFIBootLoader", "")
-	if err != nil {
-		return err
-	}
-	f.send(boot, "setVariableStore:", store)
-	f.send(config, "setBootLoader:", boot)
 	platform, err := f.make("VZGenericPlatformConfiguration", "")
 	if err != nil {
 		return err

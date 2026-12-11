@@ -652,8 +652,9 @@ Darwin keeps input devices; Linux has none. Typed machine options remain.
 
 Each VM is a directory in bivouac's VM store
 (`~/Library/Application Support/bivouac/vms`, or `vms` under `BIVOUAC_HOME`):
-`disk.img`, `nvram.bin`, and `vm.json`, bivouac's versioned manifest. The
-manifest is the core model: the machine (OS, CPU and memory with their
+`disk.img`, a boot input, and `vm.json`, bivouac's versioned manifest. The
+boot input is `nvram.bin` (EFI) or, for factory-built Linux, a pinned `kernel`
+and optional `initrd`. The manifest is the core model: the machine (OS, CPU and memory with their
 minimums, MAC, default display, macOS hardware model and machine identifier)
 and the guest contract (guest agent protocol version, runner directory,
 passwordless sudo). `bivouac vz import` turns a Tart-format VM into one,
@@ -681,7 +682,7 @@ path fits `sun_path` whatever the name.
   still requires a name. Admission and instance specs consume that resolved
   name. Shared Linux admission compares factory provenance with the configured
   helper and reports the build command for absent or stale factory baselines.
-- Clone: `clonefile` of disk and NVRAM under a hidden staging name, a
+- Clone: `clonefile` of the manifest's files under a hidden staging name, a
   manifest with a fresh locally administered MAC and the configured CPU and
   memory (at least the manifest's minimums), then a rename into place
   (milliseconds). Then `bivouac.json` with exact provider, controller and
@@ -696,7 +697,13 @@ path fits `sun_path` whatever the name.
   `com.apple.security.virtualization`. The helper builds the VM with purego
   bindings to Virtualization.framework (graphics device, virtio disk,
   rootless network for managed guests, entropy, balloon, vsock; keyboard and
-  pointer for Darwin runner guests; no console, audio, or clipboard). It holds an fcntl lock on the
+  pointer for Darwin runner guests; no console, audio, or clipboard). A
+  manifest `boot` block selects `VZLinuxBootLoader`: the kernel (and initrd,
+  if pinned) must be regular files, not links, matching their SHA-256 pins, and the kernel an arm64
+  Image. Its command line is the pinned one plus `bivouac.clock=<host Unix
+  ms>`, since a direct boot has no RTC. Like `disk.img`, the files must stay
+  unchanged until the framework has read them. Without `boot`, EFI boots `nvram.bin`;
+  imported Linux baselines keep that fallback. It holds an fcntl lock on the
   manifest for the VM's life and reads the manifest only through it; the
   provider reads running state and the helper's PID from that lock. A
   manifest is never rewritten once its VM is in place. The
@@ -715,14 +722,14 @@ path fits `sun_path` whatever the name.
   throttles low-priority I/O during boot, delaying agent startup and inherited
   runner commands. The agent and runner remain in the auto-login user's Aqua
   session with the same permissions and VM resource limits.
-- Ready: the agent runs `true`. DHCP supplies the isolated lease and virtual DNS service without guest sudo.
+- Ready: the agent runs `true`, polled every 100 ms. DHCP supplies the isolated lease and virtual DNS service without guest sudo.
   Live rootless proof precedes private setup and runner registration. Only an unreachable agent is retried; an
   agent of another protocol version names its own, and readiness fails at
   once. Guest preparation selects from the clone's manifest, independently of
   the current baseline. Darwin copies its bootstrap to `/tmp/bivouac-guest` and
   requires its `session` mode to report `Aqua`. Linux checks `Linux/aarch64` and
-  a non-root agent, then verifies the prepared root-owned helper's SHA-256 before
-  executing it. There is no Linux-on-vz upload fallback: a mismatch requires a
+  a non-root agent, a guest clock within 5 s of the host, then verifies the
+  prepared root-owned helper's SHA-256 before executing it. There is no Linux-on-vz upload fallback: a mismatch requires a
   rebuilt baseline. Preparation uses `linuxguest.VZ`, preserving DHCP DNS.
   JIT/status/cancel/diagnostics use the shared runtime over the guest agent, with
   fresh durable ownership and live rootless proof before each operation.
@@ -807,16 +814,29 @@ A pure-Go ISO9660/Joliet NoCloud seed supplies the exact helper, pinned runner
 and request on a read-only `bivouac-seed` disk. Fixed list-form commands start a
 nonblocking transient oneshot after cloud-final, with ordinary poweroff on either
 outcome. A full-sync `bivouac-receipt` disk must contain one bounded success JSON
-line followed only by zeros across all 1 MiB. These Linux-only attachments are
+line followed only by zeros across all 1 MiB. A sparse 512 MiB
+`bivouac-boot` disk receives the boot export: one JSON header (kernel release,
+root UUID/PARTUUID/filesystem, whether ext4 and virtio PCI/block are built in,
+sizes, SHA-256) then the kernel and initrd. The guest exports only
+root-owned, non-writable `/boot/vmlinuz` and `initrd.img` resolving to one
+release with installed modules. These Linux-only attachments are
 refused by runner proofs; only guest-initiated helper shutdown permits capture.
 
-A fresh never-booted EFI store replaces provisioning NVRAM. An APFS-cloned gate
-boots without factory disks, sharing Linux readiness/preparation behind separate
+The host decodes the header strictly, rechecks the hashes, decompresses an
+EFI zboot (gzip or zstd) or gzip kernel to a bounded arm64 Image and pins both
+in the manifest `boot` block; NVRAM is discarded. With the root drivers built
+in, the initrd is dropped and the command line is
+`root=PARTUUID=<p> rootfstype=ext4 rootwait ro quiet cloud-init=disabled`;
+otherwise the initrd is kept with `root=UUID=<u> ro quiet cloud-init=disabled`.
+The guest's `bivouac-guest-clock` oneshot sets CLOCK_REALTIME from
+`bivouac.clock` before `time-set.target`. An APFS-cloned gate
+boots without factory disks, proves `/proc/cmdline` is the pinned line plus
+one clock word, sharing Linux readiness/preparation behind separate
 factory identity/isolation checks. It requires disabled cloud-init and root
 filesystem size at least 90% of the disk, then is force-stopped and deleted;
 the candidate never boots again. Fsynced exclusive rename publishes it.
 Manifest provenance is structurally validated for retained-clone readability;
-new admission compares current recipe/agent/helper pins and gives an exact build
+new admission compares current recipe/agent/helper pins, requires boot pins, and gives an exact build
 command. Imports omit provenance. Replacement checks run before building and
 again under the daemon exclusive lock through `RENAME_SWAP` and retired cleanup.
 Old/new identities journaled before publication let recovery recognize either
@@ -2135,6 +2155,12 @@ localhost management API and UI remain deferred.
   write" (scale sets, JIT configs, runner removal).
 
 ## Decisions
+
+- Factory Linux baselines boot the kernel directly (`VZLinuxBootLoader`)
+  instead of EFI and GRUB, initrd-free when the root drivers are built in,
+  with `cloud-init=disabled`. Interleaved fresh clones of one disk reached the
+  agent in 2.3 s against 3.9 s for EFI. Kernel decompression uses
+  `klauspost/compress` (pure Go zstd).
 
 - Bivouac runs macOS guests itself (purego bindings to
   Virtualization.framework, no cgo) instead of through the Tart CLI, so
