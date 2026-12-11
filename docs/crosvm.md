@@ -64,6 +64,10 @@ rewritten canonically, while envelopes and markers are left as written.
   The supervisor caps `native.log` at 64 MiB and retires the guest once it or
   the directly written `serial.log` reaches 64 MiB (checked once per second).
 
+Deploy a runtime built from the current patch (write-through overlay, bounded
+block queue) before this controller
+([#64](https://github.com/GomerPiles/bivouac/issues/64)).
+
 Mesa's gfxstream exposes native host Vulkan through the virtio render device. Windowed jobs supply their own
 Wayland compositor inside the guest/container. The tested presentation path
 copies completed hardware-rendered frames through wl_shm with

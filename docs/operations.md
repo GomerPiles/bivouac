@@ -46,11 +46,16 @@ that copy must carry the virtualization entitlement; `doctor` checks it. The
 LaunchAgent's executable path is fixed at installation; reinstall after
 changing its template. An optional `biv` symlink is the operator's to create.
 
-To replace an installed binary: build and sign it as `bin/bivouac.next`, drain
-active work, send TERM only to the PID in the state directory's `daemon.pid`,
-wait for that file to disappear, replace `bin/bivouac`, then `bin/bivouac on`.
-Keep workflow dispatches paused meanwhile. Never find the daemon by process
-name.
+To replace an installed binary, keep workflow dispatches paused and:
+
+1. Build and sign the replacement under a staging name (`bivouac.next`).
+2. `bivouac drain --wait`.
+3. Read the PID in this state directory's `daemon.pid` and confirm with
+   `ps -o command= -p <pid>` that it is this controller's executable (the
+   `ProgramArguments` path in `~/Library/LaunchAgents/com.gomerpiles.bivouac.plist`).
+   Never find the daemon by process name.
+4. Send TERM to that PID only, and wait for `daemon.pid` to disappear.
+5. Move the staged binary over that executable path, then `bivouac on`.
 
 A missing, changed or invalid baseline or Linux helper blocks only new
 admissions; reconciliation still adopts retained runners and cleans recorded
@@ -88,14 +93,15 @@ binary updates neither.
 
 **Prepared macOS baseline:** fresh clones of an imported baseline spend their
 first minutes reindexing and running Siri, media and update agents. Derive a
-CI-tuned copy and point the provider at it:
+CI-tuned copy from an imported baseline with recorded passwordless sudo
+(`vz import --sudo`):
 
 ```bash
 bivouac image build --source ci-macos ci-macos-ci
 ```
 
-It boots the copy twice (about 5 minutes) using one macOS VM slot; the daemon
-may keep running. `[providers.<name>.image]` takes `keep` (groups listed by
+Then set `baseline = "ci-macos-ci"` and restart. The build boots the copy
+twice (about 5 minutes) using one macOS VM slot; the daemon may keep running. `[providers.<name>.image]` takes `keep` (groups listed by
 `bivouac config example`), `disable_services`/`enable_services`
 (`user/<label>` or `system/<label>`) and `settle_timeout` (default 15m). When
 `doctor` warns after a profile or source change, `bivouac off`, then
@@ -109,13 +115,15 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o linux-arm64 ./cmd/bi
 bivouac image build --provider linux   # or --helper ./linux-arm64 without a config
 ```
 
-`--provider` may be omitted with exactly one Linux vz provider; append a name
+`--provider` may be omitted only when exactly one provider takes images (a
+Linux and a macOS vz provider together need it); append a name
 for a custom baseline. Inputs are verified by size and SHA-256 and cached by
 digest in the home's `baseline-inputs`; `--image FILE` and
 `--runner-archive FILE` supply local copies. Packages come from Ubuntu's
 repositories, so builds are verified, not reproducible. Defaults: 64 GiB
 sparse disk (`--disk-gb` 16..512), 4 CPU/4 GiB build VM outside the daemon
-budget; provisioning is bounded to 45 minutes and the cold gate to 10. The
+budget. Free space must cover one full target disk, the inputs, the seed and
+1 GiB headroom. Provisioning is bounded to 45 minutes and the cold gate to 10. The
 image profile's groups (`updates`, `snap`, `telemetry`, `indexing`,
 `firmware`, `maintenance`, `hardware`) take `keep` and
 `disable_services`/`enable_services` (`system/<unit>`).
@@ -268,8 +276,12 @@ after every macOS upgrade.
 active controller configurations read-only. Reserve other controllers' maximum
 CPU and memory even when idle, and Apple's two-guest limit including foreign
 slots; an idle status snapshot releases nothing. If capacity cannot be
-established, report that instead of starting guests. Then stage without
-replacing the installed binary:
+established, report that instead of starting guests. Choose explicit CPU,
+memory and minimum-free-memory bounds for the batch from that inventory.
+Copy or import a stopped source into the isolated VM store copy-on-write;
+never start, edit, replace or delete the production VM or baseline, and
+verify its files are unchanged afterwards. Then stage without replacing the
+installed binary:
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -o bin/bivouac.next ./cmd/bivouac
@@ -292,10 +304,10 @@ control. Never scan a LAN or target production services.
 | --- | --- |
 | `BIVOUAC_LAB_MTU`, `_MEMORY_MB`, `_MAX_FLOWS`, `_TCP_IDLE_TIMEOUT`, `_UDP_IDLE_TIMEOUT`, `_DNS_SERVERS` | Network settings (production defaults otherwise) |
 | `BIVOUAC_LAB_LOCAL_TCP=1` | 256 MiB each way through the virtual endpoint, with child counters |
-| `BIVOUAC_LAB_PUBLIC_ASSET=<public release URL>` | Public download, cold/warm release caching, metrics, fallback after service shutdown, network-child kill |
-| `BIVOUAC_LAB_DNS_PROBES=1` | A, empty AAAA, TXT and NXDOMAIN through DHCP DNS (needs `dig` or `host`) |
+| `BIVOUAC_LAB_PUBLIC_ASSET=<public GitHub release URL, no query credentials>` | Public download, cold/warm release caching, metrics, fallback after service shutdown, network-child kill |
+| `BIVOUAC_LAB_DNS_PROBES=1` | A, empty AAAA, TXT and NXDOMAIN through DHCP DNS (needs `dig` or `host`, and `dns_servers` unset) |
 | `BIVOUAC_LAB_LIMIT_PROBES=1` | Flow ceiling (default 256 flows): excess connects refused as `flow_limit` while DNS answers |
-| `BIVOUAC_LAB_PACKET_PROBE=<probe>` | Spoofed MAC/IP, UDP, mDNS, ICMP and IPv6 frames as guest root; `--metal` GPU copy |
+| `BIVOUAC_LAB_PACKET_PROBE=<probe>` | Spoofed MAC/IP, UDP, mDNS, ICMP and IPv6 frames as guest root (needs guest `sudo -n`); `--metal` GPU copy |
 | `BIVOUAC_LAB_PUBLIC_PROBES=1` | Benign public/denial matrix |
 | `BIVOUAC_ROOTLESS_LAB_ROUNDS=2` | Repeated fresh clones |
 | `BIVOUAC_LAB_CACHE_FIXTURE=<cache test binary>` | Local TLS upstream: raw TCP, bidirectional transfers, release hits with 1–32 readers (`go test -c -tags integration -o bin/cache-lab.test ./internal/cache`) |
@@ -399,7 +411,8 @@ changes.
   trust stores need provider setup. Private assets fetched through signed URLs
   are cached, but each read needs upstream approval of its own fresh URL.
 - `store_uploads` relays each save to GitHub's storage and keeps what it sent,
-  so the next restore is local. A save larger than `max_object_mb`, or than
+  so the next restore is local if the local commit succeeded and the object
+  is still cached. A save larger than `max_object_mb`, or than
   idle objects can make room for, is relayed without a copy, and any relay
   failure sends the rest of that save directly. Upload storage is validated on
   macOS guests only; leave it off on Windows hosts.
@@ -416,10 +429,12 @@ Bytes live in `~/Library/Caches/bivouac` on macOS,
 Linux, or under `BIVOUAC_HOME`. They are expendable: the directory can be
 removed while off; keep the ownership state directory intact.
 
-To turn caching off, `bivouac off --wait`, set `cache.enabled = false` (which
-also disables the proxy and uploads; remove any `container_images = true`) and
-restart. `store_uploads = false` or `container_images = false` turn off one
-feature; `release_proxy = false` keeps only Actions archives.
+To turn caching off, `bivouac off --wait`, set `cache.enabled = false` and
+remove or set false any explicit `release_proxy`, `store_uploads` and
+`container_images` (validation rejects them without `enabled`), then restart.
+`store_uploads = false` or `container_images = false` turn off one feature;
+`release_proxy = false` (with `container_images` off) keeps only Actions
+archives and upload storage.
 
 ### Investigating unexpected misses
 
@@ -557,13 +572,17 @@ Never delete instance records: that loses registration cleanup ownership.
 To make admission conservative while registrations are pending, set
 `budget.max_pending_cleanup = 1` and restart the daemon.
 
-After SIGKILL, launchd restarts the controller and it adopts the live
-runner. A replacement scale-set session can return 409 for about two minutes
+With the LaunchAgent installed, launchd restarts a SIGKILLed controller and
+it adopts the live runner; a foreground controller must be restarted by hand. A replacement scale-set session can return 409 for about two minutes
 until GitHub expires the dead session; the controller retries on its own.
 Do not restart the controller or delete the scale set to resolve it.
 
 
 ## Upgrade prerequisite
+
+The installed controller's move to rootless macOS networking is gated by
+[#52](https://github.com/GomerPiles/bivouac/issues/52); the new controller
+cannot adopt older clones.
 
 Drain before deploying: finish standalone and container-pair vz guests with
 the installed binary and confirm empty records and registrations. Pre-upgrade
@@ -819,14 +838,16 @@ owner's live-validation approval.
 5. Failed builds report a numeric step and, for bad guest output, numeric
    shape facts only (the codes are defined in `internal/imagefactory`). Build
    records stay in `<image_root>\.builds`. If cleanup cannot confirm guest
-   absence, it keeps the workspace; settle it later, elevated:
+   absence or disk detach, it keeps the workspace; settle it later, elevated:
 
    ```text
    bivouac image cleanup --config "<protected parent>\image-factory.json" --build <build ID>
    ```
 
    Cleanup refuses a running build or surviving host worker and never removes
-   a published image. `image build --retain-failed` keeps a failed workspace
+   a published image. The worker job covers helper, DISM and BCDEdit
+   processes, not WMI or storage-service operations, which may still be in
+   flight after cancellation. `image build --retain-failed` keeps a failed workspace
    for offline inspection; it holds the setup ISO and answer files with the
    build-time guest password, so keep it administrator-only and clean it
    promptly.
@@ -842,8 +863,9 @@ is refused, task and ACL facts match, and a probe started through the runner
 task and its grandchild survive both `schtasks /End` + `/Run` and an agent kill
 + `/Run`. Every desktop run requires one primary display on Hyper-V video, no
 VDD nodes, and a probe window that takes focus and receives SendInput.
-`-lab.only=failed-start` adds a run whose missing second disk HCS refuses at
-start, checking cleanup.
+`-lab.only` takes a comma-separated list of run labels and runs only those;
+`failed-start`, which runs only when named, boots with a missing second disk
+that HCS refuses at start, and checks cleanup.
 
 The batch attaches no network adapter and touches no other compute system, so
 production CI may keep running. Each boot waits for the guest's memory plus
@@ -879,6 +901,8 @@ IPv6 link-local (each listener proves the host can reach it). The guest must
 survive two guard intervals, and deletion must leave no guest, reservation or
 switch adapter. Without a layer-removed control, a refused host listener could
 also be the host firewall; the gateway's DNS proxy is the stronger check.
+Sibling-guest denial is outside this batch; remaining isolation gates are in
+[#60](https://github.com/GomerPiles/bivouac/issues/60).
 
 **Windows CI must be drained first**, and host resources reserved; each guest
 adds a switch and host vEthernet adapter. If Windows offers to allow the test
@@ -913,4 +937,5 @@ binary through the firewall, choose Cancel.
 
 If a run retains a guest, the batch stops. Relaunch with
 `-lab.recover-root=<that root>` and a new `-lab.root`; it settles the old root
-first and refuses to boot while a guest or network remains.
+first and refuses to boot while a guest or network remains. Never delete a
+lab root by hand while a guest may exist.

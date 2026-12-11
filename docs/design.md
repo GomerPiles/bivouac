@@ -140,10 +140,6 @@ while sessions fail; one successful poll resets the delay.
   nonzero total capacity, arrives as `JobAssigned`; no acquire step is needed.
 - Jobs queued against a zero-capacity poll stayed stranded after capacity
   returned, so polls report total capacity, never free slots.
-- A scale set routes `runs-on` arrays covered by the labels it was created
-  with; later label updates succeed but change nothing.
-- After a controller crash the old session causes 409 conflicts for about two
-  minutes until GitHub expires it; polling retries and queued work survives.
 
 Sweeps are a defensive check for label-routed work. After each session
 open, and whenever a runner starts a run the scale set did not assign,
@@ -258,10 +254,12 @@ mutations, and adoption still requires positive live-runner proof.
 Capacity per provider is the minimum of:
 
 - host `max_instances` minus active instances, and the provider's `max_instances`;
-- the engine's host limit (Apple: two macOS guests) minus the larger of
-  running unowned guests in bivouac's VM store and `foreign_slots`, and minus
-  every guest of ours on any vz provider. Other tools' guests are invisible,
-  so `foreign_slots` reserves their slots; vz providers must agree on both;
+- for macOS guests, the engine's host limit (`host_vm_limit`, Apple: two)
+  minus the larger of running unowned guests in bivouac's VM store and
+  `foreign_slots`, and minus our clones on any vz provider not yet proven
+  Linux. Other tools' guests are invisible, so `foreign_slots` reserves their
+  slots; Darwin vz providers must agree on both settings, and Linux runners
+  may set neither;
 - CPU and memory left after `reserve_*` and running guests.
 
 A foreign guest named like an active record counts once, through its record.
@@ -474,8 +472,9 @@ sockets live in the store's `.run` directory named by a hash, to fit
   requested nested virtualization. Missing or invalid baselines and helpers
   block only new instances; retained clones can still be adopted and cleaned.
 - **Baseline admission:** Create, container preflight and `doctor` refuse a
-  baseline without a manifest, of the wrong guest OS, without a runner
-  directory, or with a different agent protocol. `vz.guest_os` is `darwin`
+  baseline without a manifest, of the wrong guest OS, with a different agent
+  protocol, or (for runner baselines; engine baselines are exempt) without a
+  runner directory. `vz.guest_os` is `darwin`
   (default) or `linux`; Linux requires explicit CPU and memory and `vz.helper`
   (a static ARM64 ELF), forbids Darwin display, share, slot and engine options,
   and defaults its baseline to `ubuntu-24.04-arm64-vz-runner`. Factory
@@ -597,8 +596,9 @@ manifest records; `doctor` and `image inspect` warn when config differs.
   `widgets`, `media`, `personal`, `updates`, `telemetry`, `crash_dialogs`,
   `time_machine`, `xprotect_scan`, `sleep`) leave Xcode, simulators, codesign,
   keychains, networking and the agent alone. `launchctl disable` persists only
-  with SIP off, as in supported baselines; `softwareupdate --schedule off` has
-  no effect, so checking stays on. Only a prepared target may be replaced,
+  with SIP off, as in supported baselines. On macOS 27,
+  `softwareupdate --schedule off` has no effect, so update checking stays on;
+  automatic downloads and installs are off. Only a prepared target may be replaced,
   never an imported baseline.
 
 ### Windows host foundation
@@ -809,8 +809,9 @@ after a host driver update. Time zone and execution policy come from the media.
   never parsed.
 - **Disk:** a dynamic VHDX (default 127 GiB) with a 200 MiB ESP, 16 MiB MSR
   and NTFS Windows partition, no recovery partition, verified as exactly that
-  table with the recorded GUIDs. DISM applies with `/CheckIntegrity`. The
-  factory registers no WinRE; setup may.
+  table with the recorded GUIDs; a drive letter assigned to the ESP or Windows
+  volume fails the build. DISM applies with `/CheckIntegrity`. The factory
+  registers no WinRE; setup may.
 - **Boot generation:** a validly signed UEFI CA 2023 `bootmgfw_EX.efi` in the
   applied image selects the 2023 boot manager; its absence selects PCA 2011;
   any other signer refuses. Signatures are verified with WinVerifyTrust without
@@ -858,8 +859,9 @@ after a host driver update. Time zone and execution policy come from the media.
 - **Sanitation:** rotates the console password into the LSA autologon secret,
   removes setup residue, probes, agent logs and launch records, keeps both
   tasks, and requires the runner task to be Ready.
-- **Publication** requires Secure Boot on, a TPM present, C: BitLocker status 0
-  when reported, exactly one primary display on Hyper-V synthetic video with no
+- **Publication** requires Secure Boot on, a TPM present, C: BitLocker
+  conversion and protection status 0 when reported (missing or unavailable
+  diagnostics do not block), exactly one primary display on Hyper-V synthetic video with no
   VDD nodes, and an autologon account whose SID matches the runner task
   principal and the agent token. TPM-bound BitLocker protectors are not
   supported. The manifest records media, asset and agent hashes, boot
@@ -867,8 +869,10 @@ after a host driver update. Time zone and execution policy come from the media.
   identifiers or answer-file values.
 - **Ownership:** ISO mounts, attachments and access paths have durable intents
   before creation, and helper, DISM and BCDEdit processes run in a named
-  kill-on-close job. Cleanup proves guest absence, removes only recorded access
-  paths, confirms detach and keeps the workspace on any uncertainty.
+  kill-on-close job (WMI and storage-service operations run outside it).
+  Cleanup proves guest absence, removes only recorded access paths, confirms
+  detach and keeps the workspace on any uncertainty, including uncertain
+  detach after the guest is gone.
   `--retain-failed` keeps a failed workspace for offline inspection; it holds
   the build-time guest password, so it stays administrator-only.
 
@@ -1057,9 +1061,7 @@ Go on portable APIs.
   each fill, save or read adds `1 + 16 MiB/size` to the object's priority above
   a persisted floor, and each capacity eviction raises the floor. Objects used
   in the last hour go last, capped at the newest half of the budget, so a save
-  is likely still present when later jobs of its run restore it. The budget
-  stays as configured: a full store holding mostly unread saves is not a reason
-  to grow it.
+  is likely still present when later jobs of its run restore it.
 - Descriptors are replaced by rename; on Windows a crash can lose a descriptor
   and its object.
 - Fills belong to the service: a plain GET that starts one streams bytes as
@@ -1131,10 +1133,12 @@ stores, and containers with their own environments, need explicit integration.
   `objects.githubusercontent.com` terminates TLS with fixed-host leaves; other
   HTTPS hosts get opaque tunnels (at most 32 per guest, closed on revocation,
   expiry or shutdown). Headers and bodies are never persisted.
-- Host-side dials use public-only DNS admission and normal certificate
-  validation, refuse IPv6 and the host's own interface prefixes (and routed
-  prefixes on macOS), and recheck the connected peer before each request,
-  pooled connections included. Routing changes still have a non-atomic window.
+- Host-side dials require every resolved address to pass public-only
+  admission before choosing one, use normal certificate validation, refuse
+  IPv6 and the host's own interface prefixes (and routed prefixes on macOS),
+  and recheck the connected peer before each request, pooled connections
+  included; long streams and tunnels recheck the policy on every I/O. Routing
+  changes still have a non-atomic window.
 - Cache candidates are release-asset GETs without `Authorization`, cookies,
   ranges, conditions or caller cache directives. Signed `release-assets` and
   `objects` URLs qualify even for private repositories, so those bytes reach
@@ -1166,18 +1170,19 @@ direct, and if Docker stays down the runner does not start.
   guest gets stored bytes only for repositories it can pull.
 - Blobs are keyed by digest alone, shared across repositories and registries,
   and committed only when their SHA-256 matches. A fill follows redirects only
-  to that registry's own storage origins; any other host sends the pull
+  to that registry's own storage origins, dropping the credential across hosts
+  and sending no Referer; any other host sends the pull
   upstream. Manifests, tags and tokens pass upstream uncached.
 
 ### Upload storage
 
 `cache.store_uploads` (default on when every provider is vz) keeps a copy of
-each Actions save so the next restore is local. The preload replaces the
+each Actions save so the next restore can be local. The preload replaces the
 creation response's signed upload URL with a host relay URL; the host sends
 each Put Blob, Put Block and Put Block List to Azure itself and stages the
 bytes it sent. When Azure accepts the commit, the staged blocks in committed
-order become the object; a block list Azure accepts before the host has all of
-it stores nothing.
+order become the object. A block list Azure accepts before the host has all of
+it, or a failed local commit, stores nothing while the save still succeeds.
 
 - A guest can still write its entry's blocks directly, so the copy can differ
   from Azure's blob, but only for an entry that guest can write, whose readers
