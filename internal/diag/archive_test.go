@@ -62,13 +62,24 @@ func TestGuestDiagnosticsRejectExpansionBomb(t *testing.T) {
 
 func TestGuestDiagnosticsValidateOptionalPerformanceAndKeepOfficialLogs(t *testing.T) {
 	now := time.Now().UTC()
-	report := perf.Report{StartedAt: now, Latest: perf.Sample{At: now, TotalBytes: 100, AvailableBytes: 80, LogicalCPUs: 2}, Samples: 1, PeakUsedBytes: 20, MinimumAvailableBytes: 80, Disk: &perf.DiskReport{Latest: perf.DiskSpace{TotalBytes: 100, AvailableBytes: 30}, Samples: 1, MinimumAvailableBytes: 30}}
+	report := perf.Report{
+		StartedAt: now.Add(-5 * time.Second), Samples: 2, PeakUsedBytes: 20, MinimumAvailableBytes: 80,
+		Latest:  perf.Sample{At: now, TotalBytes: 100, AvailableBytes: 80, LogicalCPUs: 2, Stalls: &perf.StallSample{Steal: new(0.0)}},
+		Disk:    &perf.DiskReport{Latest: perf.DiskSpace{TotalBytes: 100, AvailableBytes: 30}, Samples: 1, MinimumAvailableBytes: 30},
+		Stalls:  &perf.StallReport{Steal: &perf.StallShare{PeakAt: now}},
+		LoopGap: &perf.LoopGapReport{MaxSeconds: 2.5, MaxAt: now, AtLeastTwoSeconds: 1},
+	}
 	valid, err := json.Marshal(report)
 	if err != nil {
 		t.Fatal(err)
 	}
 	valid = append(valid[:len(valid)-1], []byte(`,"unknown":"synthetic-private-value"}`)...)
-	for _, content := range []string{string(valid), "invalid", strings.Repeat("x", 64<<10+1), `{"latest":{"cpu_percent":101}}`} {
+	report.LoopGap.AtLeastTwoSeconds = 100
+	invalidGap, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{string(valid), "invalid", strings.Repeat("x", 64<<10+1), `{"latest":{"cpu_percent":101}}`, string(invalidGap)} {
 		t.Run(fmt.Sprintf("bytes-%d", len(content)), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "fixture.zip")
 			f, err := os.Create(path)
@@ -102,6 +113,9 @@ func TestGuestDiagnosticsValidateOptionalPerformanceAndKeepOfficialLogs(t *testi
 				}
 				if decoded, err := perf.ReadReport(destination); err != nil || decoded.PeakUsedBytes != 20 || decoded.Disk == nil || decoded.Disk.MinimumAvailableBytes != 30 {
 					t.Fatal("numeric report was not preserved", err)
+				} else if decoded.Stalls == nil || decoded.Stalls.Steal == nil || decoded.Stalls.Steal.Peak != 0 ||
+					decoded.LoopGap == nil || decoded.LoopGap.AtLeastTwoSeconds != 1 {
+					t.Fatal("stall telemetry was not preserved")
 				}
 			} else if !os.IsNotExist(err) {
 				t.Fatal("invalid optional report persisted", err)

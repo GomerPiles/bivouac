@@ -10,7 +10,7 @@ import (
 
 func TestDarwinCounterInterpretationAndBounds(t *testing.T) {
 	c, err := darwinCounters([]uint32{10, 20, 60, 10, 30, 40, 20, 10}, 1000*16384, 400, 16384)
-	if err != nil || c.total != 16384000 || c.available != 6553600 || !reflect.DeepEqual(c.cpu, []cpuTime{{40, 100}, {80, 100}}) {
+	if err != nil || c.total != 16384000 || c.available != 6553600 || !reflect.DeepEqual(c.cpu, []cpuTime{{busy: 40, total: 100}, {busy: 80, total: 100}}) {
 		t.Fatal(c, err)
 	}
 	for _, ticks := range [][]uint32{nil, {1}, make([]uint32, (maxCPUs+1)*4)} {

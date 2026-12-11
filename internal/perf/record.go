@@ -12,24 +12,73 @@ import (
 	"time"
 )
 
-const FileName = "performance.json"
+const (
+	FileName              = "performance.json"
+	recorderInterval      = time.Second
+	sampleInterval        = 5 * time.Second
+	longLoopGap           = 2 * time.Second
+	maxObservationSeconds = 365 * 24 * 3600
+)
 
-// Report keeps constant-space, duration-weighted CPU averages and sampled
-// peaks. It contains only numeric telemetry; a failed read never fails a job.
+// Report keeps constant-space, duration-weighted averages and sampled peaks.
+// It contains only numeric telemetry; a failed read never fails a job.
 type Report struct {
-	StartedAt             time.Time     `json:"started_at"`
-	Latest                Sample        `json:"latest"`
-	Complete              bool          `json:"complete"`
-	Samples               int           `json:"samples"`
-	CPUSeconds            float64       `json:"cpu_seconds"`
-	CPUAverage            float64       `json:"cpu_average"`
-	CPUPeak               float64       `json:"cpu_peak"`
-	CoreAverage           []float64     `json:"core_average,omitempty"`
-	CorePeak              []float64     `json:"core_peak,omitempty"`
-	PeakUsedBytes         uint64        `json:"peak_used_bytes"`
-	MinimumAvailableBytes uint64        `json:"minimum_available_bytes"`
-	Disk                  *DiskReport   `json:"disk,omitempty"`
-	Commit                *CommitReport `json:"commit,omitempty"`
+	StartedAt             time.Time      `json:"started_at"`
+	Latest                Sample         `json:"latest"`
+	Complete              bool           `json:"complete"`
+	Samples               int            `json:"samples"`
+	CPUSeconds            float64        `json:"cpu_seconds"`
+	CPUAverage            float64        `json:"cpu_average"`
+	CPUPeak               float64        `json:"cpu_peak"`
+	CoreAverage           []float64      `json:"core_average,omitempty"`
+	CorePeak              []float64      `json:"core_peak,omitempty"`
+	PeakUsedBytes         uint64         `json:"peak_used_bytes"`
+	MinimumAvailableBytes uint64         `json:"minimum_available_bytes"`
+	Disk                  *DiskReport    `json:"disk,omitempty"`
+	Commit                *CommitReport  `json:"commit,omitempty"`
+	Stalls                *StallReport   `json:"stalls,omitempty"`
+	LoopGap               *LoopGapReport `json:"loop_gap,omitempty"`
+}
+
+// LoopGapReport summarizes the elapsed time between consecutive active wakes.
+type LoopGapReport struct {
+	MaxSeconds        float64   `json:"max_seconds"`
+	MaxAt             time.Time `json:"max_at"`
+	AtLeastTwoSeconds int       `json:"gaps_at_least_two_seconds"`
+}
+
+func (g LoopGapReport) valid(r Report) bool {
+	// One gap per timer iteration is a generous upper bound.
+	maxCount := int64(r.Latest.At.Sub(r.StartedAt)/recorderInterval) + 1
+	longestWasLong := g.MaxSeconds >= longLoopGap.Seconds()
+	return g.MaxSeconds > 0 && g.MaxSeconds <= maxObservationSeconds && r.contains(g.MaxAt) &&
+		g.AtLeastTwoSeconds >= 0 && int64(g.AtLeastTwoSeconds) <= maxCount && (g.AtLeastTwoSeconds > 0) == longestWasLong
+}
+
+type loopGaps struct {
+	startedAt, previous time.Time
+	summary             LoopGapReport
+}
+
+func (g *loopGaps) observe(wake time.Time) {
+	if g.startedAt.IsZero() {
+		g.startedAt = wake.UTC()
+	}
+	previous := g.previous
+	g.previous = wake
+	if previous.IsZero() {
+		return
+	}
+	// Ticker timestamps can precede the goroutine's actual wake-up. Use the
+	// measured wake times, retaining their monotonic readings for subtraction.
+	elapsed := wake.Sub(previous)
+	if elapsed >= longLoopGap {
+		g.summary.AtLeastTwoSeconds++
+	}
+	if elapsed.Seconds() > g.summary.MaxSeconds {
+		g.summary.MaxSeconds = elapsed.Seconds()
+		g.summary.MaxAt = wake.UTC()
+	}
 }
 
 // DiskReport retains the most recent successful disk sample independently of
@@ -40,9 +89,9 @@ type DiskReport struct {
 	MinimumAvailableBytes uint64    `json:"minimum_available_bytes"`
 }
 
-func (r *Report) add(s Sample) {
+func (r *Report) add(s Sample) bool {
 	if !s.valid() {
-		return
+		return false
 	}
 	if r.StartedAt.IsZero() {
 		r.StartedAt = s.At
@@ -52,7 +101,7 @@ func (r *Report) add(s Sample) {
 	r.PeakUsedBytes = max(r.PeakUsedBytes, used)
 	r.MinimumAvailableBytes = min(r.MinimumAvailableBytes, s.AvailableBytes)
 	seconds := s.At.Sub(r.Latest.At).Seconds()
-	if len(r.CoreAverage) > 0 && len(r.CoreAverage) != s.LogicalCPUs {
+	if s.cpuTopologyChanged || (len(r.CoreAverage) > 0 && len(r.CoreAverage) != s.LogicalCPUs) {
 		r.CPUSeconds = 0
 		r.CPUAverage = 0
 		r.CPUPeak = 0
@@ -69,13 +118,19 @@ func (r *Report) add(s Sample) {
 			r.CorePeak = make([]float64, s.LogicalCPUs)
 		}
 		total := r.CPUSeconds + seconds
-		r.CPUAverage = (r.CPUAverage*r.CPUSeconds + s.CPUPercent*seconds) / total
 		r.CPUPeak = max(r.CPUPeak, s.CPUPercent)
+		r.CPUAverage = min(r.CPUPeak, (r.CPUAverage*r.CPUSeconds+s.CPUPercent*seconds)/total)
 		for i, n := range s.CorePercent {
-			r.CoreAverage[i] = (r.CoreAverage[i]*r.CPUSeconds + n*seconds) / total
 			r.CorePeak[i] = max(r.CorePeak[i], n)
+			r.CoreAverage[i] = min(r.CorePeak[i], (r.CoreAverage[i]*r.CPUSeconds+n*seconds)/total)
 		}
 		r.CPUSeconds = total
+	}
+	if s.Stalls != nil && s.interval > 0 && r.Samples > 0 {
+		if r.Stalls == nil {
+			r.Stalls = &StallReport{}
+		}
+		r.Stalls.add(*s.Stalls, s.At, s.interval.Seconds())
 	}
 	r.Latest = s
 	r.Samples++
@@ -93,6 +148,11 @@ func (r *Report) add(s Sample) {
 		r.Disk.Samples++
 		r.Disk.MinimumAvailableBytes = min(r.Disk.MinimumAvailableBytes, s.Disk.AvailableBytes)
 	}
+	return true
+}
+
+func (r Report) contains(at time.Time) bool {
+	return !at.IsZero() && !at.Before(r.StartedAt) && !at.After(r.Latest.At)
 }
 
 func (r Report) valid() bool {
@@ -102,14 +162,17 @@ func (r Report) valid() bool {
 	if r.Disk != nil && (!r.Disk.Latest.valid() || r.Disk.Samples < 1 || r.Disk.Samples > r.Samples || r.Disk.MinimumAvailableBytes > r.Disk.Latest.AvailableBytes) {
 		return false
 	}
-	if !r.Latest.valid() || r.StartedAt.IsZero() || r.Latest.At.Before(r.StartedAt) || r.Samples < 1 || r.CPUSeconds < 0 || r.CPUSeconds > 365*24*3600 || math.IsNaN(r.CPUSeconds) || !percent(r.CPUAverage) || !percent(r.CPUPeak) || r.PeakUsedBytes > r.Latest.TotalBytes || r.MinimumAvailableBytes > r.Latest.TotalBytes {
+	if !r.Latest.valid() || r.StartedAt.IsZero() || r.Latest.At.Before(r.StartedAt) || r.Samples < 1 || r.CPUSeconds < 0 || r.CPUSeconds > maxObservationSeconds || math.IsNaN(r.CPUSeconds) || !percent(r.CPUAverage) || !percent(r.CPUPeak) || r.CPUPeak < r.CPUAverage || r.PeakUsedBytes > r.Latest.TotalBytes || r.MinimumAvailableBytes > r.Latest.TotalBytes {
+		return false
+	}
+	if (r.Stalls != nil && !r.Stalls.valid(r)) || (r.LoopGap != nil && !r.LoopGap.valid(r)) {
 		return false
 	}
 	if len(r.CoreAverage) > maxCPUs || len(r.CorePeak) != len(r.CoreAverage) {
 		return false
 	}
 	for i, n := range r.CoreAverage {
-		if !percent(n) || !percent(r.CorePeak[i]) {
+		if !percent(n) || !percent(r.CorePeak[i]) || r.CorePeak[i] < n {
 			return false
 		}
 	}
@@ -143,21 +206,31 @@ func record(ctx context.Context, directory, diskDirectory string) {
 		return
 	}
 	defer func() { _ = root.Close() }()
-	tick := time.NewTicker(time.Second)
+	tick := time.NewTicker(recorderInterval)
 	defer tick.Stop()
-	sampler := NewSampler(diskDirectory)
+	recordJob(ctx, root, NewSampler(diskDirectory), tick.C, time.Now)
+}
+
+func recordJob(ctx context.Context, root *os.Root, sampler *Sampler, ticks <-chan time.Time, clock func() time.Time) {
 	r := Report{}
+	var gaps loopGaps
 	var nextSample time.Time
 	for {
+		wake := clock()
 		if _, err := root.Stat("job.json"); err == nil {
+			gaps.observe(wake)
 			_, completed := root.Stat("performance.done")
 			complete := completed == nil
 			flushed := false
-			if !time.Now().Before(nextSample) || complete || ctx.Err() != nil {
-				nextSample = time.Now().Add(5 * time.Second)
+			if !wake.Before(nextSample) || complete || ctx.Err() != nil {
+				nextSample = wake.Add(sampleInterval)
 				sampled := false
-				if s, err := sampler.Sample(); err == nil {
-					r.add(s)
+				if s, err := sampler.sample(clock); err == nil && r.add(s) {
+					r.StartedAt = gaps.startedAt
+					gap := gaps.summary
+					if gap.valid(r) {
+						r.LoopGap = &gap
+					}
 					sampled = true
 				}
 				if !r.StartedAt.IsZero() {
@@ -168,11 +241,13 @@ func record(ctx context.Context, directory, diskDirectory string) {
 			if complete && r.Complete && flushed {
 				return
 			}
+		} else {
+			gaps.previous = time.Time{}
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-ticks:
 		}
 	}
 }
@@ -233,6 +308,7 @@ func PrintEnd(ctx context.Context, out io.Writer, directory string) {
 finished:
 	if err != nil {
 		_, _ = fmt.Fprintln(out, "[bivouac performance] finish: sampling unavailable")
+		Report{}.printStalls(out)
 		return
 	}
 	cpu := "unavailable (no interval)"
@@ -256,4 +332,19 @@ finished:
 		}
 		_, _ = fmt.Fprintf(out, "[bivouac performance] logical CPU utilization %%: average=%v peak=%v\n", average, peak)
 	}
+	r.printStalls(out)
+}
+
+func (r Report) printStalls(out io.Writer) {
+	gap := "max loop gap=unavailable; gaps >=2s=unavailable"
+	if r.LoopGap != nil {
+		gap = fmt.Sprintf("max loop gap=%.3fs at %s; gaps >=2s=%d", r.LoopGap.MaxSeconds, r.LoopGap.MaxAt.UTC().Format(time.RFC3339Nano), r.LoopGap.AtLeastTwoSeconds)
+	}
+	var s StallReport
+	if r.Stalls != nil {
+		s = *r.Stalls
+	}
+	_, _ = fmt.Fprintf(out, "[bivouac performance] stalls: %s; io pressure some %s, full %s; memory pressure some %s, full %s; cpu pressure some %s, full %s; iowait %s; steal %s\n", gap,
+		formatStallShare(s.IOSome), formatStallShare(s.IOFull), formatStallShare(s.MemorySome), formatStallShare(s.MemoryFull),
+		formatStallShare(s.CPUSome), formatStallShare(s.CPUFull), formatStallShare(s.IOWait), formatStallShare(s.Steal))
 }

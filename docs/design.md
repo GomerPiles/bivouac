@@ -315,10 +315,18 @@ replaced, rather than appended. No process names, arguments, environment values,
 host identifiers or credentials are collected. Only validated numeric fields
 are re-encoded at both the guest archive producer and host extraction boundary;
 invalid optional reports are skipped without losing official runner diagnostics.
+Linux samples include `some` and `full` pressure for I/O, memory and CPU from
+the change in PSI totals over elapsed time, plus I/O wait and steal shares of
+total logical CPU time. Each available share has a duration-weighted average
+and a sampled peak with its timestamp. Missing or reset counters leave the
+affected interval unavailable. On every OS the report window starts at the
+first wake that observes the job. The one-second recorder loop uses the
+monotonic clock to keep the longest gap between active wakes, its end time and
+the count of gaps of at least two seconds.
 
 The official runner's job-start hook prints a memory/capacity snapshot in
-GitHub's Set up runner log. Its job-completed hook prints two compact resource
-summary lines in Complete runner; it allows at most two seconds for a final
+GitHub's Set up runner log. Its job-completed hook prints compact resource and
+stall summaries in Complete runner and allows at most two seconds for a final
 sample. Hooks report unavailable intervals honestly and telemetry errors cannot
 fail the job. Optional completion-hook installation failure leaves normal runner
 startup intact. No detached logging process, extra service, host endpoint or

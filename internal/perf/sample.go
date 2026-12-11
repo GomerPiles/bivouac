@@ -13,11 +13,17 @@ const maxCPUs = 256
 
 var ErrUnsupported = errors.New("performance sampling unavailable on this platform")
 
-type cpuTime struct{ busy, total uint64 }
+type cpuTime struct {
+	busy, total   uint64
+	id            int
+	iowait, steal stallCounter
+}
+
 type counters struct {
 	commit           *CommitSpace
 	cpu              []cpuTime
 	total, available uint64
+	pressure         pressureCounters
 }
 
 // Sample describes the whole host or guest, not one process. CPU percentages
@@ -32,13 +38,18 @@ type Sample struct {
 	CorePercent    []float64    `json:"core_percent,omitempty"`
 	Disk           *DiskSpace   `json:"disk,omitempty"`
 	Commit         *CommitSpace `json:"commit,omitempty"`
+	Stalls         *StallSample `json:"stalls,omitempty"`
+
+	interval           time.Duration
+	cpuTopologyChanged bool
 }
 
 // Sampler owns its prior counters. Use one sampler per observation stream.
 type Sampler struct {
-	read     func() (counters, error)
-	readDisk func() (DiskSpace, error)
-	previous counters
+	read       func() (counters, error)
+	readDisk   func() (DiskSpace, error)
+	previous   counters
+	previousAt time.Time
 }
 
 // NewSampler samples the filesystem containing directory without retaining its
@@ -48,6 +59,10 @@ func NewSampler(directory string) *Sampler {
 }
 
 func (s *Sampler) Sample() (Sample, error) {
+	return s.sample(time.Now)
+}
+
+func (s *Sampler) sample(clock func() time.Time) (Sample, error) {
 	c, err := s.read()
 	if err != nil {
 		s.previous = counters{}
@@ -57,7 +72,8 @@ func (s *Sampler) Sample() (Sample, error) {
 		s.previous = counters{}
 		return Sample{}, errors.New("invalid performance counters")
 	}
-	result := Sample{At: time.Now().UTC(), TotalBytes: c.total, AvailableBytes: c.available, LogicalCPUs: len(c.cpu)}
+	now := clock()
+	result := Sample{At: now.UTC(), TotalBytes: c.total, AvailableBytes: c.available, LogicalCPUs: len(c.cpu)}
 	if c.commit != nil && c.commit.valid() {
 		copy := *c.commit
 		result.Commit = &copy
@@ -67,7 +83,8 @@ func (s *Sampler) Sample() (Sample, error) {
 			result.Disk = &disk
 		}
 	}
-	if len(s.previous.cpu) == len(c.cpu) {
+	sameTopology := sameCPUTopology(s.previous.cpu, c.cpu)
+	if sameTopology {
 		result.CPUValid = true
 		var busy, total float64
 		for i, now := range c.cpu {
@@ -87,8 +104,26 @@ func (s *Sampler) Sample() (Sample, error) {
 			result.CorePercent = nil
 		}
 	}
+	if len(s.previous.cpu) != 0 {
+		result.cpuTopologyChanged = !sameTopology
+		result.interval = now.Sub(s.previousAt)
+		result.Stalls = sampleStalls(s.previous, c, result.interval, sameTopology)
+	}
 	s.previous = c
+	s.previousAt = now
 	return result, nil
+}
+
+func sameCPUTopology(before, now []cpuTime) bool {
+	if len(before) != len(now) {
+		return false
+	}
+	for i := range now {
+		if before[i].id != now[i].id {
+			return false
+		}
+	}
+	return true
 }
 
 func round(n float64) float64 { return math.Round(n*10) / 10 }
@@ -98,6 +133,9 @@ func (s Sample) valid() bool {
 		return false
 	}
 	if s.Disk != nil && !s.Disk.valid() {
+		return false
+	}
+	if s.Stalls != nil && !s.Stalls.valid() {
 		return false
 	}
 	if s.TotalBytes == 0 || s.AvailableBytes > s.TotalBytes || s.LogicalCPUs < 1 || s.LogicalCPUs > maxCPUs || !percent(s.CPUPercent) {

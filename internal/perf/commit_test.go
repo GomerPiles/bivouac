@@ -100,7 +100,7 @@ func TestCommitReadFailurePreservesCPUAndPhysicalTelemetry(t *testing.T) {
 	for i, commit := range []*CommitSpace{nil, {UsedBytes: 101, LimitBytes: 100, PeakSinceBootBytes: 101}, {UsedBytes: 30, LimitBytes: 100, PeakSinceBootBytes: 40}} {
 		busy++
 		s.read = func() (counters, error) {
-			return counters{cpu: []cpuTime{{busy, busy * 10}}, total: 100, available: 80, commit: commit}, nil
+			return counters{cpu: []cpuTime{{busy: busy, total: busy * 10}}, total: 100, available: 80, commit: commit}, nil
 		}
 		result, err := s.Sample()
 		if err != nil || !result.valid() || result.AvailableBytes != 80 || result.CPUValid != (i > 0) || (result.Commit != nil) != (i == 2) {

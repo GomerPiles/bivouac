@@ -455,3 +455,6 @@ Crosvm Linux guests and on Windows guests of the deployed HCS runtime; not yet o
 agent-served runtime. On macOS real smoke jobs emitted numeric start and
 completion CPU, memory and disk summaries; cache hit/miss readback remains
 unverified.
+
+Linux pressure, I/O wait and steal shares and the shared recorder's wake-up
+gap summary have unit coverage only.
