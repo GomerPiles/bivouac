@@ -27,11 +27,11 @@ type poller struct {
 	// assigned are run IDs the scale set assigned to us and not yet started.
 	assigned     map[int64]bool
 	cleanupSwept map[string]bool
-	// waiting is set when converge left assigned jobs without a guest.
-	// While it holds, every wake (an instance or runtime change that may
-	// free capacity) converges again during the long poll.
-	waiting bool
-	wake    chan struct{}
+	// unserved counts assigned jobs the last converge left without a guest.
+	// Each wake (a change that may free capacity) retries them during the
+	// long poll; see serveUnserved.
+	unserved int
+	wake     chan struct{}
 }
 
 func (m *Manager) startPollers(ctx context.Context) {
@@ -138,7 +138,7 @@ func (m *Manager) pollSession(ctx context.Context, p *poller, scaleSet string) (
 		pollCtx, cancelPoll := context.WithTimeout(ctx, pollBound)
 		started := time.Now()
 		log.Info("scale set poll", "capacity", capacity, "last_message_id", lastID)
-		msg, err := m.awaitPoll(ctx, pollCtx, sess, p, id, lastID, capacity, lastStats)
+		msg, err := m.awaitPoll(ctx, pollCtx, sess, p, id, lastID, capacity)
 		cancelPoll()
 		result := "empty"
 		if err != nil {
@@ -176,11 +176,10 @@ func (m *Manager) pollSession(ctx context.Context, p *poller, scaleSet string) (
 	}
 }
 
-// awaitPoll runs one long poll. Until it returns, each wake retries launches
-// for assigned jobs that converge left waiting for capacity, so an assignment
-// does not wait for the next poll result. Converging without a message makes
-// no session calls, so it may overlap the poll.
-func (m *Manager) awaitPoll(ctx, pollCtx context.Context, sess github.Session, p *poller, scaleSetID, lastID, capacity int, stats *github.Statistics) (*github.Message, error) {
+// awaitPoll runs one long poll. Until it returns, each wake retries assigned
+// jobs that converge left without a guest, so they need not wait for the next
+// poll result. A ready poll result takes precedence over a wake.
+func (m *Manager) awaitPoll(ctx, pollCtx context.Context, sess github.Session, p *poller, scaleSetID, lastID, capacity int) (*github.Message, error) {
 	type result struct {
 		msg *github.Message
 		err error
@@ -195,11 +194,43 @@ func (m *Manager) awaitPoll(ctx, pollCtx context.Context, sess github.Session, p
 		case r := <-done:
 			return r.msg, r.err
 		case <-p.wake:
-			if p.waiting && ctx.Err() == nil {
-				m.o.Log.Debug("capacity may have changed; retrying assigned jobs", "provider", p.name)
-				m.converge(ctx, sess, p, scaleSetID, stats, nil)
+			select {
+			case r := <-done:
+				return r.msg, r.err
+			default:
 			}
+			m.serveUnserved(ctx, p, scaleSetID)
 		}
+	}
+}
+
+// serveUnserved launches guests for the assigned jobs the last converge left
+// without one, as capacity allows. It only launches: acquisition, sweeps and
+// retirement wait for poll results. It never rereads cached statistics, which
+// would count a job again once its finished guest's record is gone. After a
+// launch failure it leaves the jobs to the next poll result rather than retry
+// in step with each failed guest's teardown.
+func (m *Manager) serveUnserved(ctx context.Context, p *poller, scaleSetID int) {
+	if p.unserved == 0 || ctx.Err() != nil || m.sweeping(p) {
+		return
+	}
+	m.mu.Lock()
+	retry := m.launchRetry[p.name]
+	m.mu.Unlock()
+	if time.Now().Before(retry) {
+		return
+	}
+	log := m.o.Log.With("provider", p.name)
+	capacity, _ := m.capacity(ctx, p.name)
+	for p.unserved > 0 && capacity > 0 {
+		inst, err := m.launch(ctx, p.name, scaleSetID, false)
+		if err != nil {
+			log.Error("launch", "error", err)
+			return
+		}
+		p.unserved--
+		capacity--
+		log.Info("launching guest for assigned job", "instance", inst.ID, "name", inst.Name, "unserved", p.unserved, "trigger", "capacity")
 	}
 }
 
@@ -308,7 +339,7 @@ func (m *Manager) converge(ctx context.Context, sess github.Session, p *poller, 
 			log.Info("acquired jobs", "requested", len(ids), "acquired", len(got))
 		}
 	}
-	p.waiting = false
+	p.unserved = 0
 	if stats == nil {
 		return
 	}
@@ -335,7 +366,7 @@ func (m *Manager) converge(ctx context.Context, sess github.Session, p *poller, 
 		have++
 		capacity--
 	}
-	p.waiting = have < want
+	p.unserved = max(0, want-have)
 	if p.sweep && capacity > 0 {
 		sweeping := false
 		for _, inst := range active {

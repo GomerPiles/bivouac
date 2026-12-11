@@ -2,8 +2,10 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -95,7 +97,11 @@ func (p *gatedLinux) Create(ctx context.Context, spec provider.Spec) error {
 	case p.entered <- struct{}{}:
 	default:
 	}
-	<-p.release
+	select {
+	case <-p.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	err := p.Provider.Create(ctx, spec)
 	if err == nil {
 		p.mu.Lock()
@@ -160,6 +166,8 @@ func TestAssignmentWaitingForCapacityLaunchesWithoutNextPoll(t *testing.T) {
 	if len(h.m.activeFor("macos")) != 0 {
 		t.Fatal("macOS guest launched without capacity")
 	}
+	// The macOS session is in its next long poll, which the fake never ends.
+	h.eventually("next macOS poll", func() bool { return h.gh.Polls(macSet) >= 2 })
 	polls := h.gh.Polls(macSet)
 
 	close(linux.release)
@@ -170,5 +178,103 @@ func TestAssignmentWaitingForCapacityLaunchesWithoutNextPoll(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// pollingMacOS starts the manager in mode with the macOS scale set on its own
+// fake feed, and waits for its first long poll.
+func pollingMacOS(t *testing.T, h *harness, mode control.Mode) (macSet string, stop func()) {
+	t.Helper()
+	macSet = h.m.o.Config.Providers["macos"].ScaleSet
+	h.gh.SetStatisticsFor(macSet, github.Statistics{})
+	ctx, cancel := context.WithCancel(context.Background())
+	h.setMode(mode)
+	done := h.run(ctx)
+	h.eventually("macOS polling", func() bool { return h.gh.Polls(macSet) > 0 })
+	return macSet, func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func assignedJobs(n int) *github.Message {
+	m := &github.Message{MessageID: 1, Statistics: &github.Statistics{TotalAssignedJobs: n}}
+	for i := range n {
+		m.JobAssignedMessages = append(m.JobAssignedMessages, github.JobAssigned(int64(i+1)))
+	}
+	return m
+}
+
+// An assignment kept queued through drain launches when on resumes, without
+// waiting for the next poll result.
+func TestModeOnServesAssignmentQueuedInDrain(t *testing.T) {
+	h := newHarness(t, nil)
+	macSet, stop := pollingMacOS(t, h, control.ModeDrain)
+	defer stop()
+	h.gh.PushTo(macSet, assignedJobs(1))
+	h.eventually("next macOS poll", func() bool { return h.gh.Acks(macSet) > 0 && h.gh.Polls(macSet) >= 2 })
+	if n := len(h.m.activeFor("macos")); n != 0 {
+		t.Fatalf("drain launched %d guests", n)
+	}
+	polls := h.gh.Polls(macSet)
+	h.setMode(control.ModeOn)
+	h.eventually("macOS guest launched", func() bool { return len(h.m.activeFor("macos")) == 1 })
+	if got := h.gh.Polls(macSet); got != polls {
+		t.Fatalf("macOS polls = %d, want %d: the launch waited for a poll result", got, polls)
+	}
+}
+
+type failingCreate struct {
+	*fake.Provider
+	creates atomic.Int32
+}
+
+func (p *failingCreate) Create(context.Context, provider.Spec) error {
+	p.creates.Add(1)
+	return errors.New("fixture create failure")
+}
+
+// A guest that fails to create releases its slot, which wakes the poller.
+// Its unserved assignment must not relaunch in step with each failure.
+func TestFailedLaunchDoesNotRetryOnEveryWake(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) {
+		p := c.Providers["macos"]
+		p.MaxInstances = 1
+		c.Providers["macos"] = p
+	})
+	failing := &failingCreate{Provider: h.fp}
+	h.m.o.Providers["macos"] = failing
+	macSet, stop := pollingMacOS(t, h, control.ModeOn)
+	defer stop()
+	h.gh.PushTo(macSet, assignedJobs(2))
+	h.eventually("failed guest removed", func() bool { return failing.creates.Load() > 0 && len(h.m.activeFor("macos")) == 0 })
+	time.Sleep(300 * time.Millisecond)
+	if n := failing.creates.Load(); n != 1 {
+		t.Fatalf("creates = %d, want 1 until the next poll result", n)
+	}
+}
+
+// Wakes serve only the demand the last converge left unserved. Cached
+// statistics still count a job whose guest finished and is gone.
+func TestWakeDoesNotRecountFinishedJobs(t *testing.T) {
+	h := newHarness(t, nil)
+	h.m.accepting.Store(true)
+	ctx := context.Background()
+	if err := h.store.Put(&state.Instance{ID: "done", Name: "bivouac-macos-done", Provider: "macos", Phase: state.PhaseRunning}); err != nil {
+		t.Fatal(err)
+	}
+	p := &poller{name: "macos", assigned: map[int64]bool{}}
+	h.m.converge(ctx, nil, p, 100, &github.Statistics{TotalAssignedJobs: 1, TotalRunningJobs: 1}, nil)
+	if p.unserved != 0 {
+		t.Fatalf("unserved = %d, want 0", p.unserved)
+	}
+	if err := h.store.Remove("done"); err != nil {
+		t.Fatal(err)
+	}
+	h.m.serveUnserved(ctx, p, 100)
+	if n := len(h.m.activeFor("macos")); n != 0 {
+		t.Fatalf("wake launched %d guests for a finished job", n)
 	}
 }

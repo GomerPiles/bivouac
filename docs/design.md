@@ -132,12 +132,15 @@ but leave them queued until on. Per message:
    TotalRunningJobs` after a short grace. Each is deregistered before its
    guest stops; a busy rejection keeps it for the job it just received.
 
-Every poll result converges again with the last statistics. When assigned
-jobs are left without a guest for lack of capacity, any instance or runtime
-change wakes that provider's poller to converge during its long poll, so an
-assignment launches as soon as capacity allows rather than at the next poll
-result. Capacity can be zero only briefly, for example while another vz
-provider's Linux clone lacks manifest proof and holds an Apple slot.
+Every poll result converges again with the last statistics. Assigned jobs
+left without a guest are retried during the long poll whenever an instance
+or runtime changes or mode returns to on, so they launch as soon as capacity
+allows; capacity can be zero only briefly, for example while another vz
+provider's Linux clone lacks manifest proof and holds an Apple slot. These
+retries only launch, and only for the count left unserved, never from cached
+statistics that may still count a finished job. After a failed instance they
+stop for 30 s. A foreign VM exiting wakes nothing; its slot is used at the
+next poll result.
 
 A session that ends reconnects after 1 s, doubling to at most a minute
 while sessions fail; one successful poll resets the delay.
