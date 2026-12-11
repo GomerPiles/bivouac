@@ -138,11 +138,11 @@ or runtime changes or mode returns to on, so they launch as soon as capacity
 allows; capacity can be zero only briefly, for example while another vz
 provider's Linux clone lacks manifest proof and holds an Apple slot. These
 retries only launch: a pending sweep, then guests for the count left
-unserved, never from cached statistics that may still count a finished job.
-An idle sweep counts as the guest for one unserved job until it takes a job
-or retires idle, which returns that job. After a failed instance retries
-stop for 30 s. A foreign VM exiting wakes nothing; its slot is used at the
-next poll result.
+unserved, which a launched or waiting sweep reduces by one. They never
+recount demand: cached statistics still count a finished job, and a sweep
+that exits without a reported job may have run one. Such changes, a foreign
+VM exiting, and retries within 30 s of a failed instance wait for the next
+poll result.
 
 A session that ends reconnects after 1 s, doubling to at most a minute
 while sessions fail; one successful poll resets the delay.

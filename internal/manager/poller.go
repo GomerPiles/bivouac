@@ -29,12 +29,9 @@ type poller struct {
 	cleanupSwept map[string]bool
 	// unserved counts assigned jobs the last converge left without a guest.
 	// Each wake (a change that may free capacity) retries them during the
-	// long poll; see serveUnserved. sweepCredit holds idle sweep runners
-	// counted against assigned jobs: one that retires without a job returns
-	// its job to unserved.
-	unserved    int
-	sweepCredit map[string]bool
-	wake        chan struct{}
+	// long poll; see serveUnserved.
+	unserved int
+	wake     chan struct{}
 }
 
 func (m *Manager) startPollers(ctx context.Context) {
@@ -125,6 +122,7 @@ func (m *Manager) pollSession(ctx context.Context, p *poller, scaleSet string) (
 	defer func() { _ = sess.Close(context.WithoutCancel(ctx)) }()
 	log.Info("polling scale set", "id", id)
 	p.sweep = !m.o.NoSweep
+	p.unserved = 0 // demand comes from this session's statistics
 
 	var lastStats *github.Statistics
 	if st := sess.Statistics(); st != nil {
@@ -208,26 +206,14 @@ func (m *Manager) awaitPoll(ctx, pollCtx context.Context, sess github.Session, p
 }
 
 // serveUnserved launches a pending sweep and guests for the assigned jobs
-// the last converge left without one, as capacity allows. It only launches:
-// acquisition and retirement wait for poll results. It never rereads cached
-// statistics, which would count a job again once its finished guest's record
-// is gone. After a launch failure it leaves the jobs to the next poll result
-// rather than retry in step with each failed guest's teardown.
+// the last converge left without one, as capacity allows. It only launches,
+// and only for that count: acquisition, retirement, and any change in demand
+// (a guest or sweep that went away, whether or not it ran a job) wait for
+// poll results. Cached statistics would count a job again once its finished
+// guest's record is gone. After a launch failure it leaves the jobs to the
+// next poll result rather than retry in step with each failed teardown.
 func (m *Manager) serveUnserved(ctx context.Context, p *poller, scaleSetID int) {
-	if ctx.Err() != nil {
-		return
-	}
-	for id := range p.sweepCredit {
-		inst, ok := m.o.Store.Get(id)
-		switch {
-		case ok && inst.Job != nil:
-			delete(p.sweepCredit, id) // it took a job
-		case !ok || inst.Phase == state.PhaseDeregistering:
-			delete(p.sweepCredit, id) // it retired idle
-			p.unserved++
-		}
-	}
-	if p.unserved == 0 && !p.sweep {
+	if ctx.Err() != nil || (p.unserved == 0 && !p.sweep) {
 		return
 	}
 	m.mu.Lock()
@@ -363,19 +349,15 @@ func (m *Manager) converge(ctx context.Context, sess github.Session, p *poller, 
 			log.Info("acquired jobs", "requested", len(ids), "acquired", len(got))
 		}
 	}
-	p.unserved, p.sweepCredit = 0, nil
+	p.unserved = 0
 	if stats == nil {
 		return
 	}
 	active := m.activeFor(p.name)
 	have, pendingJobs := 0, 0
-	var idleSweeps []string
 	for _, inst := range active {
 		if inst.Phase != state.PhaseDeregistering {
 			have++
-			if inst.Sweep && inst.Job == nil {
-				idleSweeps = append(idleSweeps, inst.ID)
-			}
 		} else if inst.Job != nil && inst.Job.FinishedAt.IsZero() {
 			pendingJobs++
 		}
@@ -394,14 +376,8 @@ func (m *Manager) converge(ctx context.Context, sess github.Session, p *poller, 
 		have++
 		capacity--
 	}
-	// Idle sweeps count as guests for assigned jobs; credit only those that
-	// covered part of the deficit.
-	deficit := max(0, want-(have-len(idleSweeps)))
-	p.sweepCredit = map[string]bool{}
-	for _, id := range idleSweeps[:min(len(idleSweeps), deficit)] {
-		p.sweepCredit[id] = true
-	}
-	p.unserved = deficit - len(p.sweepCredit)
+	// A waiting sweep counts as a guest, as in have.
+	p.unserved = max(0, want-have)
 	if p.sweep && capacity > 0 {
 		m.startSweep(ctx, p, scaleSetID)
 	}
@@ -456,13 +432,7 @@ func (m *Manager) startSweep(ctx context.Context, p *poller, scaleSetID int) boo
 	}
 	log.Info("launching sweep runner for jobs routed by label", "instance", inst.ID, "name", inst.Name)
 	p.sweep = false
-	if p.unserved > 0 {
-		p.unserved--
-		if p.sweepCredit == nil {
-			p.sweepCredit = map[string]bool{}
-		}
-		p.sweepCredit[inst.ID] = true
-	}
+	p.unserved = max(0, p.unserved-1)
 	return true
 }
 

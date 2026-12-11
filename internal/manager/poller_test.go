@@ -322,24 +322,23 @@ func TestModeOnStartsPendingSweep(t *testing.T) {
 	}
 }
 
-// A sweep counted for an assignment that retires without a job returns that
-// assignment to the unserved count.
-func TestIdleSweepExitReturnsItsAssignment(t *testing.T) {
+// A sweep that exits without a reported job may still have run the assigned
+// job, so a wake must not replace it; fresh statistics decide.
+func TestSweepExitWaitsForPollResult(t *testing.T) {
 	h := newHarnessSweep(t, nil, true)
-	macSet, stop := pollingMacOS(t, h, control.ModeOn, github.Statistics{TotalAssignedJobs: 2})
+	macSet, stop := pollingMacOS(t, h, control.ModeOn, github.Statistics{TotalAssignedJobs: 1})
 	defer stop()
 	h.eventually("sweep launched", func() bool { s, _ := h.guests(); return len(s) == 1 })
-	// A poll result while the sweep waits counts it as a guest.
-	h.gh.PushTo(macSet, &github.Message{MessageID: 1, Statistics: &github.Statistics{TotalAssignedJobs: 2}})
+	// A poll result while the sweep waits counts it as the guest.
+	h.gh.PushTo(macSet, &github.Message{MessageID: 1, Statistics: &github.Statistics{TotalAssignedJobs: 1}})
 	h.eventually("next macOS poll", func() bool { return h.gh.Acks(macSet) > 0 && h.gh.Polls(macSet) >= 2 })
-	sweeps, assigned := h.guests()
-	if len(sweeps) != 1 || len(assigned) != 0 {
-		t.Fatalf("guests while the sweep waits: %d sweeps, %d assigned", len(sweeps), len(assigned))
-	}
-	polls := h.gh.Polls(macSet)
+	sweeps, _ := h.guests()
 	h.m.stopRun(sweeps[0].ID)
-	h.eventually("both assignments launched", func() bool { s, a := h.guests(); return len(s) == 0 && len(a) == 2 })
-	if got := h.gh.Polls(macSet); got != polls {
-		t.Fatalf("macOS polls = %d, want %d: a launch waited for a poll result", got, polls)
+	h.eventually("sweep gone", func() bool { s, _ := h.guests(); return len(s) == 0 })
+	time.Sleep(300 * time.Millisecond)
+	if _, assigned := h.guests(); len(assigned) != 0 {
+		t.Fatalf("a wake replaced the exited sweep with %d guests", len(assigned))
 	}
+	h.gh.PushTo(macSet, &github.Message{MessageID: 2, Statistics: &github.Statistics{TotalAssignedJobs: 1}})
+	h.eventually("guest for the still-assigned job", func() bool { _, a := h.guests(); return len(a) == 1 })
 }
