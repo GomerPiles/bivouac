@@ -19,15 +19,45 @@ const servicePath = '/twirp/github.actions.results.api.v1.CacheService/';
 const relays = new Map(), downloads = new Map();
 const maxMappings = 4096;
 function remember(map, prefix, source, url) {
-  const local = new URL(url);
+  let local;
+  try { local = new URL(url); } catch { return false; }
   if (local.origin !== endpoint.origin || !local.pathname.startsWith(prefix) ||
       (!map.has(local.pathname) && map.size >= maxMappings)) return false;
   map.set(local.pathname, {source, direct: false});
   return true;
 }
 
+// A claim waits for the host's answer for the host-issued bound, which exceeds
+// the host's own upstream check. The guest alone knows which restores went to
+// GitHub, so it reports each fallback once: a claim without a usable answer, or
+// a download whose local reads failed. The host only logs its side.
+const claimTimeout = Number.isInteger(config.claim_timeout_ms) && config.claim_timeout_ms > 0 ? config.claim_timeout_ms : 10000;
+// Reports are best effort: an absolute bound, and they never keep Node alive.
+function report(kind, reason) {
+  const body = JSON.stringify({kind, reason});
+  const request = original.call(https, new URL('/fallback', endpoint), {
+    method: 'POST', ca: config.ca, agent: false,
+    headers: {'Authorization': `Bearer ${config.token}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body)}
+  }, response => response.resume());
+  const timer = setTimeout(() => request.destroy(), 2000);
+  timer.unref();
+  request.on('socket', socket => socket.unref());
+  request.on('close', () => clearTimeout(timer));
+  request.on('error', () => {});
+  request.end(body);
+}
+const claimKind = path => path === '/lease' ? 'lease' : 'upload';
+
 function claim(path, source) {
   return new Promise(resolve => {
+    let settled = false, timer;
+    const finish = (url, reason) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (reason) report(claimKind(path), reason);
+      resolve(url);
+    };
     const body = JSON.stringify({url: source});
     const request = original.call(https, new URL(path, endpoint), {
       method: 'POST', ca: config.ca, agent: false,
@@ -35,14 +65,18 @@ function claim(path, source) {
     }, response => {
       let data = '';
       response.on('data', chunk => { if (data.length < 16384) data += chunk; });
-      response.on('error', () => resolve(source));
+      response.on('error', () => finish(source, 'transport'));
+      response.on('aborted', () => finish(source, 'transport'));
       response.on('end', () => {
-        try { const parsed = JSON.parse(data); resolve(response.statusCode === 200 && typeof parsed.url === 'string' ? parsed.url : source); }
-        catch { resolve(source); }
+        const unusable = response.statusCode === 200 ? 'response' : 'refused';
+        try { const parsed = JSON.parse(data); typeof parsed.url === 'string' && response.statusCode === 200 ? finish(parsed.url) : finish(source, unusable); }
+        catch { finish(source, unusable); }
       });
     });
-    request.setTimeout(2500, () => request.destroy());
-    request.on('error', () => resolve(source));
+    // One bound for the whole exchange: connect, TLS, the host's upstream
+    // check and the answer. An idle-socket timer would restart on each byte.
+    timer = setTimeout(() => { finish(source, 'timeout'); request.destroy(); }, claimTimeout);
+    request.on('error', () => finish(source, 'transport'));
     request.end(body);
   });
 }
@@ -72,7 +106,9 @@ function inspect(response, names, path, claimed) {
           const field = names.find(name => typeof parsed[name] === 'string' && parsed[name]);
           if (field) {
             const local = await claim(path, parsed[field]);
-            if (local !== parsed[field] && (!claimed || claimed(parsed[field], local) !== false)) {
+            if (local !== parsed[field] && claimed && claimed(parsed[field], local) === false) {
+              report(claimKind(path), 'unmapped');
+            } else if (local !== parsed[field]) {
               parsed[field] = local;
               output = Buffer.from(JSON.stringify(parsed));
             }
@@ -131,6 +167,11 @@ https.request = function(input, options, callback) {
   const download = local && ['GET', 'HEAD'].includes(String(opts.method || 'GET').toUpperCase()) && downloads.get(path);
   const mapping = relay || download;
   if (mapping && mapping.direct) toUpstream(opts, mapping.source);
+  // Report a download's fallback once, when its first direct request starts.
+  if (download && download.direct && !download.reported) {
+    download.reported = true;
+    report('lease', 'read');
+  }
   const relayed = relay && !relay.direct;
   const cached = download && !download.direct;
   // The official action can log the relay ID in debug output, so the host also

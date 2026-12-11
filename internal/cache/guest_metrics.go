@@ -80,5 +80,5 @@ func PrintGuestSummary(parent context.Context, out io.Writer, dir string) {
 	if i := summary.Images; i != (Counters{}) {
 		uploads = fmt.Sprintf("; container images: hits=%d (%d bytes) misses=%d (%d bytes) bypasses=%d (%d bytes) failures=%d", i.Hits, i.HitBytes, i.Misses, i.MissBytes, i.Bypasses, i.BypassBytes, i.Failures) + uploads
 	}
-	_, _ = fmt.Fprintf(out, "[bivouac cache] archives: hits=%d (%d bytes) misses=%d (%d bytes) bypasses=%d (%d bytes) failures=%d; release proxy: hits=%d (%d bytes) misses=%d (%d bytes) bypasses=%d (%d bytes) failures=%d%s\n", a.Hits, a.HitBytes, a.Misses, a.MissBytes, a.Bypasses, a.BypassBytes, a.Failures, r.Hits, r.HitBytes, r.Misses, r.MissBytes, r.Bypasses, r.BypassBytes, r.Failures, uploads)
+	_, _ = fmt.Fprintf(out, "[bivouac cache] archives: hits=%d (%d bytes) misses=%d (%d bytes) bypasses=%d (%d bytes) failures=%d guest_fallbacks=%d; release proxy: hits=%d (%d bytes) misses=%d (%d bytes) bypasses=%d (%d bytes) failures=%d%s\n", a.Hits, a.HitBytes, a.Misses, a.MissBytes, a.Bypasses, a.BypassBytes, a.Failures, a.GuestFallbacks, r.Hits, r.HitBytes, r.Misses, r.MissBytes, r.Bypasses, r.BypassBytes, r.Failures, uploads)
 }

@@ -13,7 +13,7 @@ New macOS clones receive job-start/completion hooks without baseline or workflow
 edits. GitHub's Set up runner and Complete runner logs include guest CPU/RAM/disk
 summaries; diagnostics retain a validated numeric `guest/performance.json`.
 Completion also prints archive/release (and any container image) cache hits,
-misses, bypasses, failures and delivered bytes when cache setup exists, and with `store_uploads` the
+misses, bypasses, failures, archive guest fallbacks and delivered bytes when cache setup exists, and with `store_uploads` the
 relayed, stored, skipped and fallen-back saves. Disabled caching emits no cache
 line; an unavailable service reports an unavailable summary. Controller cache
 counters reset at manager restart, guest counters at capability replacement.
@@ -1184,7 +1184,9 @@ and an owner-approved migration plan are complete.
 
 ## Optional transparent caching
 
-Caching is disabled by default. Darwin and Linux runners on macOS use guest-loopback HTTP
+Caching, the release proxy and upload storage are on by default when every
+provider is vz without containers; the block below spells them out, with
+smaller limits. Darwin and Linux runners on macOS use guest-loopback HTTP
 through a fixed cache-only virtual endpoint, with TLS and per-guest capabilities.
 VSOCK remains the port-announcement/lifetime transport; it carries no cache payloads:
 
@@ -1263,11 +1265,11 @@ on Linux. HCS Windows and Crosvm Linux guest adapters are implemented
 and validated for archive and release downloads. Upload validation remains as described above.
 `BIVOUAC_HOME` isolates a cache under that test home.
 
-To revert, finish work with `bivouac off --wait`, set `cache.enabled = false`,
-`cache.release_proxy = false`, `cache.container_images = false` and
-`cache.store_uploads = false`, then restart in the desired mode. To stop
-storing saves alone, set `store_uploads = false`; to stop caching images,
-`container_images = false`. To
+To turn caching off, finish work with `bivouac off --wait`, set
+`cache.enabled = false` (which also turns off the release proxy and upload
+storage; remove any `container_images = true`), then restart in the desired
+mode. To stop storing saves alone, set `store_uploads = false`; to stop caching
+images, `container_images = false`. To
 keep Actions acceleration alone, leave `enabled = true` and set
 `release_proxy = false`.
 Fresh guests then receive no proxy root or settings. Cache objects are expendable; the cache
@@ -1295,7 +1297,16 @@ local filesystem failures; container blobs add `digest_mismatch`, and
 offset. `cache reader left during fill` is a guest that stopped waiting for
 another request's fill, which continues.
 `cache SSH transport ended during requests` names a guest whose transport
-dropped mid-transfer. Keep the cache while investigating; it is evidence.
+dropped mid-transfer.
+A restore without a `cache object served` line probably went straight to
+GitHub. Clues: `cache lease unavailable` (host refusal, with `reason` and
+`elapsed_ms`), `cache lease abandoned by guest` (with `stage` and
+`elapsed_ms`), `cache lease expired before read`, and `cache lease bypassed by
+guest` (the guest's report, with `reason`). Guest reports count as archive
+`guest_fallbacks`, apart from host `bypasses` (failed fills redirected); one
+event both sides saw appears in each. Reports can be lost during an outage or
+after 64 per guest. `cache lease slow` marks a lease claim over a second, before
+any object read. Keep the cache while investigating; it is evidence.
 
 A relayed save logs `cache upload relayed` with its `guest`, then
 `cache upload stored` (with `object`), `cache upload not stored` with a

@@ -41,7 +41,9 @@ type Config struct {
 	Providers map[string]Provider `toml:"providers"`
 }
 
-// Cache configures the optional guest download accelerator. No credentials.
+// Cache configures the guest download accelerator. No credentials. Enabled
+// and ReleaseProxy default on; StoreUploads defaults on when every provider
+// is vz, the only hosts where it is validated.
 type Cache struct {
 	MaxConnections int  `toml:"max_connections"`
 	Enabled        bool `toml:"enabled"`
@@ -271,9 +273,9 @@ type Machine struct {
 	// Display overrides the baseline's display size (and pixel density);
 	// macOS guests only.
 	Display Display `toml:"display"`
-	// DiskSync is "full" (the default: guest flushes reach the host disk),
-	// "fsync", or "none" (flushes are ignored, which is faster and safe only
-	// because guests are deleted after one job).
+	// DiskSync is "none" (the default: guest flushes are ignored, which is
+	// faster and safe because guests are deleted after one job), "fsync", or
+	// "full" (guest flushes reach the host disk).
 	DiskSync string `toml:"disk_sync"`
 	// NestedVirtualization lets the guest run VMs of its own (such as
 	// /dev/kvm for containers). Apple's framework offers it to Linux guests
@@ -354,10 +356,39 @@ func Parse(data []byte) (*Config, error) {
 		return nil, fmt.Errorf("config: unknown keys: %s", strings.Join(keys, ", "))
 	}
 	c.applyDefaults()
+	c.applyCacheDefaults(md)
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
 	return &c, nil
+}
+
+// applyCacheDefaults turns caching on unless the file says otherwise: guests
+// are disposable, and a lost cache falls back upstream. Windows Sandbox and
+// isolated container pairs have no cache transport, so they keep it off.
+func (c *Config) applyCacheDefaults(md toml.MetaData) {
+	if !md.IsDefined("cache", "enabled") {
+		c.Cache.Enabled = len(c.Providers) > 0
+		for _, p := range c.Providers {
+			if p.Type == "winsandbox" || (p.VZ != nil && p.VZ.Containers != nil) {
+				c.Cache.Enabled = false
+			}
+		}
+	}
+	if !c.Cache.Enabled {
+		return
+	}
+	if !md.IsDefined("cache", "release_proxy") {
+		c.Cache.ReleaseProxy = true
+	}
+	if !md.IsDefined("cache", "store_uploads") {
+		c.Cache.StoreUploads = true
+		for _, p := range c.Providers {
+			if p.Type != "vz" {
+				c.Cache.StoreUploads = false
+			}
+		}
+	}
 }
 
 func (c *Config) applyDefaults() {
@@ -813,11 +844,13 @@ foreign_slots = 1            # leave one macOS guest slot for Tartelet during va
 # mtu = 16384                # 1500..65535 (non-1500 needs macOS 13+); independent of memory_mb
 # [cache]
 # max_connections = 256      # per-VM endpoint
+# enabled = false            # default on, with release_proxy; store_uploads on vz-only hosts
+# max_gb = 20
 
 # Optional typed machine options; omitted values keep the baseline's.
 # [providers.macos.vz.machine]
 # display = { width = 1920, height = 1080, ppi = 144 }
-# disk_sync = "none"         # skip host flushes; guests are deleted after one job
+# disk_sync = "full"         # default "none": guests are deleted after one job
 # nested_virtualization = true  # Linux guests on M3 or newer; also [providers.macos.vz.containers.machine]
 
 # CI profile for "bivouac image build" (vz providers). Omitted, every group is off.

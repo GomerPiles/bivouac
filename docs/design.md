@@ -132,6 +132,19 @@ but leave them queued until on. Per message:
    TotalRunningJobs` after a short grace. Each is deregistered before its
    guest stops; a busy rejection keeps it for the job it just received.
 
+Every poll result converges again with the last statistics. Assigned jobs
+left without a guest are retried during the long poll whenever an instance
+or runtime changes or mode returns to on, so they launch as soon as capacity
+allows; capacity can be zero only briefly, for example while another vz
+provider's Linux clone lacks manifest proof and holds an Apple slot. These
+retries only launch: a pending sweep, then guests for the count left
+unserved, which a launched or waiting sweep reduces by one. They never
+recount demand: cached statistics still count a finished job, and a sweep
+that exits without a reported job may have run one. Such changes, a foreign
+VM exiting, and retries within 30 s of a failed instance wait for the next
+poll result. A poll result that arrives during a retry supersedes it
+before the next launch.
+
 A session that ends reconnects after 1 s, doubling to at most a minute
 while sessions fail; one successful poll resets the delay.
 
@@ -159,7 +172,8 @@ Sweeps are a defensive check for label-routed work. After each session
 open, and whenever a runner starts a run the scale set did not assign,
 bivouac starts a sweep
 runner: a registered runner with no assigned job. While a sweep is pending
-or waiting, no additional assigned-job guests start. The sweep can serve
+or waiting for a job, no additional assigned-job guests start; once it runs
+one, even before the job's identity is known, they may. The sweep can serve
 an assignment received while it boots. A sweep
 that finds nothing retires after `sweep_idle_timeout` (default 90 s);
 one that ran a job is followed by another sweep.
@@ -737,8 +751,9 @@ path fits `sun_path` whatever the name.
 - Machine options: `[providers.*.vz.machine]` (runner guests) and
   `[providers.*.vz.containers.machine]` (the engine VM) hold typed, validated
   options mapped to framework settings: `display` (width, height, optional
-  ppi; macOS guests), `disk_sync` (`full`, `fsync`, or `none`, which ignores
-  guest flushes and suits only disposable clones), and
+  ppi; macOS guests), `disk_sync` (`none`, the default, ignores guest flushes,
+  which suits clones deleted after one job; `fsync` or `full` keep them;
+  image builds always use `full`), and
   `nested_virtualization`. There is no raw passthrough. Options are checked
   against the baseline's OS when a guest is created: the framework offers
   nesting only to Linux guests (runners or engine VMs, giving their containers
@@ -1897,7 +1912,20 @@ stores archives, not a second cache-key database. Each new read validates its fr
 an upstream HEAD, including on a local hit; expired or denied capabilities
 cannot expose cached bytes. Object identity excludes URL query credentials.
 A lease request carries only that URL. HEAD on a lease answers from the
-lease's upstream metadata without filling.
+lease's upstream metadata without filling. The upstream HEAD is bounded at 5 s;
+the bootstrap's `claim_timeout_ms` (10 s) bounds the guest's whole lease or
+upload claim, connection included, so a slow but answered lease still serves
+locally. Only the guest knows which archives it fetched from GitHub. Once per
+download it posts a fixed `{kind, reason}` report (`lease`/`upload`;
+`timeout`, `transport`, `refused`, `response`, `unmapped`, or `read` when its
+first direct retry of a failed local read starts) to origin-form `/fallback`,
+authenticated before its body is read. Accepted lease reports count as archive
+`guest_fallbacks` (a fallback decision, not proof of an upstream GET), a
+signal separate from host `bypasses`: an event both sides
+saw (a lost fill redirect, say) appears once in each. The host logs its
+refusals and expired reads without counting them. Reports are best effort: a
+2 s bound, never keeping Node alive, and at most 64 per grant, so an outage or
+the bound can lose them.
 The preload retains each rewritten download's original signed URL only in the
 Node process, with at most 4096 mappings. When full it leaves new lookups public
 instead of discarding an in-flight reader's recovery source. A failed local
@@ -1917,7 +1945,9 @@ and commit with store files open. An attempt ends after a minute waiting on upst
 total deadline; the fill then resumes from its offset with an If-Match range
 request, up to three times. Upload relays stream every request body to Azure.
 
-`cache.release_proxy` optionally adds a general GitHub release proxy. A
+`cache.enabled` and `cache.release_proxy` default on wherever the cache has a
+transport (not Windows Sandbox or isolated container pairs); setting either
+false opts out. The release proxy is a general GitHub release proxy. A
 loopback bridge in the guest accepts standard HTTP proxy clients and carries
 the guest capability over TLS to the host service. The guest bootstrap installs
 the temporary root in its system keychain and provides trust bundles for curl,
@@ -2007,7 +2037,8 @@ SAS. TLS identities rotate on daemon restart. Existing guests retain their
 upstream paths if their old cache endpoint disappears. This accelerates
 restores; it does not reduce GitHub cache uploads, storage, or metadata calls.
 
-`cache.store_uploads` (default off) keeps a copy of each Actions save, so the
+`cache.store_uploads` (default on when every provider is vz, the only validated
+hosts) keeps a copy of each Actions save, so the
 next restore does not download what was just uploaded. The preload replaces the
 creation response's signed upload URL with a host relay URL. The host sends
 each Put Blob, Put Block and Put Block List to Azure itself, appending only the
@@ -2046,7 +2077,8 @@ response-body bytes accepted by the client writer, including partial ranges.
 Conditional reads can count as hits with zero body bytes. Bypasses and transfer
 failures are separate; failed fills redirected upstream have no observable
 fallback body bytes, and a streamed fill that fails counts its delivered bytes
-as a failed miss. HEAD, cache-service metadata and opaque tunnels are
+as a failed miss. Guest-reported lease fallbacks are counted apart, as
+`guest_fallbacks`. HEAD, cache-service metadata and opaque tunnels are
 excluded, and concurrent coalesced reads count as hits. Proxy bypass totals
 include uncached forwarded GETs, not only release assets. These are delivered
 bytes, not unique stored bytes, total upstream traffic or a bandwidth benchmark.

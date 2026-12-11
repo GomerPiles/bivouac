@@ -196,8 +196,16 @@ and all 15 scheduled update, index, trim, scrub, firmware, sysstat and MOTD
 timers were masked, and the Linux fixture passed on two cold clones. Untuned clones of the aged baseline had fstrim, motd-news,
 apt-daily-upgrade and fwupd-refresh due within 25 min of boot. Docker and
 public HTTPS worked on the tuned clone. `image inspect` and `doctor` reported
-untuned, pre-profile and drifted profiles. Not run live: a scale-set job on a
-tuned Linux baseline.
+untuned, pre-profile and drifted profiles. A downstream project's arm64 suite
+passed under the scale set on a tuned baseline with `disk_sync = "none"`: 14
+running services, 2 timers, userspace boot 1.2 s (2.2 s untuned), agent ready
+in 6.6 s as before. Guest 4 KiB `fsync` fell from 9–10 ms (`full`) to 0.05 ms.
+
+Assignments that reach the macOS and Linux vz providers together once left
+the macOS launch waiting about 50 s for its next poll result: the Linux
+clone, not yet proven Linux, held the last Apple slot. Pollers now retry
+waiting assignments whenever capacity may change. A fake-session test covers
+this; the fix is not yet observed live.
 
 ## Shared Linux runtime
 
@@ -472,6 +480,15 @@ Isolated macOS jobs with production cache limits passed with storage on
 192 MiB restores and a release miss streamed) and the controller stopped
 mid-job (transfers finished directly). Not yet deployed to production, where
 misses still wait for the whole fill.
+
+Under host load average 15-90, one of three parallel production restores
+went straight to GitHub (37-108 s against under 1 s local) without any count,
+though its object was stored. Once the guest's 2.5 s lease claim bound expired
+during the host's upstream HEAD (`reason=canceled`); the other cases left no
+host line, consistent with the same timeout but unconfirmed. Guests now wait a
+host-issued 10 s for the whole claim and report each lease fallback, counted
+as `guest_fallbacks`. Covered by unit tests; not yet deployed or
+validated live.
 
 The cause of a downstream project's earlier Linux release miss and two archive
 fill fallbacks is unknown; legacy logs could not distinguish eviction,

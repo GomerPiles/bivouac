@@ -88,7 +88,7 @@ type Manager struct {
 	events       chan struct{}
 	phase        string
 	wg           sync.WaitGroup
-	poolRetry    map[string]time.Time
+	launchRetry  map[string]time.Time    // guarded by mu; after a failed instance, when launches may retry without a fresh demand signal
 	runtimes     map[string]runtimeState // guarded by mu; separate from pool retries
 	previousMode control.Mode            // guarded by mu; last mode observed by the loop
 	admissions   map[string]admission    // guarded by mu; last verdict of each provider.Admitter
@@ -161,7 +161,7 @@ func New(o Options) (*Manager, error) {
 	if o.ProviderTimeout == 0 {
 		o.ProviderTimeout = 2 * time.Minute
 	}
-	return &Manager{o: o, runs: map[string]*run{}, pollers: map[string]*poller{}, events: make(chan struct{}, 1), poolRetry: map[string]time.Time{}, runtimes: map[string]runtimeState{}, admissions: map[string]admission{}}, nil
+	return &Manager{o: o, runs: map[string]*run{}, pollers: map[string]*poller{}, events: make(chan struct{}, 1), launchRetry: map[string]time.Time{}, runtimes: map[string]runtimeState{}, admissions: map[string]admission{}}, nil
 }
 
 // Run executes the control loop until ctx is cancelled or the mode is off and
@@ -250,7 +250,10 @@ func (m *Manager) apply(ctx context.Context, mode control.Mode) bool {
 	// Keep the session open in drain and stop. Local execution capacity is
 	// zero in those modes; assigned jobs wait for on. Only off closes it.
 	m.observeMode(mode)
-	m.accepting.Store(mode == control.ModeOn)
+	if on := mode == control.ModeOn; m.accepting.Swap(on) != on && on {
+		// Assignments kept queued through drain or stop may launch now.
+		m.wakePollers()
+	}
 	switch mode {
 	case control.ModeOn:
 		starting := m.activateAsync(ctx, time.Now())
@@ -315,10 +318,26 @@ func (m *Manager) Phase() string {
 	return m.phase
 }
 
+// notify wakes the control loop and every poller after an instance or
+// runtime change. Callers must not hold m.mu.
 func (m *Manager) notify() {
 	select {
 	case m.events <- struct{}{}:
 	default:
+	}
+	m.wakePollers()
+}
+
+// wakePollers lets each poller retry assigned jobs it could not yet serve.
+// Callers must not hold m.mu.
+func (m *Manager) wakePollers() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range m.pollers {
+		select {
+		case p.wake <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -638,11 +657,9 @@ func (m *Manager) track(ctx context.Context, inst *state.Instance, adopted bool)
 func (m *Manager) Wait() { m.wg.Wait() }
 
 func (m *Manager) fail(inst *state.Instance, err error) {
-	if m.o.Config.GitHub.Demand == config.DemandJIT {
-		m.mu.Lock()
-		m.poolRetry[inst.Provider] = time.Now().Add(30 * time.Second)
-		m.mu.Unlock()
-	}
+	m.mu.Lock()
+	m.launchRetry[inst.Provider] = time.Now().Add(30 * time.Second)
+	m.mu.Unlock()
 	msg := err.Error()
 	m.o.Log.Error("instance failed", "instance", inst.ID, "name", inst.Name, "error", msg)
 	_ = m.o.Store.RecordError(inst.ID, msg)
@@ -1433,7 +1450,7 @@ func (m *Manager) registry() github.RunnerRegistry {
 func (m *Manager) fillPool(ctx context.Context) {
 	for _, name := range m.o.Config.ProviderNames() {
 		m.mu.Lock()
-		retry := m.poolRetry[name]
+		retry := m.launchRetry[name]
 		m.mu.Unlock()
 		if time.Now().Before(retry) {
 			continue
