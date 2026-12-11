@@ -137,8 +137,10 @@ left without a guest are retried during the long poll whenever an instance
 or runtime changes or mode returns to on, so they launch as soon as capacity
 allows; capacity can be zero only briefly, for example while another vz
 provider's Linux clone lacks manifest proof and holds an Apple slot. These
-retries only launch, and only for the count left unserved, never from cached
-statistics that may still count a finished job. After a failed instance they
+retries only launch: a pending sweep, then guests for the count left
+unserved, never from cached statistics that may still count a finished job.
+An idle sweep counts as the guest for one unserved job until it takes a job
+or retires idle, which returns that job. After a failed instance retries
 stop for 30 s. A foreign VM exiting wakes nothing; its slot is used at the
 next poll result.
 

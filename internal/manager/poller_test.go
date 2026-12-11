@@ -183,10 +183,10 @@ func TestAssignmentWaitingForCapacityLaunchesWithoutNextPoll(t *testing.T) {
 
 // pollingMacOS starts the manager in mode with the macOS scale set on its own
 // fake feed, and waits for its first long poll.
-func pollingMacOS(t *testing.T, h *harness, mode control.Mode) (macSet string, stop func()) {
+func pollingMacOS(t *testing.T, h *harness, mode control.Mode, initial github.Statistics) (macSet string, stop func()) {
 	t.Helper()
 	macSet = h.m.o.Config.Providers["macos"].ScaleSet
-	h.gh.SetStatisticsFor(macSet, github.Statistics{})
+	h.gh.SetStatisticsFor(macSet, initial)
 	ctx, cancel := context.WithCancel(context.Background())
 	h.setMode(mode)
 	done := h.run(ctx)
@@ -211,7 +211,7 @@ func assignedJobs(n int) *github.Message {
 // waiting for the next poll result.
 func TestModeOnServesAssignmentQueuedInDrain(t *testing.T) {
 	h := newHarness(t, nil)
-	macSet, stop := pollingMacOS(t, h, control.ModeDrain)
+	macSet, stop := pollingMacOS(t, h, control.ModeDrain, github.Statistics{})
 	defer stop()
 	h.gh.PushTo(macSet, assignedJobs(1))
 	h.eventually("next macOS poll", func() bool { return h.gh.Acks(macSet) > 0 && h.gh.Polls(macSet) >= 2 })
@@ -246,7 +246,7 @@ func TestFailedLaunchDoesNotRetryOnEveryWake(t *testing.T) {
 	})
 	failing := &failingCreate{Provider: h.fp}
 	h.m.o.Providers["macos"] = failing
-	macSet, stop := pollingMacOS(t, h, control.ModeOn)
+	macSet, stop := pollingMacOS(t, h, control.ModeOn, github.Statistics{})
 	defer stop()
 	h.gh.PushTo(macSet, assignedJobs(2))
 	h.eventually("failed guest removed", func() bool { return failing.creates.Load() > 0 && len(h.m.activeFor("macos")) == 0 })
@@ -276,5 +276,70 @@ func TestWakeDoesNotRecountFinishedJobs(t *testing.T) {
 	h.m.serveUnserved(ctx, p, 100)
 	if n := len(h.m.activeFor("macos")); n != 0 {
 		t.Fatalf("wake launched %d guests for a finished job", n)
+	}
+}
+
+func (h *harness) guests() (sweeps, assigned []*state.Instance) {
+	for _, inst := range h.m.activeFor("macos") {
+		if inst.Sweep {
+			sweeps = append(sweeps, inst)
+		} else {
+			assigned = append(assigned, inst)
+		}
+	}
+	return sweeps, assigned
+}
+
+// The session-open sweep is the guest for the only assignment. When the
+// guest reports that job before JobStarted arrives, no second guest starts.
+func TestSweepServingAssignmentIsNotRelaunched(t *testing.T) {
+	h := newHarnessSweep(t, nil, true)
+	_, stop := pollingMacOS(t, h, control.ModeOn, github.Statistics{TotalAssignedJobs: 1})
+	defer stop()
+	h.eventually("sweep launched", func() bool { s, _ := h.guests(); return len(s) == 1 })
+	sweeps, _ := h.guests()
+	h.m.observeJob(sweeps[0], &provider.RunnerJob{Repository: "owner/repo", RunID: 1, Name: "job"})
+	time.Sleep(300 * time.Millisecond)
+	if _, assigned := h.guests(); len(assigned) != 0 {
+		t.Fatalf("launched %d guests for an assignment the sweep took", len(assigned))
+	}
+}
+
+// A sweep still pending from session open in drain starts when on resumes.
+func TestModeOnStartsPendingSweep(t *testing.T) {
+	h := newHarnessSweep(t, nil, true)
+	macSet, stop := pollingMacOS(t, h, control.ModeDrain, github.Statistics{TotalAssignedJobs: 1})
+	defer stop()
+	time.Sleep(100 * time.Millisecond)
+	if n := len(h.m.activeFor("macos")); n != 0 {
+		t.Fatalf("drain launched %d guests", n)
+	}
+	polls := h.gh.Polls(macSet)
+	h.setMode(control.ModeOn)
+	h.eventually("sweep launched", func() bool { s, _ := h.guests(); return len(s) == 1 })
+	if got := h.gh.Polls(macSet); got != polls {
+		t.Fatalf("macOS polls = %d, want %d: the sweep waited for a poll result", got, polls)
+	}
+}
+
+// A sweep counted for an assignment that retires without a job returns that
+// assignment to the unserved count.
+func TestIdleSweepExitReturnsItsAssignment(t *testing.T) {
+	h := newHarnessSweep(t, nil, true)
+	macSet, stop := pollingMacOS(t, h, control.ModeOn, github.Statistics{TotalAssignedJobs: 2})
+	defer stop()
+	h.eventually("sweep launched", func() bool { s, _ := h.guests(); return len(s) == 1 })
+	// A poll result while the sweep waits counts it as a guest.
+	h.gh.PushTo(macSet, &github.Message{MessageID: 1, Statistics: &github.Statistics{TotalAssignedJobs: 2}})
+	h.eventually("next macOS poll", func() bool { return h.gh.Acks(macSet) > 0 && h.gh.Polls(macSet) >= 2 })
+	sweeps, assigned := h.guests()
+	if len(sweeps) != 1 || len(assigned) != 0 {
+		t.Fatalf("guests while the sweep waits: %d sweeps, %d assigned", len(sweeps), len(assigned))
+	}
+	polls := h.gh.Polls(macSet)
+	h.m.stopRun(sweeps[0].ID)
+	h.eventually("both assignments launched", func() bool { s, a := h.guests(); return len(s) == 0 && len(a) == 2 })
+	if got := h.gh.Polls(macSet); got != polls {
+		t.Fatalf("macOS polls = %d, want %d: a launch waited for a poll result", got, polls)
 	}
 }
