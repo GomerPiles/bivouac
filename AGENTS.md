@@ -18,7 +18,10 @@ Identify the host OS first and work on its provider only.
 - Safety: only stop or delete instances bivouac created and recorded.
   Check the name prefix, the state record, and provider metadata first.
 
-## Docs
+## Writing
+
+These rules cover everything you write: docs, code comments, commit
+messages, issues and PRs.
 
 - Write for token efficiency. Agents reread what you write many times, and
   every token they read displaces context they need for the task. Include
@@ -26,8 +29,10 @@ Identify the host OS first and work on its provider only.
   from the code, tests or history. Being true or relevant is not enough;
   when unsure, leave it out. Say each thing once where it is owned, lead with
   the decision or finding, and omit narration and repeated context.
-- Keep `docs/design.md` aligned with the code. A lasting limit is one line next
-  to what it limits.
+- A mechanism and the reason for it live in a comment at the code.
+  `docs/design.md` keeps cross-package contracts, invariants, the security
+  model and decisions, and points to the package for the rest. Keep it aligned
+  with the code. A lasting limit is one line next to what it limits.
 - Open, unverified or planned work is a GitHub issue, not a doc. Measurements
   and validation stories belong in PRs. Unit tests and cross-builds do not
   establish live provider behavior; that needs the opt-in labs.
