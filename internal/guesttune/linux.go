@@ -46,8 +46,8 @@ func linuxGroups() []Group {
 		},
 		{
 			Name:     "hardware",
-			Summary:  "daemons for hardware a VZ guest lacks: multipath, iSCSI, RAID checks, modems, removable disks and VMware tools",
-			Services: system("multipathd.service", "multipathd.socket", "iscsid.socket", "open-iscsi.service", "mdcheck_start.timer", "mdcheck_continue.timer", "mdmonitor-oneshot.timer", "ModemManager.service", "udisks2.service", "open-vm-tools.service", "vgauth.service"),
+			Summary:  "daemons for hardware a VZ guest lacks: multipath, iSCSI, LVM and RAID monitoring, modems, removable disks and VMware tools",
+			Services: system("multipathd.service", "multipathd.socket", "iscsid.socket", "open-iscsi.service", "lvm2-monitor.service", "mdcheck_start.timer", "mdcheck_continue.timer", "mdmonitor-oneshot.timer", "ModemManager.service", "udisks2.service", "open-vm-tools.service", "vgauth.service"),
 		},
 	}
 }
