@@ -38,8 +38,26 @@ try{
    Require-FactoryAutologon $data
    Write-SetupResult $journal
   }
-  'reboot' {
+  'policy' {
    Require-SetupPhase $journal 'firstlogon'
+   if($journal.boot -ne $boot -or $data.boot -ne $boot -or $journal.reboots -ne 0){exit 40}
+   Require-FactoryAutologon $data
+   $facts=Read-FactoryPolicy $data.defender $true ($data.offline_tamper_written -eq $true)
+   if(@($facts.defender.exclusions | Where-Object {!$_.root_listed -or $_.check_exit -ne 0}).Count){
+    Save-SetupFailure $journal 60
+    Write-SetupResult @{facts=$facts}
+    exit 60
+   }
+   if(!$facts.background.search_stopped -or !$facts.background.search_disabled -or !$facts.background.high_performance -or !$facts.background.utc){
+    Save-SetupFailure $journal 61
+    Write-SetupResult @{facts=$facts}
+    exit 61
+   }
+   Complete-SetupPhase $journal 'firstlogon' 'policy' $budget.ElapsedMilliseconds $boot
+   Write-SetupResult @{checkpoint=$journal;facts=$facts}
+  }
+  'reboot' {
+   Require-SetupPhase $journal 'policy'
    if($journal.reboots -ge 1){exit 42}
    if($journal.boot -ne $boot -or $data.boot -ne $boot){exit 40}
    Require-FactoryAutologon $data
@@ -57,7 +75,7 @@ try{
    exit 0
   }
   'settled' {
-   Require-SetupPhase $journal 'firstlogon'
+   Require-SetupPhase $journal 'policy'
    if($journal.reboots -ne 1 -or $journal.reboot_from -cne $journal.boot -or $boot -ceq $journal.boot -or $boot -ceq $journal.specialize_boot -or $boot -cne $data.boot){exit 45}
    Require-FactoryAutologon $data
    $pending=Get-ServicingReboot
@@ -67,13 +85,38 @@ try{
     Write-SetupResult @{servicing_reboot_pending=$pending}
     exit 46
    }
-   Complete-SetupPhase $journal 'firstlogon' 'settle-reboot' $null $boot
+   Complete-SetupPhase $journal 'policy' 'settle-reboot' $null $boot
    Write-SetupResult $journal
   }
-  'validated' {
+  'quiescence' {
    Require-SetupPhase $journal 'settle-reboot'
    if($journal.boot -ne $boot -or $data.boot -ne $boot){exit 40}
-   Complete-SetupPhase $journal 'settle-reboot' 'validate' $data.elapsed_ms $boot
+   Require-FactoryAutologon $data
+   $facts=Read-FactoryPolicy $data.defender $false ($data.offline_tamper_written -eq $true)
+   if(@($facts.defender.exclusions | Where-Object {!$_.root_listed -or $_.check_exit -ne 0}).Count){
+    Save-SetupFailure $journal 60
+    Write-SetupResult @{facts=$facts}
+    exit 60
+   }
+   if(!$facts.background.search_stopped -or !$facts.background.search_disabled -or !$facts.background.high_performance -or !$facts.background.utc){
+    Save-SetupFailure $journal 61
+    Write-SetupResult @{facts=$facts}
+    exit 61
+   }
+   $quiet=Read-FactoryQuiescence
+   $facts.quiet=$quiet
+   if($quiet.reboot_mask -or $quiet.pnp_wait -or $quiet.device_problems -or $quiet.run_once -or $quiet.ngen_mask -or !$quiet.cache_bytes -or !$quiet.powershell_first_ms -or !$quiet.powershell_warm_ms -or $quiet.powershell_warm_ms -gt 5000){
+    Save-SetupFailure $journal 62
+    Write-SetupResult @{facts=$facts}
+    exit 62
+   }
+   Complete-SetupPhase $journal 'settle-reboot' 'quiescence' $budget.ElapsedMilliseconds $boot
+   Write-SetupResult @{checkpoint=$journal;facts=$facts}
+  }
+  'validated' {
+   Require-SetupPhase $journal 'quiescence'
+   if($journal.boot -ne $boot -or $data.boot -ne $boot){exit 40}
+   Complete-SetupPhase $journal 'quiescence' 'validate' $data.elapsed_ms $boot
    Write-SetupResult $journal
   }
   'shutdown' {

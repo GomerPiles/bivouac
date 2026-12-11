@@ -1,9 +1,9 @@
-# Only the caller's mounted, owned child SYSTEM hive is accepted.
-function Initialize-OfflineEncryption {
- if('FactoryEncryption' -as [type]){return}
+# These helpers operate on hives in the mounted, owned child.
+function Initialize-OfflineHive {
+ if('FactoryOfflineHive' -as [type]){return}
  $null=Add-Type -TypeDefinition @"
 using System;using System.IO;using System.Runtime.InteropServices;
-public static class FactoryEncryption {
+public static class FactoryOfflineHive {
  [DllImport("offreg.dll",CharSet=CharSet.Unicode),DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern uint OROpenHive(string path,out IntPtr hive);
  [DllImport("offreg.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern uint ORCloseHive(IntPtr hive);
  [DllImport("offreg.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern uint ORCloseKey(IntPtr key);
@@ -18,7 +18,7 @@ public static class FactoryEncryption {
  [DllImport("advapi32.dll",CharSet=CharSet.Unicode),DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern uint SetNamedSecurityInfo(string path,int kind,uint info,IntPtr owner,IntPtr group,IntPtr dacl,IntPtr sacl);
  [DllImport("kernel32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern IntPtr LocalFree(IntPtr memory);
  // 0 saved sibling, 11 already 1; other numbers refuse without replacing.
- public static uint Prepare(string path){
+ public static uint PrepareEncryption(string path){
   IntPtr h=IntPtr.Zero;
   try{
    if(File.Exists(path+".prevent-encryption") || Directory.Exists(path+".prevent-encryption"))return 9;
@@ -39,6 +39,20 @@ public static class FactoryEncryption {
    return 0;
   }catch{return 10;}finally{if(h!=IntPtr.Zero)ORCloseHive(h);}
  }
+ public static bool PrepareTamperProtection(string path,string next){
+  IntPtr h=IntPtr.Zero;
+  try{
+   IntPtr opened;
+   if(OROpenHive(path,out opened)!=0)return false;
+   h=opened;
+   IntPtr features;uint disposition;
+   if(ORCreateKey(h,@"Microsoft\Windows Defender\Features",null,0,IntPtr.Zero,out features,out disposition)!=0)return false;
+   try{
+    if(ORSetValue(features,"TamperProtection",4,BitConverter.GetBytes((uint)4),4)!=0)return false;
+   }finally{ORCloseKey(features);}
+   return ORSaveHive(h,next,6,1)==0;
+  }catch{return false;}finally{if(h!=IntPtr.Zero)ORCloseHive(h);}
+ }
  public static uint Dacl(string path,string sddl,bool protect){
   IntPtr sd;uint size;if(!ConvertStringSecurityDescriptorToSecurityDescriptor(sddl,1,out sd,out size))return 12;
   try{bool present,defaulted;IntPtr dacl;if(!GetSecurityDescriptorDacl(sd,out present,out dacl,out defaulted) || !present || dacl==IntPtr.Zero)return 12;return SetNamedSecurityInfo(path,1,protect?0x80000004u:0x20000004u,IntPtr.Zero,IntPtr.Zero,dacl,IntPtr.Zero)==0?(uint)0:(uint)12;}finally{LocalFree(sd);}
@@ -55,23 +69,55 @@ public static class FactoryEncryption {
    return true;
   }catch{return false;}
  }
- public static uint Commit(string path){if(!MoveFileEx(path+".prevent-encryption",path,9))return 8;return RemoveTransactionLogs(path)?(uint)0:(uint)13;}
+ public static uint Commit(string path,string next){if(!MoveFileEx(next,path,9))return 8;return RemoveTransactionLogs(path)?(uint)0:(uint)13;}
 }
 "@
 }
+function Complete-OfflineHiveReplacement([string]$Path,[string]$Next,$Acl){
+ try{
+  $code=[FactoryOfflineHive]::Dacl($Next,$Acl.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access),$Acl.AreAccessRulesProtected)
+  if($code -ne 0){return $code}
+  Set-OfflineOwner $Next ($Acl.GetOwner([Security.Principal.SecurityIdentifier]))
+ }catch{return [uint32]12}
+ return [FactoryOfflineHive]::Commit($Path,$Next)
+}
+
 function Set-OfflineEncryptionPolicy([string]$Mount){
  $path=Join-Path $Mount 'Windows\System32\config\SYSTEM';$next=$path+'.prevent-encryption'
  Assert-OfflinePath $Mount $path;Assert-OfflinePath $Mount $next
  if(Get-Item -Force -LiteralPath $next -ErrorAction SilentlyContinue){return [uint32]9}
  $acl=Get-Acl -LiteralPath $path
- Initialize-OfflineEncryption
- $code=[FactoryEncryption]::Prepare($path)
+ Initialize-OfflineHive
+ $code=[FactoryOfflineHive]::PrepareEncryption($path)
  if($code -eq 11){return [uint32]0}
  if($code -ne 0){return $code}
+ return (Complete-OfflineHiveReplacement $path $next $acl)
+}
+
+function Set-OfflineTamperProtection([string]$Mount,[string]$Mode){
+ if($Mode -cne 'exclusions-tamper'){return $false}
+ $path=Join-Path $Mount 'Windows\System32\config\SOFTWARE'
+ $next=$path+'.tamper-protection'
+ $prepared=$false
  try{
-  $code=[FactoryEncryption]::Dacl($next,$acl.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access),$acl.AreAccessRulesProtected)
-  if($code -ne 0){return $code}
-  Set-OfflineOwner $next ($acl.GetOwner([Security.Principal.SecurityIdentifier]))
- }catch{return [uint32]12}
- return [FactoryEncryption]::Commit($path)
+  Assert-OfflinePath $Mount $path
+  Assert-OfflinePath $Mount $next
+  if(Get-Item -Force -LiteralPath $next -ErrorAction SilentlyContinue){return $false}
+  $hive=Get-Item -Force -LiteralPath $path
+  if($hive.PSIsContainer -or $hive.Length -gt 256MB){return $false}
+  # Refuse unexpected transaction-log types before replacing the hive.
+  foreach($log in @(($path+'.LOG1'),($path+'.LOG2'))){
+   Assert-OfflinePath $Mount $log
+   $entry=Get-Item -Force -LiteralPath $log -ErrorAction SilentlyContinue
+   if($entry -and $entry.PSIsContainer){return $false}
+  }
+  $acl=Get-Acl -LiteralPath $path
+  Initialize-OfflineHive
+  $prepared=[FactoryOfflineHive]::PrepareTamperProtection($path,$next)
+  if(!$prepared){return $false}
+  return ((Complete-OfflineHiveReplacement $path $next $acl) -eq 0)
+ }catch{return $false}
+ finally{
+  if($prepared -and (Test-Path -LiteralPath $next)){Remove-Item -LiteralPath $next -Force -ErrorAction SilentlyContinue}
+ }
 }

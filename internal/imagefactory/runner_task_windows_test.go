@@ -76,6 +76,15 @@ func TestRunnerTaskSanitation(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			localAppData := filepath.Join(root, "Profile")
+			cache := filepath.Join(localAppData, "Microsoft", "Windows", "PowerShell", "ModuleAnalysisCache")
+			if err := os.MkdirAll(filepath.Dir(cache), 0700); err != nil {
+				t.Fatal(err)
+			}
+			const savedCache = "fixture module analysis cache"
+			if err := os.WriteFile(cache, []byte(savedCache), 0600); err != nil {
+				t.Fatal(err)
+			}
 			for _, name := range []string{"launched", "launch-mode", "detached.claim", "cancelled", "jit", "lab-probe.json", "lab-grandchild.json", "lab-task-request.json", "lab-agent-request.json", "lab-task-complete.json", "lab-agent-complete.json"} {
 				if err := os.WriteFile(filepath.Join(guest, name), []byte("public fixture"), 0600); err != nil {
 					t.Fatal(err)
@@ -95,8 +104,11 @@ func TestRunnerTaskSanitation(t *testing.T) {
 			case "unknown":
 				state = 0
 			}
-			input, _ := json.Marshal(map[string]any{"guest": guest, "agent": agent, "state": state})
-			script := `$ErrorActionPreference='Stop';$d=[Console]::In.ReadToEnd()|ConvertFrom-Json;$refused=$false;$tasks=[Collections.Generic.List[string]]::new()
+			input, _ := json.Marshal(map[string]any{"guest": guest, "agent": agent, "state": state, "local_app_data": localAppData})
+			script := setupJournal + `
+$ErrorActionPreference='Stop';$d=[Console]::In.ReadToEnd()|ConvertFrom-Json;$refused=$false;$tasks=[Collections.Generic.List[string]]::new()
+$env:LOCALAPPDATA=$d.local_app_data
+$env:PSModuleAnalysisCachePath=$null
 function Get-ScheduledTask {param($TaskName,$ErrorAction) $tasks.Add($TaskName);[pscustomobject]@{State=$d.state}}
 function Assert-Ordinary {param($Path) if((Get-Item -LiteralPath $Path).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'link'}}
 try{
@@ -112,6 +124,9 @@ try{
 				t.Fatal("sanitation refusal differs")
 			}
 			if mode == "ready" {
+				if b, err := os.ReadFile(cache); err != nil || string(b) != savedCache {
+					t.Fatal("sanitation lost the account's module analysis cache")
+				}
 				if _, err := os.Stat(guest); !os.IsNotExist(err) {
 					t.Fatal("guest launch residue remained")
 				}

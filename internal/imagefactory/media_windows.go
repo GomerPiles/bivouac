@@ -6,6 +6,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -86,10 +88,20 @@ func prepareMediaWith(ctx context.Context, c Config, r *record, mkdir func(strin
 		r.hostError("setup_iso", err)
 		return fmt.Errorf("protected setup ISO creation failed: %w", err)
 	}
-	if _, err := run(ctx, offlineEncryption+offlinePayload+stageSetup, data, false); err != nil {
+	data["defender"] = c.Defender
+	r.Manifest.Defender = c.Defender
+	b, err := run(ctx, offlineEncryption+offlinePayload+stageSetup, data, true)
+	if err != nil {
 		r.hostError("stage_setup", err)
 		return fmt.Errorf("offline owned-child answer staging failed: %w", err)
 	}
+	var result struct {
+		OfflineTamperWritten *bool `json:"offline_tamper_written"`
+	}
+	if json.Unmarshal(b, &result) != nil || result.OfflineTamperWritten == nil || (*result.OfflineTamperWritten && c.Defender != defenderTamper) {
+		return errors.New("invalid bounded offline staging result")
+	}
+	r.Manifest.OfflineTamperWritten = *result.OfflineTamperWritten
 	r.Manifest.PreventDeviceEncryption = true
 	return nil
 }

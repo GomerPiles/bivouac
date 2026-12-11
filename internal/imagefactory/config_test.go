@@ -15,7 +15,7 @@ import (
 
 func testConfig() Config {
 	h := strings.Repeat("a", 64)
-	c := Config{ISO: `D:\Media\base\install.iso`, ISOSHA256: h, EditionID: "Professional", DiskGB: 127, GuestUser: "imageuser", CPU: 4, MemoryMB: 8192, ImageRoot: `D:\Images`, TimeoutSeconds: 900, RenderProbe: PinnedFile{Source: `D:\Assets\render.exe`, SHA256: h}, Drivers: []string{`C:\Windows\System32\DriverStore\FileRepository\display.inf_amd64_example`}}
+	c := Config{ISO: `D:\Media\base\install.iso`, ISOSHA256: h, EditionID: "Professional", DiskGB: 127, GuestUser: "imageuser", CPU: 4, MemoryMB: 8192, ImageRoot: `D:\Images`, Defender: defenderExclusions, TimeoutSeconds: 900, RenderProbe: PinnedFile{Source: `D:\Assets\render.exe`, SHA256: h}, Drivers: []string{`C:\Windows\System32\DriverStore\FileRepository\display.inf_amd64_example`}}
 	c.SetupAssets = []Asset{{Name: "RUNNER.ZIP", PinnedFile: PinnedFile{Source: `D:\Assets\runner.zip`, SHA256: h}}}
 	return c
 }
@@ -50,12 +50,13 @@ func TestConfig(t *testing.T) {
 	delete(data, "cpu")
 	delete(data, "memory_mb")
 	delete(data, "timeout_seconds")
+	delete(data, "defender")
 	b, _ = json.Marshal(data)
 	got, err := DecodeConfig(strings.NewReader(string(b)))
-	if err != nil || got.CPU != 4 || got.MemoryMB != 8192 || got.TimeoutSeconds != 1200 || got.EditionID != "Professional" || got.DiskGB != 127 {
+	if err != nil || got.CPU != 4 || got.MemoryMB != 8192 || got.TimeoutSeconds != 1800 || got.EditionID != "Professional" || got.DiskGB != 127 || got.Defender != defenderTamper {
 		t.Fatal("defaults", err)
 	}
-	for _, bad := range []string{string(b) + "{}", `{"unexpected":"arbitrary-input"}`, `{"source":"legacy"}`, `{"source_sha256":"legacy"}`, `{"expected_template":"legacy"}`, strings.Repeat("x", 65537)} {
+	for _, bad := range []string{string(b) + "{}", `{"unexpected":"arbitrary-input"}`, `{"source":"legacy"}`, `{"source_sha256":"legacy"}`, `{"expected_template":"legacy"}`, strings.Replace(string(b), "{", `{"defender":"off",`, 1), strings.Repeat("x", 65537)} {
 		if _, err := DecodeConfig(strings.NewReader(bad)); err == nil || strings.Contains(err.Error(), "arbitrary-input") {
 			t.Fatal("invalid input or error echo")
 		}
@@ -145,6 +146,12 @@ func TestScriptConstantsMatchLF(t *testing.T) {
 	b, err := os.ReadFile("offline_files.ps1")
 	if err != nil || string(b) != offlineFiles || strings.ContainsRune(offlineFiles, '\r') {
 		t.Fatal("regenerate LF offline facts script")
+	}
+	for name, content := range map[string]string{"guest_defender.ps1": guestDefender, "guest_background.ps1": guestBackground, "guest_quiescence.ps1": guestQuiescence} {
+		b, err := os.ReadFile(name)
+		if err != nil || string(b) != content || strings.ContainsRune(content, '\r') {
+			t.Fatal("regenerate LF policy script", name)
+		}
 	}
 	for name, content := range map[string]string{"embedded_signatures.ps1": embeddedSignatures, "offline_encryption.ps1": offlineEncryption, "boot_helpers.ps1": bootHelpers, "base_disk.ps1": baseDisk, "offline_payload.ps1": offlinePayload, "make_iso.ps1": makeISO, "runner_extract.ps1": runnerExtract, "guest_setup.ps1": guestSetup, "guest_video.ps1": guestVideo, "setup_journal.ps1": setupJournal, "setup_control.ps1": setupControl, "native_tool.ps1": nativeTool, "answer_cleanup.ps1": answerCleanup, "stage_setup.ps1": stageSetup, "guest_specialize.ps1": guestSpecialize, "guest_validate.ps1": guestValidate, "image_sanitize.ps1": imageSanitize, "autologon_secret.ps1": autologonSecret, "inspect_disk.ps1": inspectDisk, "detach_disk.ps1": detachDisk, "runner_check.ps1": runnerCheck} {
 		b, err := os.ReadFile(name)

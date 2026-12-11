@@ -54,6 +54,7 @@ try {
 func TestSetupControlActions(t *testing.T) {
 	const journalPath = `'C:\ProgramData\Bivouac\Image\setup-journal.json'`
 	base := setupCheckpoint{Phase: "firstlogon", Boot: fixtureFirstLogonBoot, SpecializeBoot: fixtureSpecializeBoot, Steps: map[string]int64{"specialize": 5, "firstlogon": 15}}
+	base.Phase = "policy"
 	pending := base
 	pending.RebootFrom, pending.Reboots = base.Boot, 1
 	before := uint32(3)
@@ -62,6 +63,8 @@ func TestSetupControlActions(t *testing.T) {
 	corrupt.RebootFrom = fixtureSpecializeBoot
 	settled := pending
 	settled.Phase, settled.Boot = "settle-reboot", fixtureSettledBoot
+	quiescent := settled
+	quiescent.Phase = "quiescence"
 	sanitized := settled
 	sanitized.Phase = "sanitize"
 
@@ -73,15 +76,15 @@ func TestSetupControlActions(t *testing.T) {
 	}{
 		{name: "boot reads nonce without journal", action: "boot", boot: base.Boot, checkpoint: pending, ack: base.Boot},
 		{name: "unrequested reboot", action: "settled", boot: settled.Boot, requestedBoot: settled.Boot, checkpoint: base, exit: 45},
-		{name: "reboot intent and ack", action: "reboot", boot: base.Boot, requestedBoot: base.Boot, phase: "firstlogon", checkpoint: base, mask: 3, ack: "settle-reboot-scheduled", calls: 1},
+		{name: "reboot intent and ack", action: "reboot", boot: base.Boot, requestedBoot: base.Boot, checkpoint: base, mask: 3, ack: "settle-reboot-scheduled", calls: 1},
 		{name: "reboot bound", action: "reboot", boot: base.Boot, requestedBoot: base.Boot, checkpoint: pending, exit: 42},
 		{name: "wrong reboot origin", action: "settled", boot: settled.Boot, requestedBoot: settled.Boot, checkpoint: corrupt, exit: 45},
 		{name: "old boot refuses mutation", action: "settled", boot: base.Boot, requestedBoot: base.Boot, checkpoint: pending, exit: 45},
 		{name: "another boot after proof", action: "settled", boot: strings.Repeat("4", 32), requestedBoot: settled.Boot, checkpoint: pending, exit: 45},
 		{name: "servicing still pending", action: "settled", boot: settled.Boot, requestedBoot: settled.Boot, checkpoint: pending, mask: 2, exit: 46},
 		{name: "new boot clears mask", action: "settled", boot: settled.Boot, requestedBoot: settled.Boot, phase: "settle-reboot", checkpoint: pending},
-		{name: "validates same boot", action: "validated", boot: settled.Boot, requestedBoot: settled.Boot, phase: "validate", checkpoint: settled},
-		{name: "validation rejects changed boot", action: "validated", boot: base.Boot, requestedBoot: settled.Boot, checkpoint: settled, exit: 40},
+		{name: "validates same boot", action: "validated", boot: settled.Boot, requestedBoot: settled.Boot, phase: "validate", checkpoint: quiescent},
+		{name: "validation rejects changed boot", action: "validated", boot: base.Boot, requestedBoot: settled.Boot, checkpoint: quiescent, exit: 40},
 		{name: "shutdown ack", action: "shutdown", boot: settled.Boot, requestedBoot: settled.Boot, phase: "shutdown", checkpoint: sanitized, ack: "shutdown-scheduled", calls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

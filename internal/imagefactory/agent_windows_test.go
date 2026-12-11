@@ -137,7 +137,7 @@ func answerInstallation(respond func([]string, []byte) ([]byte, int)) func([]str
 
 func TestFactoryAgentConversation(t *testing.T) {
 	var stages []string
-	r := &record{Name: "bivouac-aaaaaaa", Manifest: Manifest{ProbeSHA256: strings.Repeat("a", 64), ValidationSHA256: strings.Repeat("b", 64), AutologonSHA256: strings.Repeat("c", 64)}}
+	r := &record{Name: "bivouac-aaaaaaa", Manifest: Manifest{ProbeSHA256: strings.Repeat("a", 64), ValidationSHA256: strings.Repeat("b", 64), AutologonSHA256: strings.Repeat("c", 64), Defender: defenderTamper, OfflineTamperWritten: true}}
 	first := setupCheckpoint{Phase: "firstlogon", Boot: fixtureFirstLogonBoot, SpecializeBoot: fixtureSpecializeBoot, Steps: map[string]int64{"specialize": 3, "firstlogon": 3}}
 	zero := uint32(0)
 	settled := setupCheckpoint{Phase: "settle-reboot", Boot: fixtureSettledBoot, SpecializeBoot: fixtureSpecializeBoot, RebootFrom: fixtureFirstLogonBoot, Reboots: 1, ServicingBefore: &zero, ServicingAfter: &zero}
@@ -164,6 +164,27 @@ func TestFactoryAgentConversation(t *testing.T) {
 			return nil, 18
 		}
 		switch {
+		case payload.Script == setupPolicyEntry || payload.Script == setupQuiescenceEntry:
+			action, _ := payload.Data["action"].(string)
+			stages = append(stages, action)
+			cp := first
+			facts := policyObservation{
+				Defender:   &defenderObservation{Requested: &defenderRequested{}, Effective: &defenderEffective{}, FixedVolumes: 1, Exclusions: []exclusionObservation{{RootListed: true}}},
+				Background: &backgroundObservation{SearchStopped: true, SearchDisabled: true, HighPerformance: true, UTC: true},
+			}
+			protected, live := false, uint32(4)
+			if action == "quiescence" {
+				cp = settled
+				facts.Quiet = &quiescenceObservation{CacheBytes: 4096, FirstMS: 2300, WarmMS: 400}
+				protected, live = true, 5
+			}
+			facts.Defender.TamperProtected, facts.Defender.TamperDWORD = &protected, &live
+			if payload.Data["boot"] != cp.Boot || payload.Data["defender"] != defenderTamper || payload.Data["offline_tamper_written"] != true {
+				return nil, 40
+			}
+			cp.Phase, cp.Steps = action, map[string]int64{action: 1}
+			b, _ := json.Marshal(map[string]any{"checkpoint": cp, "facts": facts})
+			return b, 0
 		case payload.Script == setupEntry:
 			action, _ := payload.Data["action"].(string)
 			stages = append(stages, action)
@@ -212,7 +233,9 @@ func TestFactoryAgentConversation(t *testing.T) {
 			return nil, 18
 		}
 	})
-	session := guestSetupSession{record: r, config: testConfig(), dial: dial, bootStart: time.Now(), save: func() error { return nil }}
+	config := testConfig()
+	config.Defender = defenderTamper
+	session := guestSetupSession{record: r, config: config, dial: dial, bootStart: time.Now(), save: func() error { return nil }}
 	if err := session.prepare(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -229,8 +252,19 @@ func TestFactoryAgentConversation(t *testing.T) {
 	if err := session.shutdown(t.Context(), wait("exit", shutdownExitBudget), wait("absence", shutdownAbsentBudget)); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(stages, []string{"proof", "firstlogon", "reboot", "boot", "settled", "installation", "validate", "runner", "validated", "installation", "sanitize", "shutdown", "exit", "absence"}) || r.Phase != "shutdown" || r.Manifest.Topology == nil || r.Manifest.RunnerVersion != "2.300.0" || !r.Manifest.AutologonAccountMatches {
+	if !slices.Equal(stages, []string{"proof", "firstlogon", "policy", "reboot", "boot", "settled", "quiescence", "installation", "validate", "runner", "validated", "installation", "sanitize", "shutdown", "exit", "absence"}) || r.Phase != "shutdown" || r.Manifest.Topology == nil || r.Manifest.RunnerVersion != "2.300.0" || !r.Manifest.AutologonAccountMatches {
 		t.Fatal("wrong factory conversation")
+	}
+	if _, ok := r.Manifest.PhaseMS["policy"]; !ok {
+		t.Fatal("policy phase timing missing")
+	}
+	if _, ok := r.Manifest.PhaseMS["quiescence"]; !ok || r.Manifest.Quiescence.Quiet.WarmMS != 400 || r.Manifest.Policy.Defender.uncovered() != 0 {
+		t.Fatal("policy or quiescence facts missing")
+	}
+	before, after := r.Manifest.Policy.Defender, r.Manifest.Quiescence.Defender
+	reenabled := r.Manifest.TamperReenabledAfterSettle
+	if !r.Manifest.OfflineTamperWritten || *before.TamperProtected || !*after.TamperProtected || *before.TamperDWORD != 4 || *after.TamperDWORD != 5 || reenabled == nil || !*reenabled {
+		t.Fatal("offline receipt or live Tamper Protection transition was lost")
 	}
 }
 

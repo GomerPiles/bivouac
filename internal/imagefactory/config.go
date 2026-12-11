@@ -39,10 +39,16 @@ type Config struct {
 	RenderProbe    PinnedFile `json:"render_probe"`
 	Drivers        []string   `json:"drivers"`
 	ImageRoot      string     `json:"image_root"`
+	Defender       string     `json:"defender"`
 	TimeoutSeconds int        `json:"timeout_seconds"`
 	// RetainFailed comes from the command line only (--retain-failed).
 	RetainFailed bool `json:"-"`
 }
+
+const (
+	defenderExclusions = "exclusions"
+	defenderTamper     = "exclusions-tamper"
+)
 
 // DecodeConfig rejects unknown fields and trailing input without returning
 // decoder errors, which can contain arbitrary input text.
@@ -71,8 +77,11 @@ func DecodeConfig(r io.Reader) (Config, error) {
 	}
 	if c.TimeoutSeconds == 0 {
 		// HCS start and the setup phase budgets in setup_windows.go sum to
-		// 1140 s; the default keeps a minute of margin.
-		c.TimeoutSeconds = 1200
+		// 1680 s; the default keeps two minutes of margin.
+		c.TimeoutSeconds = 1800
+	}
+	if c.Defender == "" {
+		c.Defender = defenderTamper
 	}
 	return c, c.Validate()
 }
@@ -119,6 +128,9 @@ func (c Config) Validate() error {
 	}
 	if !safeUser(c.GuestUser) || !mediaIdentifier(c.EditionID, 64) || c.ImageIndex > 128 || c.DiskGB < 64 || c.DiskGB > 256 {
 		return errors.New("invalid user, edition, image index or disk size (64-256 GiB)")
+	}
+	if c.Defender != defenderExclusions && c.Defender != defenderTamper {
+		return errors.New("defender must be exclusions or exclusions-tamper")
 	}
 	if c.CPU < 1 || c.CPU > 4 || c.MemoryMB < 1024 || c.MemoryMB > 8192 || c.TimeoutSeconds < 300 || c.TimeoutSeconds > 3600 {
 		return errors.New("image build requires 1-4 CPU, 1024-8192 MiB and a 300-3600 second timeout")
@@ -253,32 +265,37 @@ type Driver struct {
 
 // Manifest deliberately has no credential or private setup fields.
 type Manifest struct {
-	AutologonAccountMatches bool                 `json:"autologon_account_matches"`
-	AgentTask               guestagent.TaskFacts `json:"agent_task"`
-	RunnerTask              guestagent.TaskFacts `json:"runner_task"`
-	PreventDeviceEncryption bool                 `json:"prevent_device_encryption"`
-	Topology                *windesktop.Topology `json:"topology,omitempty"`
-	AgentSHA256             string               `json:"agent_sha256"`
-	WindowsContract         int                  `json:"windows_contract"`
-	BuildID                 string               `json:"build_id"`
-	GuestName               string               `json:"guest_name"`
-	GuestUser               string               `json:"guest_user"`
-	Media                   MediaRecord          `json:"media"`
-	Security                GuestSecurity        `json:"security"`
-	Output                  string               `json:"output"`
-	Size                    int64                `json:"size"`
-	SHA256                  string               `json:"sha256"`
-	ProbeSHA256             string               `json:"probe_sha256"`
-	ValidationSHA256        string               `json:"validation_sha256"`
-	AutologonSHA256         string               `json:"autologon_sha256"`
-	Assets                  map[string]string    `json:"assets"`
-	RunnerVersion           string               `json:"runner_version"`
-	SSHServerAbsent         bool                 `json:"ssh_server_absent"`
-	Drivers                 []Driver             `json:"drivers"`
-	Revision                string               `json:"vcs_revision"`
-	Started                 time.Time            `json:"started"`
-	Ended                   time.Time            `json:"ended"`
-	PhaseMS                 map[string]int64     `json:"phase_ms"`
+	AutologonAccountMatches    bool                 `json:"autologon_account_matches"`
+	AgentTask                  guestagent.TaskFacts `json:"agent_task"`
+	RunnerTask                 guestagent.TaskFacts `json:"runner_task"`
+	PreventDeviceEncryption    bool                 `json:"prevent_device_encryption"`
+	Topology                   *windesktop.Topology `json:"topology,omitempty"`
+	AgentSHA256                string               `json:"agent_sha256"`
+	WindowsContract            int                  `json:"windows_contract"`
+	BuildID                    string               `json:"build_id"`
+	GuestName                  string               `json:"guest_name"`
+	GuestUser                  string               `json:"guest_user"`
+	Media                      MediaRecord          `json:"media"`
+	Security                   GuestSecurity        `json:"security"`
+	Output                     string               `json:"output"`
+	Size                       int64                `json:"size"`
+	SHA256                     string               `json:"sha256"`
+	ProbeSHA256                string               `json:"probe_sha256"`
+	ValidationSHA256           string               `json:"validation_sha256"`
+	AutologonSHA256            string               `json:"autologon_sha256"`
+	Assets                     map[string]string    `json:"assets"`
+	RunnerVersion              string               `json:"runner_version"`
+	SSHServerAbsent            bool                 `json:"ssh_server_absent"`
+	Drivers                    []Driver             `json:"drivers"`
+	Revision                   string               `json:"vcs_revision"`
+	Started                    time.Time            `json:"started"`
+	Ended                      time.Time            `json:"ended"`
+	PhaseMS                    map[string]int64     `json:"phase_ms"`
+	Defender                   string               `json:"defender"`
+	OfflineTamperWritten       bool                 `json:"offline_tamper_written"`
+	TamperReenabledAfterSettle *bool                `json:"tamper_reenabled_after_settle,omitempty"`
+	Policy                     *policyObservation   `json:"policy,omitempty"`
+	Quiescence                 *policyObservation   `json:"quiescence,omitempty"`
 }
 
 // cleanupOwned makes absence the barrier before detaching or removing storage.
