@@ -110,13 +110,22 @@ func verifyBootFiles(dir string, b LinuxBoot) error {
 }
 
 func hashBootFile(path string, limit int64) (string, []byte, error) {
-	f, err := os.Open(path)
+	// Refuse links and special files before opening: the framework opens
+	// the same path, and a FIFO would block the open.
+	link, err := os.Lstat(path)
+	if err != nil {
+		return "", nil, fmt.Errorf("direct-boot file: %w", err)
+	}
+	if !link.Mode().IsRegular() {
+		return "", nil, errors.New("direct-boot file is not a regular file")
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|bootOpenFlags, 0)
 	if err != nil {
 		return "", nil, fmt.Errorf("direct-boot file: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(link, info) || info.Size() > limit {
 		return "", nil, errors.New("direct-boot file is not a bounded regular file")
 	}
 	h := sha256.New()
