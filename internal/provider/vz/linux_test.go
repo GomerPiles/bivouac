@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 type linuxRecorder struct {
 	*recorder
 	os, arch, uid, hash string
+	clockSkew           time.Duration
 	report              []byte
 	status              []byte
 	diagnostics         []byte
@@ -57,6 +59,8 @@ func (r *linuxRecorder) Run(ctx context.Context, args []string, in io.Reader, ou
 		}
 	case "/usr/bin/id":
 		value = r.uid
+	case "/usr/bin/date":
+		value = strconv.FormatInt(time.Now().Add(r.clockSkew).UnixMilli(), 10) + "\n"
 	case "/bin/sh":
 		value = r.hash + "  " + linuxguest.PreparedHelper + "\n"
 	case linuxguest.PreparedHelper:

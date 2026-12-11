@@ -25,7 +25,7 @@ runcmd:
 `
 
 func seedFiles(r vzrecipe.Recipe, plan guesttune.Plan, helper, runner ISOFile) ([]ISOFile, error) {
-	req := linuxguest.ProvisionRequest{Recipe: r.Name, RunnerArchive: "/run/bivouac-seed/runner.tar.gz", RunnerSHA256: r.Runner.SHA256, Mask: guesttune.Labels(plan.Disable), Enable: guesttune.Labels(plan.Enable)}
+	req := linuxguest.ProvisionRequest{Recipe: r.Name, RunnerArchive: "/run/bivouac-seed/runner.tar.gz", RunnerSHA256: r.Runner.SHA256, Mask: guesttune.Labels(plan.Disable), Enable: guesttune.Labels(plan.Enable), ExportBoot: true}
 	b, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
@@ -61,7 +61,7 @@ func readReceipt(r io.Reader, helperDigest string) error {
 	}
 	d := json.NewDecoder(bytes.NewReader(line))
 	d.DisallowUnknownFields()
-	if d.Decode(&failure) == nil && d.Decode(new(any)) == io.EOF && failure.Stage > 0 && failure.Stage <= 17 {
+	if d.Decode(&failure) == nil && d.Decode(new(any)) == io.EOF && failure.Stage > 0 && failure.Stage <= 18 {
 		return fmt.Errorf("baseline provisioning failed at stage %d", failure.Stage)
 	}
 	return errors.New("invalid provisioning success receipt")

@@ -8,6 +8,7 @@ require (
 	github.com/actions/scaleset v0.4.0
 	github.com/ebitengine/purego v0.11.1
 	github.com/golang-jwt/jwt/v4 v4.5.2
+	github.com/klauspost/compress v1.20.5
 	github.com/miekg/dns v1.1.73
 	golang.org/x/crypto v0.58.0
 	golang.org/x/net v0.60.0

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -59,7 +60,8 @@ func TestLinuxBaselineAdmissionBuildMessagesAndHelperFreshness(t *testing.T) {
 func TestFactoryGateSharesReadinessAndRequiresRootGrowth(t *testing.T) {
 	cfg := linuxguest.GuestConfig{Profile: linuxguest.VZ, Name: "bivouac-factory-fixture", ControllerID: "factory-fixture", RunnerDir: "/opt/actions-runner"}
 	hash := strings.Repeat("a", 64)
-	for _, kind := range []string{"success", "small-root", "root-overflow", "root-output", "cloud-init", "helper", "root-agent", "profile", "output-bound"} {
+	const cmdline = "root=UUID=0b0c6a9e-2f4e-4c9b-9a51-7a1d0d6f2a10 ro quiet cloud-init=disabled"
+	for _, kind := range []string{"success", "small-root", "root-overflow", "root-output", "cloud-init", "helper", "root-agent", "profile", "output-bound", "efi-boot", "cmdline-extra", "cmdline-no-clock", "clock-stale", "clock-ahead"} {
 		t.Run(kind, func(t *testing.T) {
 			calls := 0
 			exec := func(ctx context.Context, args []string, in io.Reader, limit int) ([]byte, error) {
@@ -97,6 +99,26 @@ func TestFactoryGateSharesReadinessAndRequiresRootGrowth(t *testing.T) {
 						c.Profile = linuxguest.Crosvm
 					}
 					return json.Marshal(linuxguest.GuestPreparation{Config: c, DNSDHCP: true})
+				case "/usr/bin/date":
+					now := time.Now()
+					switch kind {
+					case "clock-stale":
+						now = now.Add(-6 * time.Second)
+					case "clock-ahead":
+						now = now.Add(6 * time.Second)
+					}
+					return []byte(strconv.FormatInt(now.UnixMilli(), 10) + "\n"), nil
+				case "/usr/bin/cat":
+					booted := linuxguest.LaunchCommandLine(cmdline, time.Now())
+					switch kind {
+					case "efi-boot":
+						booted = "BOOT_IMAGE=/vmlinuz-6.8.0-49-generic root=LABEL=cloudimg-rootfs ro"
+					case "cmdline-extra":
+						booted = linuxguest.LaunchCommandLine(cmdline+" init=/bin/sh", time.Now())
+					case "cmdline-no-clock":
+						booted = cmdline
+					}
+					return []byte(booted + "\n"), nil
 				case "/usr/bin/test":
 					if kind == "cloud-init" {
 						return nil, errors.New("missing marker")
@@ -117,7 +139,7 @@ func TestFactoryGateSharesReadinessAndRequiresRootGrowth(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 			defer cancel()
-			err := CheckLinuxFactoryGate(ctx, exec, cfg, hash, 64*vzrecipe.GiB)
+			err := CheckLinuxFactoryGate(ctx, exec, cfg, hash, 64*vzrecipe.GiB, cmdline)
 			if (err == nil) != (kind == "success") || calls == 0 {
 				t.Fatal("wrong gate result", err)
 			}

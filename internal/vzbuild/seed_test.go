@@ -40,7 +40,7 @@ runcmd:
 	}
 	request, err := linuxguest.DecodeProvisionRequest(bytes.NewReader(read["provision.json"]))
 	if err != nil || request.Recipe != linuxguest.ProvisionRecipeName || request.RunnerSHA256 != r.Runner.SHA256 || request.RunnerArchive != "/run/bivouac-seed/runner.tar.gz" ||
-		!slices.Equal(request.Mask, guesttune.Labels(plan.Disable)) || slices.Contains(request.Mask, "snapd.service") || len(request.Enable) != 0 {
+		!slices.Equal(request.Mask, guesttune.Labels(plan.Disable)) || slices.Contains(request.Mask, "snapd.service") || len(request.Enable) != 0 || !request.ExportBoot {
 		t.Fatal("guest request differs", err)
 	}
 }

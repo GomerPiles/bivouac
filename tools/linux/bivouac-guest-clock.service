@@ -1,0 +1,17 @@
+# Sets the clock of a directly booted bivouac Linux guest, which has no
+# firmware real-time clock, from the host time on the kernel command line.
+# EFI boots carry no bivouac.clock word and skip it.
+[Unit]
+Description=bivouac guest clock from the host
+DefaultDependencies=no
+ConditionKernelCommandLine=bivouac.clock
+Before=sysinit.target time-set.target systemd-timesyncd.service
+Wants=time-set.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/bivouac guest linux clock
+StandardInput=null
+
+[Install]
+WantedBy=sysinit.target
