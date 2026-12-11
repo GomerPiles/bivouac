@@ -1133,9 +1133,10 @@ stores, and containers with their own environments, need explicit integration.
   `objects.githubusercontent.com` terminates TLS with fixed-host leaves; other
   HTTPS hosts get opaque tunnels (at most 32 per guest, closed on revocation,
   expiry or shutdown). Headers and bodies are never persisted.
-- Host-side dials require every resolved address to pass public-only
-  admission before choosing one, use normal certificate validation, refuse
-  IPv6 and the host's own interface prefixes (and routed prefixes on macOS),
+- Host-side dials refuse a destination unless every resolved answer is public
+  and every IPv4 answer passes host policy (outside the host's own interface
+  prefixes, and routed prefixes on macOS); IPv6 answers are skipped and an
+  admitted IPv4 answer is required. They use normal certificate validation
   and recheck the connected peer before each request, pooled connections
   included; long streams and tunnels recheck the policy on every I/O. Routing
   changes still have a non-atomic window.

@@ -46,16 +46,13 @@ that copy must carry the virtualization entitlement; `doctor` checks it. The
 LaunchAgent's executable path is fixed at installation; reinstall after
 changing its template. An optional `biv` symlink is the operator's to create.
 
-To replace an installed binary, keep workflow dispatches paused and:
-
-1. Build and sign the replacement under a staging name (`bivouac.next`).
-2. `bivouac drain --wait`.
-3. Read the PID in this state directory's `daemon.pid` and confirm with
-   `ps -o command= -p <pid>` that it is this controller's executable (the
-   `ProgramArguments` path in `~/Library/LaunchAgents/com.gomerpiles.bivouac.plist`).
-   Never find the daemon by process name.
-4. Send TERM to that PID only, and wait for `daemon.pid` to disappear.
-5. Move the staged binary over that executable path, then `bivouac on`.
+To replace an installed binary, keep workflow dispatches paused, build and
+sign the replacement under a staging name, run `bivouac off --wait` (it
+returns once the daemon reports `exiting`), and wait for the state directory's
+`daemon.pid` to disappear. Move
+the staged binary over the executable the LaunchAgent runs (its
+`ProgramArguments` path), then `bivouac on`. Never stop the daemon by process
+name.
 
 A missing, changed or invalid baseline or Linux helper blocks only new
 admissions; reconciliation still adopts retained runners and cleans recorded
@@ -115,8 +112,9 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o linux-arm64 ./cmd/bi
 bivouac image build --provider linux   # or --helper ./linux-arm64 without a config
 ```
 
-`--provider` may be omitted only when exactly one provider takes images (a
-Linux and a macOS vz provider together need it); append a name
+With a config, `--provider` may be omitted only when exactly one provider
+takes images (a Linux and a macOS vz provider together need it); `--helper`
+builds without a config. Append a name
 for a custom baseline. Inputs are verified by size and SHA-256 and cached by
 digest in the home's `baseline-inputs`; `--image FILE` and
 `--runner-archive FILE` supply local copies. Packages come from Ubuntu's
@@ -214,11 +212,11 @@ foreign_slots = 1     # Tartelet's VM keeps one of Apple's two macOS guest slots
 
 ### Label arrays on a scale set
 
-Set `scaleset_labels` before the scale set is first created; GitHub ignores
-later changes. Never give a scale set every label of another runner's
-`runs-on` array: a job runs on any runner holding all its labels. To change
-labels: `bivouac off --wait`, delete the scale set in the organization's
-runner settings, then `bivouac doctor --github` recreates it.
+Set `scaleset_labels` before the scale set is first created. Never give a
+scale set every label of another runner's `runs-on` array: a job runs on any
+runner holding all its labels. To change labels: `bivouac off --wait`, delete
+the scale set in the organization's runner settings, then
+`bivouac doctor --github` recreates it.
 
 ## REST JIT fallback
 
@@ -304,8 +302,8 @@ control. Never scan a LAN or target production services.
 | --- | --- |
 | `BIVOUAC_LAB_MTU`, `_MEMORY_MB`, `_MAX_FLOWS`, `_TCP_IDLE_TIMEOUT`, `_UDP_IDLE_TIMEOUT`, `_DNS_SERVERS` | Network settings (production defaults otherwise) |
 | `BIVOUAC_LAB_LOCAL_TCP=1` | 256 MiB each way through the virtual endpoint, with child counters |
-| `BIVOUAC_LAB_PUBLIC_ASSET=<public GitHub release URL, no query credentials>` | Public download, cold/warm release caching, metrics, fallback after service shutdown, network-child kill |
-| `BIVOUAC_LAB_DNS_PROBES=1` | A, empty AAAA, TXT and NXDOMAIN through DHCP DNS (needs `dig` or `host`, and `dns_servers` unset) |
+| `BIVOUAC_LAB_PUBLIC_ASSET=<https://github.com/…/releases/download/… URL, no query or fragment>` | Public download, cold/warm release caching, metrics, fallback after service shutdown, network-child kill |
+| `BIVOUAC_LAB_DNS_PROBES=1` | A, empty AAAA, TXT and NXDOMAIN through DHCP DNS (needs `dig` or `host`, and `BIVOUAC_LAB_DNS_SERVERS` unset) |
 | `BIVOUAC_LAB_LIMIT_PROBES=1` | Flow ceiling (default 256 flows): excess connects refused as `flow_limit` while DNS answers |
 | `BIVOUAC_LAB_PACKET_PROBE=<probe>` | Spoofed MAC/IP, UDP, mDNS, ICMP and IPv6 frames as guest root (needs guest `sudo -n`); `--metal` GPU copy |
 | `BIVOUAC_LAB_PUBLIC_PROBES=1` | Benign public/denial matrix |
@@ -411,8 +409,8 @@ changes.
   trust stores need provider setup. Private assets fetched through signed URLs
   are cached, but each read needs upstream approval of its own fresh URL.
 - `store_uploads` relays each save to GitHub's storage and keeps what it sent,
-  so the next restore is local if the local commit succeeded and the object
-  is still cached. A save larger than `max_object_mb`, or than
+  so once its background commit succeeds the next restore can be served
+  locally (it still needs a fresh authorized upstream HEAD). A save larger than `max_object_mb`, or than
   idle objects can make room for, is relayed without a copy, and any relay
   failure sends the rest of that save directly. Upload storage is validated on
   macOS guests only; leave it off on Windows hosts.
@@ -434,7 +432,7 @@ remove or set false any explicit `release_proxy`, `store_uploads` and
 `container_images` (validation rejects them without `enabled`), then restart.
 `store_uploads = false` or `container_images = false` turn off one feature;
 `release_proxy = false` (with `container_images` off) keeps only Actions
-archives and upload storage.
+archive caching, plus upload storage if `store_uploads` is on.
 
 ### Investigating unexpected misses
 
@@ -572,7 +570,7 @@ Never delete instance records: that loses registration cleanup ownership.
 To make admission conservative while registrations are pending, set
 `budget.max_pending_cleanup = 1` and restart the daemon.
 
-With the LaunchAgent installed, launchd restarts a SIGKILLed controller and
+With the LaunchAgent installed and loaded, launchd restarts a SIGKILLed controller and
 it adopts the live runner; a foreground controller must be restarted by hand. A replacement scale-set session can return 409 for about two minutes
 until GitHub expires the dead session; the controller retries on its own.
 Do not restart the controller or delete the scale set to resolve it.
@@ -864,8 +862,8 @@ task and its grandchild survive both `schtasks /End` + `/Run` and an agent kill
 + `/Run`. Every desktop run requires one primary display on Hyper-V video, no
 VDD nodes, and a probe window that takes focus and receives SendInput.
 `-lab.only` takes a comma-separated list of run labels and runs only those;
-`failed-start`, which runs only when named, boots with a missing second disk
-that HCS refuses at start, and checks cleanup.
+`failed-start`, which runs only when named, attempts to start a guest with a
+missing second disk, which HCS refuses, and checks cleanup.
 
 The batch attaches no network adapter and touches no other compute system, so
 production CI may keep running. Each boot waits for the guest's memory plus
