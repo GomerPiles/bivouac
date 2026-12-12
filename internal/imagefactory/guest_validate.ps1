@@ -17,6 +17,13 @@ function Read-BitLockerDiagnostics {
 }
 try {
  if($env:COMPUTERNAME -ine $data.name -or $env:USERNAME -ine $data.user) {exit 11}
+ if($data.require_setup){
+  $server=@(Get-CimInstance -ClassName Win32_Service -Filter "Name='sshd'" -OperationTimeoutSec 10)
+  $capability=@(Get-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0')
+  $sshd=@(Get-Process sshd -ErrorAction SilentlyContinue)
+  $listeners=@(Get-NetTCPConnection -ErrorAction Stop | Where-Object { $_.State -eq 'Listen' -and ($_.LocalPort -eq 22 -or $_.OwningProcess -in $sshd.Id) } | Select-Object -First 1)
+  if($server.Count -or $capability.Count -ne 1 -or $capability[0].State -ne 'NotPresent' -or $listeners.Count){exit 49}
+ }
  $step=19
  Add-Type -TypeDefinition @"
 using System;using System.Runtime.InteropServices;
@@ -37,7 +44,7 @@ public static class SpikeConsole {
   }
   $setup=Get-ItemProperty 'HKLM:\SYSTEM\Setup'
   $explorer=@(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)
-  if((!$data.require_setup -or (Test-Path -LiteralPath (Join-Path 'C:\ProgramData\Bivouac\Image' 'hcs-spike-setup-complete.json'))) -and $matched -and $setup.SystemSetupInProgress -eq 0 -and $setup.OOBEInProgress -eq 0 -and $explorer.Count){$stable++}else{$stable=0}
+  if($matched -and $setup.SystemSetupInProgress -eq 0 -and $setup.OOBEInProgress -eq 0 -and $explorer.Count){$stable++}else{$stable=0}
   if($stable -ge 5){break}
   Start-Sleep -Milliseconds 500
  }
@@ -176,7 +183,6 @@ public static class DesktopProbe {
   }
   if(!String.IsNullOrEmpty(hardware) && hardware.Length<=1024) {
    if(hardware.IndexOf("DA0A7802",StringComparison.OrdinalIgnoreCase)>=0) return 1;
-   if(String.Equals(hardware,@"ROOT\APPSANDBOXVDD",StringComparison.OrdinalIgnoreCase)) return 2;
   }
   return 3;
  }
@@ -232,13 +238,11 @@ public static class DesktopProbe {
 }
 "@
  $facts=[DesktopProbe]::Run()
- # No PresentOnly: phantom VDD nodes count too.
- $nodes=@(Get-PnpDevice | Where-Object { $_.Class -eq 'Display' -or $_.InstanceId -like 'ROOT\APPSANDBOXVDD\*' })
+ $nodes=@(Get-PnpDevice -Class Display -PresentOnly)
  if($nodes.Count -gt 256){throw 'device bound'}
- $vdd=0;$hyperv=0;$enabled=$true;$started=$true
+ $hyperv=0;$enabled=$true;$started=$true
  foreach($node in $nodes){
   $ids=@((Get-PnpDeviceProperty -InstanceId $node.InstanceId -KeyName 'DEVPKEY_Device_HardwareIds').Data)
-  if($node.InstanceId -like 'ROOT\APPSANDBOXVDD\*' -or 'ROOT\APPSANDBOXVDD' -in $ids){$vdd++}
   if(@($ids | Where-Object {$_ -like '*DA0A7802*'}).Count){
    $hyperv++
    $problem=(Get-PnpDeviceProperty -InstanceId $node.InstanceId -KeyName 'DEVPKEY_Device_ProblemCode').Data
@@ -247,7 +251,6 @@ public static class DesktopProbe {
    if($null -eq $problem -or $null -eq $status -or $problem -ne 0 -or !($status -band 8)){$started=$false}
   }
  }
- $facts | Add-Member -NotePropertyName vdd_node_count -NotePropertyValue ([uint32]$vdd)
  $facts | Add-Member -NotePropertyName hyperv_video_enabled -NotePropertyValue ([bool]($hyperv -gt 0 -and $enabled))
  $facts | Add-Member -NotePropertyName hyperv_video_started -NotePropertyValue ([bool]($hyperv -gt 0 -and $started))
  $json=$facts | ConvertTo-Json -Compress
@@ -402,11 +405,12 @@ public static class RenderOutputDirectory {
   $report=[ordered]@{secure_boot=$secureBoot;tpm_present=[bool]$tpm.TpmPresent;tpm_ready=[bool]$tpm.TpmReady;credential_rotated=[bool]$rotated;guest_ready=$true;desktop_ready=($observed.desktop_ready -eq $true);hardware_d3d11=($observed.hardware_d3d11 -eq $true);presented=($observed.presented -eq $true);pixel_readback=($observed.pixel_readback -eq $true);stage=[uint32]$observed.stage;hresult=[uint32]$observed.hresult;vendor_id=[uint32]$observed.vendor_id;device_id=[uint32]$observed.device_id;adapter_count=[uint32]$observed.adapter_count;hardware_adapter_count=[uint32]$observed.hardware_adapter_count;default_vendor_id=[uint32]$observed.default_vendor_id;default_device_id=[uint32]$observed.default_device_id;gpu_device_diagnostics_valid=[bool]$gpuStatus.valid;display_device_count=[uint32]$gpuStatus.display_count;virtual_render_device_count=[uint32]$gpuStatus.virtual_count;virtual_render_problem_code=[uint32]$gpuStatus.problem_code}
   $report.bitlocker_conversion_status=$bitlocker.conversion
   $report.bitlocker_protection_status=$bitlocker.protection
+  if($data.require_setup){$report.ssh_server_absent=$true}
   foreach($field in @('topology_valid','virtual_equals_primary','hyperv_video_enabled','hyperv_video_started','probe_foreground','probe_on_primary','probe_input_received','security_window_found','security_on_primary')){
    if($topology.$field -isnot [bool]){$renderPrimaryStep=29;exit 29}
    $report[$field]=[bool]$topology.$field
   }
-  foreach($field in @('active_display_count','primary_display_count','primary_width','primary_height','primary_adapter_kind','vdd_node_count')){
+  foreach($field in @('active_display_count','primary_display_count','primary_width','primary_height','primary_adapter_kind')){
    $report[$field]=[uint32]$topology.$field
   }
   $report=$report | ConvertTo-Json -Compress -Depth 3

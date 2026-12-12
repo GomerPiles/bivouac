@@ -25,7 +25,7 @@ func TestTopologyGates(t *testing.T) {
 			t.Fatal("lab-only gate")
 		}
 	}
-	for _, change := range []func(*Topology){func(v *Topology) { v.VDDNodes = 1 }, func(v *Topology) { v.AdapterKind = 2 }, func(v *Topology) { v.HyperVEnabled = false }, func(v *Topology) { v.HyperVStarted = false }} {
+	for _, change := range []func(*Topology){func(v *Topology) { v.AdapterKind = 3 }, func(v *Topology) { v.HyperVEnabled = false }, func(v *Topology) { v.HyperVStarted = false }} {
 		bad := good
 		change(&bad)
 		if bad.SyntheticOK() || bad.LabOK() {

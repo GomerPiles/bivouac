@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -29,7 +28,7 @@ func TestBaseFailureIntents(t *testing.T) {
 				return nil
 			}
 			create := func(path string, gb uint32) error {
-				if !persisted["base_attach"] || path != filepath.Join(r.Workspace, "source.vhdx") || gb != 127 {
+				if !persisted["base_attach"] || path != filepath.Join(r.Workspace, "base.vhdx") || gb != 127 {
 					t.Fatal("unrecorded base create")
 				}
 				calls = append(calls, "create")
@@ -42,7 +41,7 @@ func TestBaseFailureIntents(t *testing.T) {
 				data := input.(map[string]string)
 				mode := data["mode"]
 				calls = append(calls, mode)
-				if script != embeddedSignatures+bootHelpers+baseDisk || !output {
+				if script != nativeTool+embeddedSignatures+bootHelpers+baseDisk || !output {
 					t.Fatal("unexpected operation")
 				}
 				if !persisted["iso_mount"] {
@@ -118,15 +117,14 @@ func TestBaseFailureIntents(t *testing.T) {
 }
 
 func TestImageToolStderrKeepsExitCode(t *testing.T) {
-	start := strings.Index(baseDisk, "function Invoke-ImageTool(")
-	end := strings.Index(baseDisk[start:], "\n") + start
-	if start < 0 || end <= start {
-		t.Fatal("Invoke-ImageTool not found")
-	}
-	cmd := filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")
-	script := "$ErrorActionPreference='Stop'\n" + baseDisk[start:end] + "\n" +
-		"[Console]::Out.Write((Invoke-ImageTool '" + cmd + "' @('/c','echo','tool-error','1>&2','&','exit','3')))"
-	if got := runTestPS(t, script, nil); got != "3" {
-		t.Fatalf("exit code lost after stderr: %q", got)
+	input, _ := json.Marshal(encodedPowerShell("[Console]::Error.WriteLine('Access is denied.');[Console]::Error.WriteLine('fixture-noise');exit 5"))
+	script := "$ErrorActionPreference='Stop'\n" + nativeTool + `
+$encoded=[Console]::In.ReadToEnd()|ConvertFrom-Json
+$null=Invoke-ImageTool 'powershell.exe' @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded)
+[Console]::Out.Write(($script:nativeFailure|ConvertTo-Json -Compress))
+`
+	err := nativeFailureShape([]byte(runTestPS(t, script, input)))
+	if err == nil || err.Error() != "native tool exit=5 (Access is denied.)" {
+		t.Fatal("native exit or safe stderr excerpt lost")
 	}
 }

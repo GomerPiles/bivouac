@@ -85,16 +85,17 @@ type DiskLayout struct {
 // manager (0 invalid, 1 PCA 2011, 2 UEFI CA 2023, 3 PCA 2026, 4 other).
 func bootShape(b []byte) error {
 	var shape struct {
-		Failure          bool   `json:"boot_failure"`
-		Exit             *int64 `json:"bcdedit_exit"`
-		Command          uint32 `json:"bcdedit_command"`
-		Verify           uint32 `json:"bcd_verify"`
-		Write            uint32 `json:"bcd_write"`
-		Fallback         uint32 `json:"fallback_issuer"`
-		Microsoft        uint32 `json:"microsoft_issuer"`
-		Source           uint32 `json:"source_issuer"`
-		FallbackMatches  *bool  `json:"fallback_matches"`
-		MicrosoftMatches *bool  `json:"microsoft_matches"`
+		Failure          bool           `json:"boot_failure"`
+		Exit             *int64         `json:"bcdedit_exit"`
+		Native           *nativeFailure `json:"native"`
+		Command          uint32         `json:"bcdedit_command"`
+		Verify           uint32         `json:"bcd_verify"`
+		Write            uint32         `json:"bcd_write"`
+		Fallback         uint32         `json:"fallback_issuer"`
+		Microsoft        uint32         `json:"microsoft_issuer"`
+		Source           uint32         `json:"source_issuer"`
+		FallbackMatches  *bool          `json:"fallback_matches"`
+		MicrosoftMatches *bool          `json:"microsoft_matches"`
 	}
 	if !json.Valid(b) {
 		return nil
@@ -104,6 +105,11 @@ func bootShape(b []byte) error {
 		return nil
 	}
 	if shape.Exit != nil {
+		if shape.Native != nil {
+			if excerpt := publicNativeExcerpt(shape.Native.Excerpt); excerpt != "" {
+				return fmt.Errorf("bcdedit refused: command=%d exit=%d (%s)", shape.Command, *shape.Exit, excerpt)
+			}
+		}
 		return fmt.Errorf("bcdedit refused: command=%d exit=%d", shape.Command, *shape.Exit)
 	}
 	if shape.Verify != 0 {

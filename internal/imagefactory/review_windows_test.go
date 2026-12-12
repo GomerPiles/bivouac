@@ -38,7 +38,7 @@ func TestFramedHostResults(t *testing.T) {
 	if err := os.WriteFile(path, []byte(script), 0600); err != nil {
 		t.Fatal(err)
 	}
-	b, err := executeHost(context.Background(), path, nil, true)
+	b, err := executeHost(context.Background(), path, nil)
 	var scriptErr *HostScriptError
 	if !errors.As(err, &scriptErr) || scriptErr.Step != 62 || !json.Valid(b) {
 		t.Fatal("partial host result/step lost")
@@ -73,23 +73,23 @@ function Mount-DiskImage {param($ImagePath,$Access,[switch]$NoDriveLetter,[switc
 function Get-Disk {[pscustomobject]@{Number=123}}
 function Get-Partition {param($DiskNumber) [pscustomobject]@{PartitionNumber=2;Size=100;Guid='{11111111-1111-1111-1111-111111111111}'}}
 function Add-PartitionAccessPath {param($DiskNumber,$PartitionNumber,$AccessPath)
- $null=New-Item -ItemType Directory -Path (Join-Path $AccessPath 'Windows\Panther\Unattend') -Force
- [IO.File]::WriteAllText((Join-Path $AccessPath 'Windows\Panther\Unattend\setup-step.json'),'{"step":70,"failed":true}')
+ $null=New-Item -ItemType Directory -Path (Join-Path $AccessPath 'ProgramData\Bivouac\Image') -Force
+ [IO.File]::WriteAllText((Join-Path $AccessPath 'ProgramData\Bivouac\Image\setup-journal.json'),'{"phase":"oobe","failed_step":70}')
  [pscustomobject]@{noise='add'}
 }
 
 function Remove-PartitionAccessPath {param($DiskNumber,$PartitionNumber,$AccessPath)
- foreach($part in @('Windows\Panther\Unattend\setup-step.json','Windows\Panther\Unattend','Windows\Panther','Windows')){$null=Remove-Item -LiteralPath (Join-Path $AccessPath $part)}
+ foreach($part in @('ProgramData\Bivouac\Image\setup-journal.json','ProgramData\Bivouac\Image','ProgramData\Bivouac','ProgramData')){$null=Remove-Item -LiteralPath (Join-Path $AccessPath $part)}
  [pscustomobject]@{noise='remove'}
 }
 function Dismount-DiskImage {param($ImagePath) [pscustomobject]@{noise='dismount'}}
 `
 	path := filepath.Join(workspace, "fake-host.ps1")
-	if err := os.WriteFile(path, []byte(mocks+runnerCheck+(videoFacts+offlineFiles)+inspectDisk), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(mocks+runnerCheck+offlineFiles+inspectDisk), 0600); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := json.Marshal(map[string]string{"root": root, "instance_id": id, "disk": filepath.Join(workspace, "disk.vhdx"), "mode": "setup", "windows_guid": "{11111111-1111-1111-1111-111111111111}"})
-	b, err := executeHost(context.Background(), path, data, true)
+	b, err := executeHost(context.Background(), path, data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,25 +130,48 @@ func TestInspectionPreservesPartialFailure(t *testing.T) {
 }
 
 func TestGuestSetupFailureStep(t *testing.T) {
-	start := strings.Index(guestSetup, "function Write-SetupStep")
-	end := strings.Index(guestSetup[start:], "\n}\n") + start + 3
-	if start < 0 || end <= start {
-		t.Fatal("setup status writer missing")
+	for _, phase := range []string{"specialize", "oobe"} {
+		t.Run(phase, func(t *testing.T) {
+			testGuestSetupFailureStep(t, phase)
+		})
 	}
-	// Replace the fixed-path writer and fail at the first specialize-status read, before
-	// any guest service/install command can execute. No host guest paths are used.
-	safeWriter := `function Write-SetupStep([int]$Code,[bool]$Failed){if($Failed){[Console]::Out.WriteLine('BIVOUAC_IMAGE_RESULT');[Console]::Out.WriteLine((@{guest_setup_step=$Code;guest_setup_failed=$Failed}|ConvertTo-Json -Compress))}}
-`
-	safeSetup := strings.ReplaceAll(guestSetup, "& (Join-Path $env:SystemRoot 'System32\\shutdown.exe')", "Invoke-FixtureShutdown")
-	script := "function Invoke-FixtureShutdown {param($Arguments)}\nfunction Get-Item {throw 'fixture failure'}\n" + safeSetup[:start] + safeWriter + safeSetup[end:]
-	path := filepath.Join(t.TempDir(), "fake-setup.ps1")
+}
+
+func testGuestSetupFailureStep(t *testing.T, phase string) {
+	t.Helper()
+	var wantFailedStep uint32
+	if phase == "specialize" {
+		wantFailedStep = 89
+	}
+	root := t.TempDir()
+	journal := filepath.Join(root, "setup-journal.json")
+	checkpoint, _ := json.Marshal(setupCheckpoint{Phase: phase, Boot: fixtureSpecializeBoot})
+	if err := os.WriteFile(journal, checkpoint, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Fail before any FirstLogon mutation other than the failure record.
+	// The mock shutdown verifies that the checkpoint was saved first.
+	helpers := strings.ReplaceAll(setupJournal, `'C:\ProgramData\Bivouac\Image\setup-journal.json'`, "$fixture")
+	script := "$fixture=[Console]::In.ReadToEnd()|ConvertFrom-Json\n" + helpers + `
+function Get-SetupBoot {return '22222222222222222222222222222222'}
+function Complete-SetupPhase {throw 'fixture phase commit failure'}
+function Invoke-ImageTool([string]$Path,[string[]]$Arguments) {
+ if($Path -notlike '*\shutdown.exe' -or ($Arguments -join ' ') -ne '/s /t 3'){throw 'unexpected fixture native call'}
+ $checkpoint=Open-SetupJournal
+ [Console]::Out.WriteLine('BIVOUAC_IMAGE_RESULT')
+ [Console]::Out.WriteLine(($checkpoint|ConvertTo-Json -Compress))
+ return 0
+}
+` + guestSetup
+	path := filepath.Join(root, "fake-setup.ps1")
 	if err := os.WriteFile(path, []byte(script), 0600); err != nil {
 		t.Fatal(err)
 	}
-	b, err := executeHost(context.Background(), path, nil, true)
+	input, _ := json.Marshal(journal)
+	b, err := executeHost(t.Context(), path, input)
 	var scriptErr *HostScriptError
-	var facts Inspection
-	if !errors.As(err, &scriptErr) || scriptErr.Step != 89 || json.Unmarshal(b, &facts) != nil || facts.GuestSetupStep != 89 || !facts.GuestSetupFailed {
+	var facts setupCheckpoint
+	if !errors.As(err, &scriptErr) || scriptErr.Step != 89 || json.Unmarshal(b, &facts) != nil || facts.FailedStep != wantFailedStep || facts.Phase != phase {
 		t.Fatal("setup failure lost numeric step")
 	}
 }
@@ -203,7 +226,7 @@ func TestOfflineFilesystemFacts(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			script := runnerCheck + "\n" + (videoFacts + offlineFiles) + `;try{$d=[Console]::In.ReadToEnd()|ConvertFrom-Json;$f=@{};Read-FactoryFiles $d.root $f;[Console]::Out.Write(($f|ConvertTo-Json -Compress -Depth 5))}catch{[Console]::Out.Write(('{"test_failure_line":'+$_.InvocationInfo.ScriptLineNumber+'}'))}`
+			script := runnerCheck + "\n" + offlineFiles + `;try{$d=[Console]::In.ReadToEnd()|ConvertFrom-Json;$f=@{};Read-FactoryFiles $d.root $f;[Console]::Out.Write(($f|ConvertTo-Json -Compress -Depth 5))}catch{[Console]::Out.Write(('{"test_failure_line":'+$_.InvocationInfo.ScriptLineNumber+'}'))}`
 			data, _ := json.Marshal(map[string]string{"root": root})
 			b := runTestPS(t, script, data)
 			var facts Inspection
@@ -253,11 +276,9 @@ func TestOfflineEligibility(t *testing.T) {
 	}
 	good.SAMHiveError = 5
 	good.GuestUserExists = nil
-	present := true
-	good.VDDPresent = &present
 
 	if !good.Eligible() {
-		t.Fatal("informational SAM/VDD facts blocked template eligibility")
+		t.Fatal("informational SAM facts blocked child eligibility")
 	}
 }
 

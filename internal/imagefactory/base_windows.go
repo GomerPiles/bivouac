@@ -57,7 +57,7 @@ func prepareBaseWith(ctx context.Context, c Config, r *record, save func() error
 	data["locale"] = r.Manifest.Media.Image.DefaultLanguage
 	invoke := func(mode string) ([]byte, error) {
 		data["mode"] = mode
-		b, e := run(ctx, embeddedSignatures+bootHelpers+baseDisk, data, true)
+		b, e := run(ctx, nativeTool+embeddedSignatures+bootHelpers+baseDisk, data, true)
 		r.hostError("base_"+mode, e)
 		return b, e
 	}
@@ -78,7 +78,7 @@ func prepareBaseWith(ctx context.Context, c Config, r *record, save func() error
 	if err = r.intent("base_attach", save); err != nil {
 		return err
 	}
-	if err = create(filepath.Join(r.Workspace, "source.vhdx"), c.DiskGB); err != nil {
+	if err = create(filepath.Join(r.Workspace, "base.vhdx"), c.DiskGB); err != nil {
 		return err
 	}
 	// The complete layout/access-path plan is durable before the first attach.
@@ -106,7 +106,7 @@ func prepareBaseWith(ctx context.Context, c Config, r *record, save func() error
 	data["esp_guid"] = layout.ESPGUID
 	b, err = invoke("apply")
 	if err != nil {
-		return err
+		return errors.Join(err, nativeFailureShape(b))
 	}
 	var applied struct {
 		DISMVersion string `json:"dism_version"`

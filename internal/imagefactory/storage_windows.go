@@ -24,6 +24,11 @@ import (
 )
 
 type record struct {
+	SetupTransitions []setupTransition `json:"setup_transitions,omitempty"`
+	SetupBoot        string            `json:"setup_boot,omitempty"`
+	ServicingBefore  *uint32           `json:"servicing_before,omitempty"`
+	ServicingAfter   *uint32           `json:"servicing_after,omitempty"`
+	GuestSetupPhase  string            `json:"guest_setup_phase,omitempty"`
 	StorageIntents   map[string]bool   `json:"storage_intents,omitempty"`
 	BuildID          string            `json:"build_id"`
 	Workspace        string            `json:"workspace"`
@@ -45,20 +50,19 @@ type record struct {
 }
 
 func (r *record) setupFailure(facts *Inspection) error {
+	r.GuestSetupPhase = facts.GuestSetupPhase
 	r.GuestSetupStep = facts.GuestSetupStep
 	r.GuestSetupFailed = facts.GuestSetupFailed
 	r.GuestSetupVideo = facts.GuestSetupVideo
 	if !r.GuestSetupFailed {
 		return nil
 	}
+	err := fmt.Errorf("guest setup failed at step %d", r.GuestSetupStep)
 	if r.GuestSetupVideo != nil {
-		// Marshaling the typed facts emits fixed field names and numbers only.
-		b, err := json.Marshal(r.GuestSetupVideo)
-		if err == nil {
-			return fmt.Errorf("guest setup failed at step %d (video %s)", r.GuestSetupStep, b)
-		}
+		v := r.GuestSetupVideo
+		err = fmt.Errorf("%w (video nodes=%d problem=%d started=%t)", err, v.NodeCount, v.ProblemCode, v.Started)
 	}
-	return fmt.Errorf("guest setup failed at step %d", r.GuestSetupStep)
+	return errors.Join(err, facts.GuestSetupNative.diagnostic(), facts.GuestSetupFailureShutdown.diagnostic())
 }
 
 func (r *record) disk() string { return filepath.Join(r.Workspace, "disk.vhdx") }
@@ -158,6 +162,9 @@ func replaceJSON(path string, v any) error {
 func publishManifest(path string, m Manifest) error {
 	if !m.tasksValid() {
 		return errors.New("publication requires both task definitions")
+	}
+	if !validRunnerVersion(m.RunnerVersion) || !m.SSHServerAbsent {
+		return errors.New("publication requires a runner version and OpenSSH Server absence proof")
 	}
 	tmp := path + ".tmp"
 	if err := writeJSON(tmp, m); err != nil {
@@ -310,8 +317,8 @@ func hostWorkerName(workspace string) string {
 	return `Global\bivouac-image-` + hashBytes([]byte(strings.ToLower(workspace)))[:32]
 }
 
-func executeHost(ctx context.Context, path string, b []byte, output bool) ([]byte, error) {
-	return executeHostWithJob(ctx, path, b, output, "")
+func executeHost(ctx context.Context, path string, b []byte) ([]byte, error) {
+	return executeHostWithJob(ctx, path, b, true, "")
 }
 
 func executeHostWithJob(ctx context.Context, path string, b []byte, output bool, jobName string) ([]byte, error) {
@@ -532,5 +539,5 @@ func encodeDriverPlan(drivers []Driver) ([]byte, error) {
 }
 
 func (m Manifest) tasksValid() bool {
-	return m.AgentTask.ValidAgent() && m.RunnerTask.Valid() && m.AutologonAccountMatches
+	return m.AgentTask.Valid() && m.RunnerTask.Valid() && m.AutologonAccountMatches
 }

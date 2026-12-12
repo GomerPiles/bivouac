@@ -105,11 +105,11 @@ func TestGuestBootstrapOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := map[string]any{
-		"secure_boot": true, "tpm_present": true, "tpm_ready": true, "guest_ready": true, "desktop_ready": true, "hardware_d3d11": true, "presented": true, "pixel_readback": true,
+		"ssh_server_absent": true, "secure_boot": true, "tpm_present": true, "tpm_ready": true, "guest_ready": true, "desktop_ready": true, "hardware_d3d11": true, "presented": true, "pixel_readback": true,
 		"stage": 7, "hresult": 0, "vendor_id": 4098, "device_id": 1, "adapter_count": 2, "hardware_adapter_count": 1,
 		"gpu_device_diagnostics_valid": true, "display_device_count": 2, "virtual_render_device_count": 1, "virtual_render_problem_code": 0,
 		"topology_valid": true, "active_display_count": 1, "primary_display_count": 1, "primary_width": 1024, "primary_height": 768,
-		"virtual_equals_primary": true, "primary_adapter_kind": 1, "vdd_node_count": 0, "hyperv_video_enabled": true, "hyperv_video_started": true,
+		"virtual_equals_primary": true, "primary_adapter_kind": 1, "hyperv_video_enabled": true, "hyperv_video_started": true,
 		"encoding_probe": "\u00e9\u4e2d",
 	}
 	data := map[string]any{"report": report, "module": module}
@@ -131,7 +131,7 @@ func TestGuestBootstrapOutput(t *testing.T) {
 	}
 	t.Logf("real report len=%d", len(output))
 	acknowledgements := make(map[string][]byte)
-	for _, ack := range []string{"2.300.0", "sanitized-shutdown-scheduled"} {
+	for _, ack := range []string{"2.300.0", "sanitized"} {
 		b, err := guestRun(ctx, dial, `param($data);`+noise+`[Console]::Out.Write($data);`+noise+`exit 0`, ack)
 		if err != nil || string(b) != ack {
 			t.Fatalf("acknowledgement len=%d want_len=%d err=%v", len(b), len(ack), err)
@@ -158,13 +158,13 @@ func TestGuestBootstrapOutput(t *testing.T) {
 				case validateEntry:
 					return output, 0
 				case sanitizeEntry:
-					return acknowledgements["sanitized-shutdown-scheduled"], 0
+					return acknowledgements["sanitized"], 0
 				default:
 					return acknowledgements["2.300.0"], 0
 				}
 			}), layout.frame, layout.write)
 			r := &record{}
-			if err := prepareGuestWithDial(t.Context(), testConfig(), r, framed); err != nil || r.Manifest.Topology == nil || !r.Manifest.Topology.SyntheticOK() || r.Manifest.RunnerVersion != "2.300.0" {
+			if err := validateGuest(t.Context(), testConfig(), r, framed); err != nil || r.Manifest.Topology == nil || !r.Manifest.Topology.SyntheticOK() || r.Manifest.RunnerVersion != "2.300.0" {
 				t.Fatal("real report changed in framing or production decoding")
 			}
 		})
@@ -296,7 +296,7 @@ func TestGuestBootstrapPinnedExitContracts(t *testing.T) {
 					} // version proof
 					return output, code
 				}))
-				err = prepareGuestWithDial(t.Context(), testConfig(), &record{}, fake)
+				err = validateGuest(t.Context(), testConfig(), &record{}, fake)
 				if err == nil || !strings.Contains(err.Error(), "fixed guest operation exited at step 16") || strings.Contains(err.Error(), "invalid topology report") {
 					t.Fatal("empty failure was misreported as malformed topology")
 				}
@@ -343,7 +343,7 @@ func TestRealReportShapeFailures(t *testing.T) {
 			t.Log(shape)
 			// Use the production preparation decoder, not just a test unmarshal.
 			fake := fakeFactoryAgent(answerInstallation(func([]string, []byte) ([]byte, int) { return b, 0 }))
-			err = prepareGuestWithDial(t.Context(), testConfig(), &record{}, fake)
+			err = validateGuest(t.Context(), testConfig(), &record{}, fake)
 			if err == nil || err.Error() != "invalid topology report ("+shape+")" {
 				t.Fatal("production decoder or diagnostic changed")
 			}

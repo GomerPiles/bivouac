@@ -814,8 +814,13 @@ owner's live-validation approval.
      Exactly one matching x64 Client image is required (N editions have their
      own EditionIDs).
    - `disk_gb` defaults to 127 (64–256); the ISO may be at most 32 GiB, and
-     the image's TOTALBYTES plus 4 GiB must fit the disk. `cpu` (default 4),
-     `memory_mb` (8192) and `timeout_seconds` (900) size the build guest.
+     the image's TOTALBYTES plus 4 GiB must fit the disk. `cpu` (default 4) and
+     `memory_mb` (8192) size the build guest. `timeout_seconds` (1800) bounds
+     HCS start and all guest setup phases; lowering it below the sum of the
+     phase deadlines can cut a phase short.
+   - `defender` is `exclusions-tamper` (default) or `exclusions`; see
+     design.md's image factory section. The manifest records the offline
+     write and live Tamper Protection state for comparing the two.
    - Keep `image_root` outside ISO and instance trees. Free space must cover
      the ISO plus three times 125% of the image's TOTALBYTES plus 10 GiB.
    - The runtime host's Secure Boot template must trust Windows UEFI CA 2023
@@ -830,9 +835,9 @@ owner's live-validation approval.
    bivouac image build --config "<protected parent>\image-factory.json"
    ```
 
-   A reference-ISO build takes about seven minutes. Admission waits for the
-   guest's memory plus 10 GiB available and 8 GiB commit headroom, and the
-   build cancels below 6 GiB available or 2 GiB headroom. A Group Policy
+   Admission waits for the guest's memory plus 10 GiB available and 8 GiB
+   commit headroom, and the build cancels below 6 GiB available or 2 GiB
+   headroom. A Group Policy
    execution policy can stop the factory's scripts.
 4. The result is `<image_root>\<build ID>\disk.vhdx` with `manifest.json`
    written last. Point `vmhost.json` at the disk and set the provider's
@@ -840,7 +845,9 @@ owner's live-validation approval.
    never reused.
 5. Failed builds report a numeric step and, for bad guest output, numeric
    shape facts only (the codes are defined in `internal/imagefactory`). Build
-   records stay in `<image_root>\.builds`. If cleanup cannot confirm guest
+   records stay in `<image_root>\.builds` and journal each setup phase with
+   its elapsed time, plus the guest checkpoint's last phase and failed step
+   from offline inspection. If cleanup cannot confirm guest
    absence or disk detach, it keeps the workspace; settle it later, elevated:
 
    ```text
@@ -863,9 +870,11 @@ lazily committed memory, a flattened parent, and two production-sized guests
 (4 CPU, 8 GiB). Each run proves the agent and the image's desktop validation:
 an unelevated child is refused the ungranted service, guest-loopback HvSocket
 is refused, task and ACL facts match, and a probe started through the runner
-task and its grandchild survive both `schtasks /End` + `/Run` and an agent kill
-+ `/Run`. Every desktop run requires one primary display on Hyper-V video, no
-VDD nodes, and a probe window that takes focus and receives SendInput.
+task and its grandchild survive both an agent task cycle and an agent process
+cycle. The task cycle checks agent survival after `schtasks /End`, then kills
+the verified agent payload before `/Run`. Every desktop run requires one
+primary display on Hyper-V video and a probe window that takes focus and
+receives SendInput.
 `-lab.only` takes a comma-separated list of run labels and runs only those;
 `failed-start`, which runs only when named, attempts to start a guest with a
 missing second disk, which HCS refuses, and checks cleanup.
@@ -892,6 +901,23 @@ Results are JSON lines (start, image verification, one per run, end) holding
 only numbers and fixed vocabulary. If a run retains storage, the batch stops;
 rerun the VM host's `Recover` on the same directory, and never delete it by
 hand while a guest may exist.
+
+## Direct HCS timing lab
+
+`TestLabTiming` in `internal/vmhost` boots sequential 4 CPU, 8 GiB GPU
+clones without a NIC from a factory image and reports boot-to-desktop
+timing, activity samples and disk growth as JSON lines. Follow the lab
+batch's isolation and elevation rules, with a fresh lab root and results
+file per batch:
+
+```powershell
+go test -tags integration ./internal/vmhost -run '^TestLabTiming$' -count=1 -timeout 2h -args -lab.timing-runs 5 -lab.root $LabRoot -lab.results $Results -lab.image $Image -lab.image-sha256 $ImageSHA256
+```
+
+`-lab.timing-defender-workload` adds a fixed small-file, extract and compile
+workload. `internal/vmhost/testdata/measure-windows-boot.ps1` (PowerShell 5.1
+`-File`, optional `-DefenderWorkload`) takes the same measurements inside
+another guest for comparison.
 
 ## Direct HCS network lab batch
 

@@ -65,7 +65,7 @@ func verifyStandalone(path string) error {
 	}
 	subtype := binary.LittleEndian.Uint32(info.Data[:4])
 	if subtype != 2 && subtype != 3 {
-		return errors.New("generalized source and published image must be standalone VHDX files")
+		return errors.New("applied base and published image must be standalone VHDX files")
 	}
 	return nil
 }

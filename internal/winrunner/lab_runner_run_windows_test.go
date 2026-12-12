@@ -49,21 +49,17 @@ func TestLabFilteredTokenRunsUnprivileged(t *testing.T) {
 }
 
 func TestLabRunnerRunFactsRequireEveryProof(t *testing.T) {
-	good := LabRunnerRunFacts{FilteredToken: true, AgentQueryAccepted: true, RunnerQueryRefused: true, FilteredRefused: true, ElevatedAccepted: true}
+	good := LabRunnerRunFacts{FilteredToken: true, FolderQueryAccepted: true, AgentQueryRefused: true, AgentRunRefused: true, RunnerQueryRefused: true, RunnerRunRefused: true, ElevatedAccepted: true}
 	if !good.Valid() {
 		t.Fatal("complete proof refused")
 	}
-	// The agent-run diagnostic never gates.
-	diagnostic := good
-	diagnostic.AgentRunAccepted = true
-	if !diagnostic.Valid() {
-		t.Fatal("diagnostic changed the gate")
-	}
 	for _, clear := range []func(*LabRunnerRunFacts){
 		func(f *LabRunnerRunFacts) { f.FilteredToken = false },
-		func(f *LabRunnerRunFacts) { f.AgentQueryAccepted = false },
+		func(f *LabRunnerRunFacts) { f.FolderQueryAccepted = false },
+		func(f *LabRunnerRunFacts) { f.AgentQueryRefused = false },
+		func(f *LabRunnerRunFacts) { f.AgentRunRefused = false },
 		func(f *LabRunnerRunFacts) { f.RunnerQueryRefused = false },
-		func(f *LabRunnerRunFacts) { f.FilteredRefused = false },
+		func(f *LabRunnerRunFacts) { f.RunnerRunRefused = false },
 		func(f *LabRunnerRunFacts) { f.ElevatedAccepted = false },
 	} {
 		bad := good

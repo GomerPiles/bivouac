@@ -1,7 +1,7 @@
 package windesktop
 
 // Topology contains only bounded numeric and boolean desktop observations.
-// AdapterKind: 1 = Hyper-V synthetic video, 2 = AppSandboxVDD, 3 = other
+// AdapterKind: 1 = Hyper-V synthetic video, 3 = other
 // (including unresolved hardware ID); zero means no primary was observed.
 type Topology struct {
 	TopologyValid        bool   `json:"topology_valid"`
@@ -11,7 +11,6 @@ type Topology struct {
 	PrimaryHeight        uint32 `json:"primary_height"`
 	VirtualEqualsPrimary bool   `json:"virtual_equals_primary"`
 	AdapterKind          uint32 `json:"primary_adapter_kind"`
-	VDDNodes             uint32 `json:"vdd_node_count"`
 	HyperVEnabled        bool   `json:"hyperv_video_enabled"`
 	HyperVStarted        bool   `json:"hyperv_video_started"`
 	ProbeForeground      bool   `json:"probe_foreground"`
@@ -28,7 +27,7 @@ func (t Topology) SinglePrimary() bool {
 }
 
 func (t Topology) SyntheticOK() bool {
-	return t.SinglePrimary() && t.AdapterKind == 1 && t.VDDNodes == 0 && t.HyperVEnabled && t.HyperVStarted
+	return t.SinglePrimary() && t.AdapterKind == 1 && t.HyperVEnabled && t.HyperVStarted
 }
 
 func (t Topology) LabOK() bool {

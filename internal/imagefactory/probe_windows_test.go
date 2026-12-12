@@ -62,7 +62,7 @@ func TestRealRenderProbeFailures(t *testing.T) {
 $script:taskCalls=0;$session=2;$probe='fixture';$base=$data.base;$rotated=$false
 $acl=[Security.AccessControl.DirectorySecurity]::new()
 $acl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
-$topology=@{topology_valid=$true;virtual_equals_primary=$true;hyperv_video_enabled=$true;hyperv_video_started=$true;probe_foreground=$true;probe_on_primary=$true;probe_input_received=$true;security_window_found=$false;security_on_primary=$false;active_display_count=1;primary_display_count=1;primary_width=1024;primary_height=768;primary_adapter_kind=1;vdd_node_count=0}
+$topology=@{topology_valid=$true;virtual_equals_primary=$true;hyperv_video_enabled=$true;hyperv_video_started=$true;probe_foreground=$true;probe_on_primary=$true;probe_input_received=$true;security_window_found=$false;security_on_primary=$false;active_display_count=1;primary_display_count=1;primary_width=1024;primary_height=768;primary_adapter_kind=1}
 $gpuStatus=@{valid=$true;display_count=2;virtual_count=1;problem_code=0}
 function New-TestProbeDirectory {param($LiteralPath,$AclObject) if($LiteralPath -ne $data.spike -or $AclObject.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access) -cne 'D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'){throw 'wrong ACL'};[void][IO.Directory]::CreateDirectory($LiteralPath);return 0}
 function Get-Acl {param($LiteralPath) if($LiteralPath -ne $data.spike){throw 'foreign ACL query'};return $acl}
@@ -170,7 +170,7 @@ function Get-PnpDeviceProperty {param($InstanceId,$KeyName,$ErrorAction) [pscust
 				return out, tc.code
 			}))
 			r := &record{}
-			err = prepareGuestWithDial(t.Context(), testConfig(), r, fake)
+			err = validateGuest(t.Context(), testConfig(), r, fake)
 			if err == nil || !strings.Contains(err.Error(), shape) || strings.Contains(err.Error(), "invalid topology report") || r.Manifest.Topology != nil {
 				t.Fatal("failed report reached topology decode or manifest")
 			}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"reflect"
 	"strings"
 	"time"
@@ -16,6 +17,11 @@ import (
 
 	"github.com/GomerPiles/bivouac/internal/guestagent"
 	"github.com/GomerPiles/bivouac/internal/windesktop"
+)
+
+const (
+	guestProbeTimeout = 15 * time.Second
+	guestProbePause   = 500 * time.Millisecond
 )
 
 type boundedGuestOutput struct{ data []byte }
@@ -30,22 +36,28 @@ func (b *boundedGuestOutput) Write(p []byte) (int, error) {
 
 func waitAgent(ctx context.Context, dial guestagent.Dialer) error {
 	for {
-		attempt, cancel := context.WithTimeout(ctx, 15*time.Second)
+		attempt, cancel := context.WithTimeout(ctx, guestProbeTimeout)
 		err := guestagent.Run(attempt, dial, []string{guestagent.WindowsPath, "version"}, nil, io.Discard)
 		cancel()
 		if err == nil {
 			return nil
 		}
-		var version *guestagent.VersionError
-		if errors.As(err, &version) {
-			return errors.New("image agent protocol mismatch")
+		if ctx.Err() != nil {
+			return fmt.Errorf("image agent unavailable: %w", ctx.Err())
+		}
+		if !transientGuestProbe(err) {
+			return guestCommandError("", nil, err)
 		}
 		select {
 		case <-ctx.Done():
-			return errors.New("image agent unavailable")
-		case <-time.After(500 * time.Millisecond):
+			return fmt.Errorf("image agent unavailable: %w", ctx.Err())
+		case <-time.After(guestProbePause):
 		}
 	}
+}
+
+func transientGuestProbe(err error) bool {
+	return errors.Is(err, guestagent.ErrUnavailable) || errors.Is(err, guestagent.ErrFailed) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // Join the exit watcher before its creating handle can be closed or reused.
@@ -73,19 +85,11 @@ func prepareUntilExit(ctx context.Context, wait, prepare func(context.Context) e
 	return errors.Join(err, context.Cause(work))
 }
 
-func prepareGuest(ctx context.Context, c Config, r *record) error {
-	dial := guestagent.DialHvsock(r.RuntimeID)
-	return prepareGuestWithDial(ctx, c, r, dial)
-}
-
-func prepareGuestWithDial(ctx context.Context, c Config, r *record, dial guestagent.Dialer) error {
-	if err := waitAgent(ctx, dial); err != nil {
-		return err
-	}
+func validateGuest(ctx context.Context, c Config, r *record, dial guestagent.Dialer) error {
 	if err := inspectInstallation(ctx, dial, &r.Manifest); err != nil {
 		return err
 	}
-	data := map[string]any{"name": r.Name, "user": c.GuestUser, "sha256": r.Manifest.ProbeSHA256, "script_sha256": r.Manifest.ValidationSHA256, "autologon_sha256": r.Manifest.AutologonSHA256, "require_setup": true, "prepared": false}
+	data := map[string]any{"name": r.Name, "user": c.GuestUser, "sha256": r.Manifest.ProbeSHA256, "script_sha256": r.Manifest.ValidationSHA256, "autologon_sha256": r.Manifest.AutologonSHA256, "require_setup": true}
 	b, err := guestRun(ctx, dial, validateEntry, data)
 	if err != nil {
 		return errors.Join(errors.New("guest desktop validation failed"), err)
@@ -103,31 +107,38 @@ func prepareGuestWithDial(ctx context.Context, c Config, r *record, dial guestag
 	if err := factoryDisplayReportOK(b); err != nil {
 		return err
 	}
+	var ssh struct {
+		Absent bool `json:"ssh_server_absent"`
+	}
+	if json.Unmarshal(b, &ssh) != nil || !ssh.Absent {
+		return errors.New("OpenSSH Server absence proof missing")
+	}
 	// VersionInfo reads no runner credentials and does not start the listener.
-	b, err = guestRun(ctx, dial, `param($data);$helper='C:\ProgramData\Bivouac\Image\hcs-runner-check.ps1';if((Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash -ine $data.runner_check_sha256){exit 14};. $helper;if(!(Assert-CleanRunner 'C:\actions-runner')){exit 1};$v=(Get-Item -LiteralPath 'C:\actions-runner\bin\Runner.Listener.exe').VersionInfo.ProductVersion;if($v -match '^\d{1,4}\.\d{1,4}\.\d{1,4}$'){[Console]::Out.Write($v)}`, map[string]string{"runner_check_sha256": hashBytes([]byte(runnerCheck))})
+	b, err = guestRun(ctx, dial, `param($data);$helper='C:\ProgramData\Bivouac\Image\hcs-runner-check.ps1';if((Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash -ine $data.runner_check_sha256){exit 14};. $helper;if(!(Assert-CleanRunner 'C:\actions-runner')){exit 1};$v=(Get-Item -LiteralPath 'C:\actions-runner\bin\Runner.Listener.exe').VersionInfo.ProductVersion;if($v -cmatch '\A([0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})(?:\+[0-9a-fA-F]{7,64})?\z'){[Console]::Out.Write($Matches[1])}else{exit 50}`, map[string]string{"runner_check_sha256": hashBytes([]byte(runnerCheck))})
 	if err != nil {
-		return errors.New("runner verification failed")
+		return fmt.Errorf("runner verification failed: %w", err)
 	}
-	if len(b) > 32 {
-		return errors.New("runner version exceeds bound")
+	if !validRunnerVersion(string(b)) {
+		return errors.New("invalid or missing runner product version")
 	}
-	if len(b) > 0 {
-		for _, ch := range b {
-			if ch != '.' && (ch < '0' || ch > '9') {
-				return errors.New("invalid runner version")
-			}
-		}
-		r.Manifest.RunnerVersion = string(b)
-	}
-	data = map[string]any{"name": r.Name, "user": c.GuestUser, "probe_sha256": r.Manifest.ProbeSHA256, "validation_sha256": r.Manifest.ValidationSHA256, "autologon_sha256": r.Manifest.AutologonSHA256, "sanitize_sha256": hashBytes([]byte(imageSanitize))}
+	r.Manifest.RunnerVersion = string(b)
+	r.Manifest.SSHServerAbsent = true
+	return nil
+}
+
+func sanitizeGuest(ctx context.Context, c Config, r *record, dial guestagent.Dialer, boot string) error {
+	data := map[string]any{"name": r.Name, "user": c.GuestUser, "boot": boot, "probe_sha256": r.Manifest.ProbeSHA256, "validation_sha256": r.Manifest.ValidationSHA256, "autologon_sha256": r.Manifest.AutologonSHA256, "sanitize_sha256": hashBytes([]byte(imageSanitize))}
 	// Repeat just before sanitation/publication: preparation facts alone cannot
 	// certify that setup or validation left the installed definitions intact.
 	if err := inspectInstallation(ctx, dial, &r.Manifest); err != nil {
 		return err
 	}
-	b, err = guestRun(ctx, dial, sanitizeEntry, data)
-	if err != nil || string(b) != "sanitized-shutdown-scheduled" {
-		return errors.New("guest sanitation and shutdown acknowledgement failed")
+	b, err := guestRun(ctx, dial, sanitizeEntry, data)
+	if err != nil {
+		return err
+	}
+	if string(b) != "sanitized" {
+		return errors.New("guest sanitation acknowledgement invalid")
 	}
 	return nil
 }
@@ -147,33 +158,127 @@ func inspectInstallation(ctx context.Context, dial guestagent.Dialer, m *Manifes
 		b, _ := json.Marshal(f)
 		return fmt.Errorf("image installation facts invalid %s", b)
 	}
-	m.AgentTask = guestagent.TaskFacts{TaskUser: f.TaskUser, TaskHighest: f.TaskHighest, TaskInteractive: f.TaskInteractive, TaskAction: f.TaskAction, TaskPriority: f.TaskPriority}
+	m.AgentTask = f.AgentTask
 	m.RunnerTask = f.RunnerTask
 	m.AutologonAccountMatches = f.AutologonAccountMatches
 	return nil
 }
 
-func guestRun(ctx context.Context, dial guestagent.Dialer, script string, data any) ([]byte, error) {
+func guestCommand(ctx context.Context, dial guestagent.Dialer, script string, data any) ([]byte, error) {
 	b, err := guestInput(script, data)
 	if err != nil {
 		return nil, err
 	}
 	var out boundedGuestOutput
-	err = guestagent.Run(ctx, dial, []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodedPowerShell(guestBootstrap)}, bytes.NewReader(b), &out)
-	if err != nil {
-		var exit *guestagent.ExitError
-		if errors.As(err, &exit) && exit.Code > 0 && exit.Code <= 255 {
-			message := fmt.Sprintf("fixed guest operation exited at step %d", exit.Code)
-			if script == validateEntry {
-				if shape := probeFailureShape(out.data); shape != "" {
-					message += " (" + shape + ")"
-				}
-			}
-			return nil, errors.New(message)
+	err = guestagent.Run(ctx, func(ctx context.Context) (net.Conn, error) {
+		conn, err := dial(ctx)
+		if err != nil {
+			return nil, err
 		}
-		return nil, errors.New("fixed guest operation failed")
+		// Run installs its cancellation callback after writing the request
+		// header. Bound that write too, even when a connected peer stalls.
+		if deadline, ok := ctx.Deadline(); ok {
+			if err := conn.SetWriteDeadline(deadline); err != nil {
+				_ = conn.Close()
+				return nil, err
+			}
+		}
+		return conn, nil
+	}, []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodedPowerShell(guestBootstrap)}, bytes.NewReader(b), &out)
+	return out.data, err
+}
+
+func guestRun(ctx context.Context, dial guestagent.Dialer, script string, data any) ([]byte, error) {
+	out, err := guestCommand(ctx, dial, script, data)
+	if err != nil {
+		return nil, guestCommandError(script, out, err)
 	}
-	return out.data, nil
+	return out, nil
+}
+
+func guestReboot(ctx context.Context, dial guestagent.Dialer, request setupControlRequest) error {
+	out, err := guestCommand(ctx, dial, setupEntry, request)
+	if ctx.Err() == nil && (err == nil || errors.Is(err, guestagent.ErrUnavailable)) && string(out) == "settle-reboot-scheduled" {
+		return nil
+	}
+	if err != nil {
+		return guestCommandError(setupEntry, out, err)
+	}
+	return errors.New("planned reboot acknowledgement invalid")
+}
+
+func guestCommandError(script string, out []byte, err error) error {
+	var version *guestagent.VersionError
+	if errors.As(err, &version) {
+		return errors.New("image agent protocol mismatch")
+	}
+	if errors.Is(err, guestagent.ErrUnavailable) {
+		return errors.New("guest agent disconnected during fixed operation")
+	}
+	var exit *guestagent.ExitError
+	if !errors.As(err, &exit) || exit.Code < 1 || exit.Code > 255 {
+		return errors.New("fixed guest operation failed")
+	}
+	message := fmt.Errorf("fixed guest operation exited at step %d", exit.Code)
+	switch script {
+	case validateEntry:
+		if shape := probeFailureShape(out); shape != "" {
+			return fmt.Errorf("%w (%s)", message, shape)
+		}
+	case sanitizeEntry:
+		if exit.Code == 48 {
+			if diagnostic := answerRefusal(out); diagnostic != "" {
+				return fmt.Errorf("%w: %s", message, diagnostic)
+			}
+		}
+	case setupEntry:
+		if exit.Code == 43 || exit.Code == 47 {
+			return errors.Join(message, nativeFailureShape(out))
+		}
+		if exit.Code == 46 {
+			var fact struct {
+				Mask uint32 `json:"servicing_reboot_pending"`
+			}
+			if json.Unmarshal(out, &fact) == nil && fact.Mask > 0 && fact.Mask <= 3 {
+				return fmt.Errorf("%w: servicing reboot still pending: mask=%d", message, fact.Mask)
+			}
+		}
+	}
+	return message
+}
+
+func answerRefusal(out []byte) string {
+	var fact struct {
+		Root   string `json:"root"`
+		Path   string `json:"path"`
+		Marker string `json:"marker"`
+	}
+	if json.Unmarshal(out, &fact) != nil || len(fact.Path) == 0 || len(fact.Path) > 240 {
+		return ""
+	}
+	switch fact.Root {
+	case "Panther", "Sysprep", "Windows", "System32", "Setup Scripts", "system drive":
+	default:
+		return ""
+	}
+	switch fact.Marker {
+	case "autologon", "password", "unattend", "answer-file":
+	default:
+		return ""
+	}
+	for part := range strings.SplitSeq(fact.Path, "\\") {
+		if part == "" || part == "." || part == ".." {
+			return ""
+		}
+		for i := range len(part) {
+			ch := part[i]
+			if asciiLetter(ch) || ch >= '0' && ch <= '9' || strings.IndexByte("_. -", ch) >= 0 {
+				continue
+			}
+			return ""
+		}
+	}
+	return fmt.Sprintf("answer marker %s in %s file %q", fact.Marker, fact.Root, fact.Path)
 }
 
 func factoryDisplayReportOK(b []byte) error {

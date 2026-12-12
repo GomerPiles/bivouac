@@ -62,7 +62,7 @@ function New-OfflineDirectory([string]$Root,[string]$Path) {
  if(!(Get-Item -Force -LiteralPath $Path).PSIsContainer){throw 'offline directory'}
 }
 function Initialize-OfflineSetupDirectories([string]$Mount) {
- foreach($relative in @('Windows\Panther','Windows\Setup\Scripts','Windows\Panther\Unattend')){
+ foreach($relative in @('Windows\Panther','Windows\Panther\Unattend')){
   New-OfflineDirectory $Mount (Join-Path $Mount $relative)
  }
 }

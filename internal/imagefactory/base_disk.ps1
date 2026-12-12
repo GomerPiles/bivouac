@@ -2,9 +2,6 @@ $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $step=10
 function Emit-Result($Value){[Console]::Out.WriteLine('BIVOUAC_IMAGE_RESULT');[Console]::Out.WriteLine(($Value|ConvertTo-Json -Compress -Depth 5))}
-# Windows PowerShell 5.1 turns a native tool's stderr into a terminating error
-# under Stop, before its exit code can be read. The exit code is the contract.
-function Invoke-ImageTool([string]$Path,[string[]]$Arguments){$ErrorActionPreference='Continue';& $Path @Arguments *> $null;return [int]$LASTEXITCODE}
 $espType='{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}';$msrType='{e3c9e316-0b5c-4db8-817d-f92df00215ae}';$basicType='{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'
 # Numbers only: partition type codes (1 ESP, 2 MSR, 3 basic data, 0 other),
 # MiB offsets/sizes and whether each GUID is the one created in that slot.
@@ -23,7 +20,7 @@ try{
  $child=Join-Path $data.root $data.instance_id
  $marker=Get-Content -LiteralPath (Join-Path $child 'owner.json') -Raw|ConvertFrom-Json
  if($marker.build_id -cne $data.instance_id -or $marker.workspace -cne $child){throw 'ownership'}
- $iso=Join-Path $child 'install.iso';$source=Join-Path $child 'source.vhdx'
+ $iso=Join-Path $child 'install.iso';$base=Join-Path $child 'base.vhdx'
  foreach($path in @($child,$iso)){if((Get-Item -Force -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'link'}}
  if($data.mode -eq 'media'){
   $step=20
@@ -33,13 +30,13 @@ try{
   if($volumes.Count -ne 1 -or $volumes[0].DriveLetter){throw 'media volume'}
   Emit-Result @{volume=$volumes[0].Path};exit 0
  }
- if((Get-Item -Force -LiteralPath $source).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'base link'}
+ if((Get-Item -Force -LiteralPath $base).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'base link'}
  $step=30
  if($data.mode -eq 'layout'){
-  if((Get-DiskImage -ImagePath $source).Attached){throw 'already attached'}
-  $null=Mount-DiskImage -ImagePath $source -Access ReadWrite -NoDriveLetter -PassThru
+  if((Get-DiskImage -ImagePath $base).Attached){throw 'already attached'}
+  $null=Mount-DiskImage -ImagePath $base -Access ReadWrite -NoDriveLetter -PassThru
  }
- $image=Get-DiskImage -ImagePath $source
+ $image=Get-DiskImage -ImagePath $base
  $disks=@($image|Get-Disk)
  if(!$image.Attached -or $disks.Count -ne 1){throw 'attachment identity'}
  $disk=$disks[0]
@@ -47,7 +44,7 @@ try{
  # path returned by the attached virtual disk. Never enumerate/select disk 0.
  if($image.DevicePath -ine ('\\.\PhysicalDrive'+$disk.Number)){throw 'physical identity'}
  $backing=Get-DiskImage -DevicePath $image.DevicePath
- if($backing.ImagePath -ine $source){throw 'backing path identity'}
+ if($backing.ImagePath -ine $base){throw 'backing path identity'}
  $located=@(Get-Disk -Number $disk.Number)
  if($located.Count -ne 1 -or $located[0].Path -ine $disk.Path){throw 'Storage identity'}
  $win=Join-Path $child 'base-windows';$esp=Join-Path $child 'base-esp'
@@ -119,7 +116,7 @@ try{
   $dism=Join-Path $env:SystemRoot 'System32\dism.exe'
   $dismArgs=@('/Apply-Image',('/ImageFile:'+$install),('/Index:'+$data.index),('/ApplyDir:'+$win),'/CheckIntegrity',('/LogPath:'+(Join-Path $child 'apply.log')))
   if($data.kind -eq 'swm'){$dismArgs+=('/SWMFile:'+(Join-Path $data.volume 'sources\install*.swm'))}
-  if((Invoke-ImageTool $dism $dismArgs) -ne 0){throw 'apply failed'}
+  if((Invoke-ImageTool $dism $dismArgs) -ne 0){Emit-Result $script:nativeFailure;throw 'apply failed'}
   $v=(Get-Item -LiteralPath $dism).VersionInfo
   Emit-Result @{dism_version=('{0}.{1}.{2}.{3}' -f $v.FileMajorPart,$v.FileMinorPart,$v.FileBuildPart,$v.FilePrivatePart)};exit 0
  }
@@ -152,9 +149,9 @@ try{
   $step=70
   $null=Remove-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $wp[0].PartitionNumber -AccessPath ($win+'\')
   $null=Remove-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $ep[0].PartitionNumber -AccessPath ($esp+'\')
-  $null=Dismount-DiskImage -ImagePath $source
+  $null=Dismount-DiskImage -ImagePath $base
   $null=Dismount-DiskImage -ImagePath $iso
-  if((Get-DiskImage -ImagePath $source).Attached -or (Get-DiskImage -ImagePath $iso).Attached){throw 'detach incomplete'}
+  if((Get-DiskImage -ImagePath $base).Attached -or (Get-DiskImage -ImagePath $iso).Attached){throw 'detach incomplete'}
   Emit-Result @{};exit 0
  }
  throw 'unknown mode'

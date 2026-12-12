@@ -32,7 +32,7 @@ const storageFixturePS = `
   }
  }
  function Get-DiskImage {param($ImagePath,$DevicePath)
-  $source=Join-Path $fixture.workspace 'source.vhdx'
+  $source=Join-Path $fixture.workspace 'base.vhdx'
   if($DevicePath){if($fixture.refuse -eq 'backing'){$source=Join-Path $fixture.workspace 'foreign.vhdx'};return [pscustomobject]@{ImagePath=$source}}
   $attached=$state.base_attached;if($ImagePath.EndsWith('install.iso')){$attached=$state.iso_attached};if($ImagePath.EndsWith('disk.vhdx')){$attached=$state.child_attached}
   $device='\\.\PhysicalDrive123';if($fixture.refuse -eq 'device'){$device='\\.\PhysicalDrive124'}
@@ -103,7 +103,7 @@ const storageFixturePS = `
  }
  function Dismount-DiskImage {param($ImagePath)
   if($ImagePath.EndsWith('install.iso')){Trace 'detach_iso';$state.iso_attached=$false}
-  elseif($ImagePath.EndsWith('source.vhdx')){Trace 'detach_base';$state.base_attached=$false}
+  elseif($ImagePath.EndsWith('base.vhdx')){Trace 'detach_base';$state.base_attached=$false}
   else{Trace 'detach_child';$state.child_attached=$false};Save-Fixture
  }
  function Get-Volume {param($Partition)
@@ -159,7 +159,7 @@ func newStorageFixture(t *testing.T, mode string) *storageFixture {
 	if e := os.Mkdir(workspace, 0700); e != nil {
 		t.Fatal(e)
 	}
-	for _, name := range []string{"install.iso", "source.vhdx", "disk.vhdx"} {
+	for _, name := range []string{"install.iso", "base.vhdx", "disk.vhdx"} {
 		if e := os.WriteFile(filepath.Join(workspace, name), nil, 0600); e != nil {
 			t.Fatal(e)
 		}
@@ -215,7 +215,7 @@ func (f *storageFixture) run(script string, data map[string]string) ([]byte, err
 	}
 	data["fixture"] = f.optionsPath
 	b, _ := json.Marshal(data)
-	return executeHost(f.t.Context(), path, b, true)
+	return executeHost(f.t.Context(), path, b)
 }
 func (f *storageFixture) trace() []string {
 	f.t.Helper()

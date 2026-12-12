@@ -41,7 +41,7 @@ func labWriteFrame(w io.Writer, kind byte, p []byte) error {
 
 func TestAgentLiveChecksUseOnlyFixedAgentCommands(t *testing.T) {
 	var calls []string
-	good := guestagent.InstallationFacts{AutologonAccountMatches: true, TaskUser: true, TaskHighest: true, TaskInteractive: true, TaskAction: true, TaskPriority: 4, OwnerTrusted: true, ACLProtected: true, ACLExpected: true, RunnerTask: validTaskFixture()}
+	good := guestagent.InstallationFacts{AutologonAccountMatches: true, AgentTask: validTaskFixture(), OwnerTrusted: true, ACLProtected: true, ACLExpected: true, RunnerTask: validTaskFixture()}
 	dial := func(context.Context) (net.Conn, error) {
 		host, guest := net.Pipe()
 		go func() {
@@ -71,7 +71,7 @@ func TestAgentLiveChecksUseOnlyFixedAgentCommands(t *testing.T) {
 			case "lab-status":
 				result = winrunner.LabProbeFacts{Alive: true, GrandchildAlive: true, InJob: "unknown", AgentInImmediateJob: "false", User: true, Elevated: true, Console: true, Desktop: true, NormalPriority: true, GrandchildNormalPriority: true, PID: 1, Creation: 2, ChildPID: 3, ChildCreation: 4}
 			case "lab-runner-run":
-				result = winrunner.LabRunnerRunFacts{FilteredToken: true, AgentQueryAccepted: true, RunnerQueryRefused: true, FilteredRefused: true, ElevatedAccepted: true}
+				result = winrunner.LabRunnerRunFacts{FilteredToken: true, FolderQueryAccepted: true, AgentQueryRefused: true, AgentRunRefused: true, RunnerQueryRefused: true, RunnerRunRefused: true, ElevatedAccepted: true}
 			case "lab-task-cycle", "lab-agent-cycle":
 				result = map[string]any{"scheduled": true, "id": "fixture-id"}
 			case "lab-task-result", "lab-agent-result":

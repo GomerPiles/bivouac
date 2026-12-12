@@ -74,6 +74,9 @@ func RunWithStderr(ctx context.Context, dial Dialer, argv []string, stdin io.Rea
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			if errors.Is(err, errFrame) {
+				return errFrame
+			}
 			return fmt.Errorf("%w: %v", ErrUnavailable, err) //nolint:errorlint // Transport detail only.
 		}
 		switch kind {

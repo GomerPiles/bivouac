@@ -14,10 +14,15 @@ func inspectOwned(ctx context.Context, c Config, r *record, setup bool, run func
 	if setup {
 		data["mode"] = "setup"
 	}
-	b, runErr := run(ctx, runnerCheck+"\n"+(videoFacts+offlineFiles)+"\n"+inspectDisk, data, true)
+	b, runErr := run(ctx, runnerCheck+"\n"+offlineFiles+"\n"+inspectDisk, data, true)
 	var facts Inspection
 	if len(b) == 0 || json.Unmarshal(b, &facts) != nil {
 		return nil, errors.Join(runErr, errors.New("invalid bounded inspection result"))
+	}
+	for _, failure := range []*nativeFailure{facts.GuestSetupNative, facts.GuestSetupFailureShutdown} {
+		if failure != nil {
+			failure.Excerpt = publicNativeExcerpt(failure.Excerpt)
+		}
 	}
 	return &facts, runErr
 }

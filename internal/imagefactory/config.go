@@ -39,10 +39,16 @@ type Config struct {
 	RenderProbe    PinnedFile `json:"render_probe"`
 	Drivers        []string   `json:"drivers"`
 	ImageRoot      string     `json:"image_root"`
+	Defender       string     `json:"defender"`
 	TimeoutSeconds int        `json:"timeout_seconds"`
 	// RetainFailed comes from the command line only (--retain-failed).
 	RetainFailed bool `json:"-"`
 }
+
+const (
+	defenderExclusions = "exclusions"
+	defenderTamper     = "exclusions-tamper"
+)
 
 // DecodeConfig rejects unknown fields and trailing input without returning
 // decoder errors, which can contain arbitrary input text.
@@ -70,7 +76,12 @@ func DecodeConfig(r io.Reader) (Config, error) {
 		c.MemoryMB = 8192
 	}
 	if c.TimeoutSeconds == 0 {
-		c.TimeoutSeconds = 900
+		// HCS start and the setup phase budgets in setup_windows.go sum to
+		// 1680 s; the default keeps two minutes of margin.
+		c.TimeoutSeconds = 1800
+	}
+	if c.Defender == "" {
+		c.Defender = defenderTamper
 	}
 	return c, c.Validate()
 }
@@ -118,6 +129,9 @@ func (c Config) Validate() error {
 	if !safeUser(c.GuestUser) || !mediaIdentifier(c.EditionID, 64) || c.ImageIndex > 128 || c.DiskGB < 64 || c.DiskGB > 256 {
 		return errors.New("invalid user, edition, image index or disk size (64-256 GiB)")
 	}
+	if c.Defender != defenderExclusions && c.Defender != defenderTamper {
+		return errors.New("defender must be exclusions or exclusions-tamper")
+	}
 	if c.CPU < 1 || c.CPU > 4 || c.MemoryMB < 1024 || c.MemoryMB > 8192 || c.TimeoutSeconds < 300 || c.TimeoutSeconds > 3600 {
 		return errors.New("image build requires 1-4 CPU, 1024-8192 MiB and a 300-3600 second timeout")
 	}
@@ -164,72 +178,42 @@ func GuestName(id string) (string, error) {
 func hashBytes(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
 type Inspection struct {
-	FailureStep           uint32                   `json:"failure_step"`
-	SystemHiveError       uint32                   `json:"system_hive_error"`
-	SoftwareHiveError     uint32                   `json:"software_hive_error"`
-	SystemSetupInProgress uint32                   `json:"system_setup_in_progress"`
-	OOBEInProgress        uint32                   `json:"oobe_in_progress"`
-	SetupPhase            uint32                   `json:"setup_phase"`
-	ImageStateKind        string                   `json:"image_state_kind"`
-	UnattendPointerKind   string                   `json:"unattend_pointer_kind"`
-	AnswerDirectoryEmpty  bool                     `json:"answer_directory_empty"`
-	PantherAnswerPresent  bool                     `json:"panther_answer_present"`
-	PantherAnswer         *AnswerFacts             `json:"panther_answer,omitempty"`
-	AgentPresent          bool                     `json:"agent_present"`
-	AgentSHA256           string                   `json:"agent_sha256,omitempty"`
-	AgentTaskPresent      bool                     `json:"agent_task_present"`
-	RunnerTaskPresent     bool                     `json:"runner_task_present"`
-	VDDPresent            *bool                    `json:"vdd_present,omitempty"`
-	RunnerState           string                   `json:"runner_state"`
-	RunnerResidue         map[string]RunnerResidue `json:"runner_residue"`
-	RunnerVersion         string                   `json:"runner_version,omitempty"`
-	BivouacPresent        bool                     `json:"bivouac_present"`
-	BivouacSubdirectories []string                 `json:"bivouac_subdirectories"`
-	GuestStatePresent     bool                     `json:"guest_state_present"`
-	SAMHiveError          uint32                   `json:"sam_hive_error"`
-	GuestUserExists       *bool                    `json:"guest_user_exists"`
-	GuestSetupStep        uint32                   `json:"guest_setup_step"`
-	GuestSetupFailed      bool                     `json:"guest_setup_failed"`
-	GuestSetupVideo       *SetupVideoStatus        `json:"guest_setup_video,omitempty"`
+	FailureStep               uint32                   `json:"failure_step"`
+	SystemHiveError           uint32                   `json:"system_hive_error"`
+	SoftwareHiveError         uint32                   `json:"software_hive_error"`
+	SystemSetupInProgress     uint32                   `json:"system_setup_in_progress"`
+	OOBEInProgress            uint32                   `json:"oobe_in_progress"`
+	SetupPhase                uint32                   `json:"setup_phase"`
+	ImageStateKind            string                   `json:"image_state_kind"`
+	UnattendPointerKind       string                   `json:"unattend_pointer_kind"`
+	AnswerDirectoryEmpty      bool                     `json:"answer_directory_empty"`
+	PantherAnswerPresent      bool                     `json:"panther_answer_present"`
+	PantherAnswer             *AnswerFacts             `json:"panther_answer,omitempty"`
+	AgentPresent              bool                     `json:"agent_present"`
+	AgentSHA256               string                   `json:"agent_sha256,omitempty"`
+	AgentTaskPresent          bool                     `json:"agent_task_present"`
+	RunnerTaskPresent         bool                     `json:"runner_task_present"`
+	RunnerState               string                   `json:"runner_state"`
+	RunnerResidue             map[string]RunnerResidue `json:"runner_residue"`
+	RunnerVersion             string                   `json:"runner_version,omitempty"`
+	BivouacPresent            bool                     `json:"bivouac_present"`
+	BivouacSubdirectories     []string                 `json:"bivouac_subdirectories"`
+	GuestStatePresent         bool                     `json:"guest_state_present"`
+	SAMHiveError              uint32                   `json:"sam_hive_error"`
+	GuestUserExists           *bool                    `json:"guest_user_exists"`
+	GuestSetupPhase           string                   `json:"guest_setup_phase,omitempty"`
+	GuestSetupNative          *nativeFailure           `json:"guest_setup_native,omitempty"`
+	GuestSetupFailureShutdown *nativeFailure           `json:"guest_setup_failure_shutdown,omitempty"`
+	GuestSetupStep            uint32                   `json:"guest_setup_step"`
+	GuestSetupFailed          bool                     `json:"guest_setup_failed"`
+	GuestSetupVideo           *SetupVideoStatus        `json:"guest_setup_video,omitempty"`
 }
 
 // SetupVideoStatus contains only bounded numeric diagnostics, never device IDs.
 type SetupVideoStatus struct {
-	SpecializeBefore *SetupVideoSnapshot `json:"specialize_before,omitempty"`
-	SpecializeAfter  *SetupVideoSnapshot `json:"specialize_after,omitempty"`
-	FirstLogon       *SetupVideoSnapshot `json:"first_logon,omitempty"`
-	SpecializeEnable *SetupVideoEnable   `json:"specialize_enable,omitempty"`
-	FirstLogonEnable *SetupVideoEnable   `json:"first_logon_enable,omitempty"`
-}
-
-type SetupVideoSnapshot struct {
-	NodeCount uint32           `json:"node_count"`
-	Nodes     []SetupVideoNode `json:"nodes"`
-}
-
-type SetupVideoNode struct {
-	Present              uint32 `json:"present"`
-	ProblemCode          uint32 `json:"problem_code"`
-	DevNodeStatus        uint32 `json:"devnode_status"`
-	ConfigFlagsPresent   uint32 `json:"config_flags_present"`
-	ConfigFlags          uint32 `json:"config_flags"`
-	CSConfigFlagsPresent uint32 `json:"csconfig_flags_present"`
-	CSConfigFlags        uint32 `json:"csconfig_flags"`
-}
-
-type SetupVideoEnable struct {
-	Returned uint32              `json:"returned"`
-	Attempts []SetupVideoAttempt `json:"attempts"`
-}
-
-type SetupVideoAttempt struct {
-	NodeIndex         uint32 `json:"node_index"`
-	FlagsCleared      uint32 `json:"flags_cleared"`
-	PnPUtilStarted    uint32 `json:"pnputil_started"`
-	PnPUtilExitCode   uint32 `json:"pnputil_exit_code"`
-	FallbackAttempted uint32 `json:"fallback_attempted"`
-	FallbackSucceeded uint32 `json:"fallback_succeeded"`
-	Returned          uint32 `json:"returned"`
+	NodeCount   uint32 `json:"node_count"`
+	ProblemCode uint32 `json:"problem_code"`
+	Started     bool   `json:"started"`
 }
 
 // AnswerFacts contains only predicates, never answer-file values or commands.
@@ -281,31 +265,38 @@ type Driver struct {
 
 // Manifest deliberately has no credential or private setup fields.
 type Manifest struct {
-	AutologonAccountMatches bool                 `json:"autologon_account_matches"`
-	AgentTask               guestagent.TaskFacts `json:"agent_task"`
-	RunnerTask              guestagent.TaskFacts `json:"runner_task"`
-	PreventDeviceEncryption bool                 `json:"prevent_device_encryption"`
-	Topology                *windesktop.Topology `json:"topology,omitempty"`
-	AgentSHA256             string               `json:"agent_sha256"`
-	WindowsContract         int                  `json:"windows_contract"`
-	BuildID                 string               `json:"build_id"`
-	GuestName               string               `json:"guest_name"`
-	GuestUser               string               `json:"guest_user"`
-	Media                   MediaRecord          `json:"media"`
-	Security                GuestSecurity        `json:"security"`
-	Output                  string               `json:"output"`
-	Size                    int64                `json:"size"`
-	SHA256                  string               `json:"sha256"`
-	ProbeSHA256             string               `json:"probe_sha256"`
-	ValidationSHA256        string               `json:"validation_sha256"`
-	AutologonSHA256         string               `json:"autologon_sha256"`
-	Assets                  map[string]string    `json:"assets"`
-	RunnerVersion           string               `json:"runner_version,omitempty"`
-	Drivers                 []Driver             `json:"drivers"`
-	Revision                string               `json:"vcs_revision"`
-	Started                 time.Time            `json:"started"`
-	Ended                   time.Time            `json:"ended"`
-	PhaseMS                 map[string]int64     `json:"phase_ms"`
+	AutologonAccountMatches      bool                 `json:"autologon_account_matches"`
+	AgentTask                    guestagent.TaskFacts `json:"agent_task"`
+	RunnerTask                   guestagent.TaskFacts `json:"runner_task"`
+	PreventDeviceEncryption      bool                 `json:"prevent_device_encryption"`
+	Topology                     *windesktop.Topology `json:"topology,omitempty"`
+	AgentSHA256                  string               `json:"agent_sha256"`
+	WindowsContract              int                  `json:"windows_contract"`
+	BuildID                      string               `json:"build_id"`
+	GuestName                    string               `json:"guest_name"`
+	GuestUser                    string               `json:"guest_user"`
+	Media                        MediaRecord          `json:"media"`
+	Security                     GuestSecurity        `json:"security"`
+	Output                       string               `json:"output"`
+	Size                         int64                `json:"size"`
+	SHA256                       string               `json:"sha256"`
+	ProbeSHA256                  string               `json:"probe_sha256"`
+	ValidationSHA256             string               `json:"validation_sha256"`
+	AutologonSHA256              string               `json:"autologon_sha256"`
+	Assets                       map[string]string    `json:"assets"`
+	RunnerVersion                string               `json:"runner_version"`
+	SSHServerAbsent              bool                 `json:"ssh_server_absent"`
+	Drivers                      []Driver             `json:"drivers"`
+	Revision                     string               `json:"vcs_revision"`
+	Started                      time.Time            `json:"started"`
+	Ended                        time.Time            `json:"ended"`
+	PhaseMS                      map[string]int64     `json:"phase_ms"`
+	Defender                     string               `json:"defender"`
+	OfflineTamperWritten         bool                 `json:"offline_tamper_written"`
+	OfflineTamperFeaturesCreated bool                 `json:"offline_tamper_features_created"`
+	TamperReenabledAfterSettle   *bool                `json:"tamper_reenabled_after_settle,omitempty"`
+	Policy                       *policyObservation   `json:"policy,omitempty"`
+	Quiescence                   *policyObservation   `json:"quiescence,omitempty"`
 }
 
 // cleanupOwned makes absence the barrier before detaching or removing storage.

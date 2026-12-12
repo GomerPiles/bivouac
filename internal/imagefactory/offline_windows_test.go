@@ -127,18 +127,13 @@ func TestAgentImageScripts(t *testing.T) {
 			t.Fatal("offline plan missing", token)
 		}
 	}
-	for _, token := range []string{"-LogonType Interactive -RunLevel Highest", "-AtLogOn -User $user", "-Priority 4", "-RestartCount 3", "-ExecutionTimeLimit ([TimeSpan]::Zero)", "-Execute $agent", "guest-agent --user ", "Start-ScheduledTask -TaskName 'bivouac-guest-agent'", "'/restart-device'"} {
+	for _, token := range []string{"Start-ScheduledTask -TaskName 'bivouac-guest-agent'", "'/restart-device'"} {
 		if !strings.Contains(guestSetup, token) {
 			t.Fatal("agent setup missing", token)
 		}
 	}
-	for _, token := range []string{"Remove-FixedService 'AppSandboxAgent'", "Remove-FixedService 'sshd'", "@('/x',$key.PSChildName", "Remove-BoundedTree 'C:\\ProgramData\\ssh'", "bivouac-hcs-ssh-hostkeys"} {
-		if !strings.Contains(guestSpecialize, token) {
-			t.Fatal("specialize removal missing", token)
-		}
-	}
 	for _, script := range []string{guestValidate, imageSanitize, validateEntry, sanitizeEntry} {
-		for _, token := range []string{"ssh", "appsandbox-agent", "gpu_query"} {
+		for _, token := range []string{"remove-windowscapability", "gpu_query"} {
 			if strings.Contains(strings.ToLower(script), token) {
 				t.Fatal("legacy operation remains", token)
 			}

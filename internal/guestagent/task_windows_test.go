@@ -30,7 +30,7 @@ func TestTaskSchemaDefaults(t *testing.T) {
 	}
 }
 
-func TestRunnerTaskSecuritySeparateFromRuntimeDefinition(t *testing.T) {
+func TestTaskSecuritySeparateFromRuntimeDefinition(t *testing.T) {
 	const principal = "S-1-5-21-1-2-3-1001"
 	good := "O:BAD:(A;;FA;;;SY)(A;;FA;;;BA)"
 	// The root task folder's inherited entries, as a live guest stored them.
@@ -45,67 +45,66 @@ func TestRunnerTaskSecuritySeparateFromRuntimeDefinition(t *testing.T) {
 		rooted + "(A;ID;FRFX;;;AU)", strings.ReplaceAll(rooted, "(A;ID;FA;;;BA)", "(A;CIID;FA;;;BA)"), strings.ReplaceAll(good, "(A;;FA;;;BA)", "(A;OI;FA;;;BA)"),
 		strings.ReplaceAll(good, "(A;;FA;;;BA)", "(A;IO;FA;;;BA)"), good + "(D;;FA;;;BU)", good + "(OA;;FA;bf967aba-0de6-11d0-a285-00aa003049e2;;BU)",
 		"O:BA", "O:BAD:", many} {
-		if runnerTaskSecurity(text) != accepted[text] {
-			t.Fatal("unexpected installation DACL decision", text)
-		}
-		raw := strings.ReplaceAll(runnerTaskXML, good, text)
-		f, err := taskFacts([]byte(raw), WindowsRunnerTaskName, "imageuser", "S-1-5-21-1-2-3-1001", func(string) string { return "" })
-		if err != nil || !f.ValidDefinition() || f.TaskSecurity {
-			t.Fatal("runtime definition inspected the descriptor")
+		for name, fixture := range map[string]string{WindowsTaskName: agentTaskXML, WindowsRunnerTaskName: runnerTaskXML} {
+			raw := strings.ReplaceAll(fixture, good, text)
+			f, err := taskFacts([]byte(raw), name, "imageuser", taskTestSID, taskTestResolve)
+			if err != nil || !f.ValidDefinition() || f.TaskSecurity {
+				t.Fatal("runtime definition inspected the descriptor", name)
+			}
+			if taskRegistrationFacts(f, "5\r\n"+text, taskTestSID).Valid() != accepted[text] {
+				t.Fatal("unexpected installation DACL decision", name, text)
+			}
+			if taskRegistrationFacts(f, "3\r\n"+text, taskTestSID).Valid() || taskRegistrationFacts(f, text, taskTestSID).Valid() {
+				t.Fatal("registration without service-account proof admitted", name)
+			}
 		}
 	}
 }
 
 func TestInspectReportsEachTaskOnQueryFailure(t *testing.T) {
-	good := TaskFacts{TaskUser: true, TaskHighest: true, TaskInteractive: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}
-	for _, failed := range []string{WindowsTaskName, WindowsRunnerTaskName, "descriptor"} {
-		var calls []string
-		f := inspectTaskFacts("agent-sid", func(name string) (TaskFacts, error) {
-			calls = append(calls, name)
-			if name == failed {
-				return TaskFacts{}, errors.New("private query failure")
+	good := TaskFacts{TaskSystem: true, TaskHighest: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}
+	for _, failed := range []string{WindowsTaskName, WindowsRunnerTaskName} {
+		for _, descriptor := range []bool{false, true} {
+			var calls []string
+			f := inspectTaskFacts("agent-sid", func(name string) (TaskFacts, error) {
+				calls = append(calls, name)
+				if name == failed {
+					if descriptor {
+						return good, errors.New("private descriptor failure")
+					}
+					return TaskFacts{}, errors.New("private query failure")
+				}
+				return good, nil
+			}, func() (string, error) { return "agent-sid", nil })
+			f.OwnerTrusted, f.ACLProtected, f.ACLExpected = true, true, true
+			if len(calls) != 2 || f.Valid() {
+				t.Fatal("failed task query was hidden")
 			}
-			if failed == "descriptor" && name == WindowsRunnerTaskName {
-				return good, errors.New("private descriptor failure")
+			bad, other := f.AgentTask, f.RunnerTask
+			if failed == WindowsRunnerTaskName {
+				bad, other = other, bad
 			}
-			return good, nil
-		}, func() (string, error) { return "agent-sid", nil })
-		if len(calls) != 2 || f.Valid() {
-			t.Fatal("failed task query was hidden")
-		}
-		if failed == WindowsTaskName {
-			if f.TaskUser || !f.RunnerTask.Valid() {
-				t.Fatal("runner facts lost")
+			if bad.TaskSecurity || bad.ValidDefinition() != descriptor || !other.Valid() {
+				t.Fatal("task definition or descriptor result differs", failed, descriptor)
 			}
-		} else if !f.TaskUser || f.RunnerTask.TaskSecurity {
-			t.Fatal("agent facts lost or failed runner accepted")
-		}
-		if failed == "descriptor" && !f.RunnerTask.ValidDefinition() {
-			t.Fatal("structural facts lost after DACL failure")
 		}
 	}
 }
 
 func TestInstallationAutologonAccountAgreement(t *testing.T) {
-	good := TaskFacts{TaskUser: true, TaskHighest: true, TaskInteractive: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}
-	for _, mode := range []string{"matching", "Winlogon mismatch", "runner mismatch", "Winlogon unavailable", "empty Winlogon", "empty token"} {
+	good := TaskFacts{TaskSystem: true, TaskHighest: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}
+	for _, mode := range []string{"matching", "Winlogon mismatch", "Winlogon unavailable", "empty Winlogon", "empty token"} {
 		t.Run(mode, func(t *testing.T) {
 			token, autologon := "agent-sid", "agent-sid"
-			runner := good
 			switch mode {
 			case "Winlogon mismatch":
 				autologon = "another-sid"
-			case "runner mismatch":
-				runner.TaskUser = false
 			case "empty Winlogon":
 				autologon = ""
 			case "empty token":
 				token = ""
 			}
 			f := inspectTaskFacts(token, func(name string) (TaskFacts, error) {
-				if name == WindowsRunnerTaskName {
-					return runner, nil
-				}
 				return good, nil
 			}, func() (string, error) {
 				if mode == "Winlogon unavailable" {
@@ -135,17 +134,21 @@ func TestInstallationAutologonAccountAgreement(t *testing.T) {
 	}
 }
 
-const runnerTaskXML = `<Task><RegistrationInfo><SecurityDescriptor>O:BAD:(A;;FA;;;SY)(A;;FA;;;BA)</SecurityDescriptor></RegistrationInfo><Triggers/><Principals><Principal><UserId>S-1-5-21-1-2-3-1001</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals><Settings><Priority>4</Priority><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><RunOnlyIfIdle>false</RunOnlyIfIdle><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries></Settings><Actions><Exec><Command>C:\Program Files\Bivouac\bivouac.exe</Command><Arguments>guest windows detached</Arguments><WorkingDirectory>C:\ProgramData\Bivouac\Guest</WorkingDirectory></Exec></Actions></Task>`
+const runnerTaskXML = `<Task>
+<RegistrationInfo><SecurityDescriptor>O:BAD:(A;;FA;;;SY)(A;;FA;;;BA)</SecurityDescriptor></RegistrationInfo>
+<Triggers/><Principals><Principal><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+<Settings><Priority>4</Priority><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><RunOnlyIfIdle>false</RunOnlyIfIdle><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries></Settings>
+<Actions><Exec><Command>C:\Program Files\Bivouac\bivouac.exe</Command><Arguments>guest-launch runner</Arguments><WorkingDirectory>C:\ProgramData\Bivouac\Guest</WorkingDirectory></Exec></Actions></Task>`
 
 func TestRunnerTaskDefinitionRefusals(t *testing.T) {
 	tests := map[string][2]string{
-		"principal":   {"S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1002"},
-		"interactive": {"InteractiveToken", "Password"}, "highest": {"HighestAvailable", "LeastPrivilege"},
+		"principal":   {localSystemSID, taskTestSID},
+		"interactive": {"</Principal>", "<LogonType>InteractiveToken</LogonType></Principal>"}, "highest": {"HighestAvailable", "LeastPrivilege"},
 		"priority": {"<Priority>4", "<Priority>7"}, "time": {"PT0S", "PT72H"}, "instances": {"IgnoreNew", "Parallel"},
 		"demand": {"<AllowStartOnDemand>true", "<AllowStartOnDemand>false"}, "enabled": {"<Enabled>true", "<Enabled>false"},
 		"idle": {"<RunOnlyIfIdle>false", "<RunOnlyIfIdle>true"}, "network": {"<RunOnlyIfNetworkAvailable>false", "<RunOnlyIfNetworkAvailable>true"},
 		"battery start": {"<DisallowStartIfOnBatteries>false", "<DisallowStartIfOnBatteries>true"}, "battery stop": {"<StopIfGoingOnBatteries>false", "<StopIfGoingOnBatteries>true"},
-		"path": {"C:\\Program Files\\Bivouac\\bivouac.exe", "C:\\other.exe"}, "argv": {"guest windows detached", "guest windows listener"},
+		"path": {WindowsPath, `C:\other.exe`}, "argv": {"guest-launch runner", "guest windows detached"},
 		"working directory":  {"C:\\ProgramData\\Bivouac\\Guest", "C:\\Elsewhere"},
 		"trigger":            {"<Triggers/>", "<Triggers><LogonTrigger/></Triggers>"},
 		"duplicate triggers": {"<Triggers/>", "<Triggers/><Triggers/>"},
@@ -156,15 +159,10 @@ func TestRunnerTaskDefinitionRefusals(t *testing.T) {
 		"duplicate section": {"</Task>", "<Settings/></Task>"},
 	}
 	check := func(raw string) bool {
-		f, err := taskFacts([]byte(raw), WindowsRunnerTaskName, "imageuser", "S-1-5-21-1-2-3-1001", func(name string) string {
-			if name == "imageuser" {
-				return "S-1-5-21-1-2-3-1001"
-			}
-			return ""
-		})
+		f, err := taskFacts([]byte(raw), WindowsRunnerTaskName, "", "", taskTestResolve)
 		return err == nil && f.ValidDefinition()
 	}
-	if !check(runnerTaskXML) || !check(strings.ReplaceAll(runnerTaskXML, "S-1-5-21-1-2-3-1001", "imageuser")) {
+	if !check(runnerTaskXML) || !check(strings.ReplaceAll(runnerTaskXML, localSystemSID, `NT AUTHORITY\SYSTEM`)) {
 		t.Fatal("valid runner task refused")
 	}
 	for name, change := range tests {

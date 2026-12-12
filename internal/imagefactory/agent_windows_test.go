@@ -13,8 +13,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GomerPiles/bivouac/internal/guestagent"
+)
+
+const (
+	fixtureAgentDisconnect = -1
+	fixtureAgentRefusal    = -2
 )
 
 func factoryFrame(r io.Reader) (byte, []byte, error) {
@@ -79,6 +85,10 @@ func fakeFactoryAgentFrames(respond func([]string, []byte) ([]byte, int), frameS
 				}
 			}
 			output, code := respond(request.Argv, input)
+			if code == fixtureAgentRefusal {
+				_ = sendFactoryFrame(guest, 'F', output)
+				return
+			}
 			var wire bytes.Buffer
 			for len(output) > 0 {
 				n := min(len(output), frameSize)
@@ -87,10 +97,14 @@ func fakeFactoryAgentFrames(respond func([]string, []byte) ([]byte, int), frameS
 				}
 				output = output[n:]
 			}
+			if code == fixtureAgentDisconnect {
+				_, _ = guest.Write(wire.Bytes())
+				return
+			}
 			if sendFactoryFrame(&wire, 'E', []byte("guest-private-output")) != nil {
 				return
 			}
-			status := binary.BigEndian.AppendUint32(nil, uint32(code)) // #nosec G115 -- small fixture exit codes.
+			status := binary.BigEndian.AppendUint32(nil, uint32(int32(code))) // #nosec G115 -- fixture signed Windows exit codes, encoded as two's complement.
 			if sendFactoryFrame(&wire, 'X', status) != nil {
 				return
 			}
@@ -113,8 +127,8 @@ func fakeFactoryAgentFrames(respond func([]string, []byte) ([]byte, int), frameS
 func answerInstallation(respond func([]string, []byte) ([]byte, int)) func([]string, []byte) ([]byte, int) {
 	return func(argv []string, input []byte) ([]byte, int) {
 		if slices.Equal(argv, []string{guestagent.WindowsPath, "guest-agent", "selftest", "inspect"}) {
-			task := guestagent.TaskFacts{TaskUser: true, TaskHighest: true, TaskInteractive: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}
-			b, _ := json.Marshal(guestagent.InstallationFacts{AutologonAccountMatches: true, TaskUser: true, TaskHighest: true, TaskInteractive: true, TaskAction: true, TaskPriority: 4, OwnerTrusted: true, ACLProtected: true, ACLExpected: true, RunnerTask: task})
+			task := guestagent.TaskFacts{TaskSystem: true, TaskHighest: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}
+			b, _ := json.Marshal(guestagent.InstallationFacts{AutologonAccountMatches: true, AgentTask: task, OwnerTrusted: true, ACLProtected: true, ACLExpected: true, RunnerTask: task})
 			return b, 0
 		}
 		return respond(argv, input)
@@ -123,7 +137,10 @@ func answerInstallation(respond func([]string, []byte) ([]byte, int)) func([]str
 
 func TestFactoryAgentConversation(t *testing.T) {
 	var stages []string
-	r := &record{Name: "bivouac-aaaaaaa", Manifest: Manifest{ProbeSHA256: strings.Repeat("a", 64), ValidationSHA256: strings.Repeat("b", 64), AutologonSHA256: strings.Repeat("c", 64)}}
+	r := &record{Name: "bivouac-aaaaaaa", Manifest: Manifest{ProbeSHA256: strings.Repeat("a", 64), ValidationSHA256: strings.Repeat("b", 64), AutologonSHA256: strings.Repeat("c", 64), Defender: defenderTamper, OfflineTamperWritten: true}}
+	first := setupCheckpoint{Phase: "firstlogon", Boot: fixtureFirstLogonBoot, SpecializeBoot: fixtureSpecializeBoot, Steps: map[string]int64{"specialize": 3, "firstlogon": 3}}
+	zero := uint32(0)
+	settled := setupCheckpoint{Phase: "settle-reboot", Boot: fixtureSettledBoot, SpecializeBoot: fixtureSpecializeBoot, RebootFrom: fixtureFirstLogonBoot, Reboots: 1, ServicingBefore: &zero, ServicingAfter: &zero}
 	dial := fakeFactoryAgent(func(argv []string, input []byte) ([]byte, int) {
 		if slices.Equal(argv, []string{guestagent.WindowsPath, "version"}) {
 			stages = append(stages, "proof")
@@ -131,7 +148,8 @@ func TestFactoryAgentConversation(t *testing.T) {
 		}
 		if slices.Equal(argv, []string{guestagent.WindowsPath, "guest-agent", "selftest", "inspect"}) {
 			stages = append(stages, "installation")
-			f := guestagent.InstallationFacts{AutologonAccountMatches: true, TaskUser: true, TaskHighest: true, TaskInteractive: true, TaskAction: true, TaskPriority: 4, OwnerTrusted: true, ACLProtected: true, ACLExpected: true, RunnerTask: guestagent.TaskFacts{TaskUser: true, TaskHighest: true, TaskInteractive: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}}
+			task := guestagent.TaskFacts{TaskSystem: true, TaskHighest: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}
+			f := guestagent.InstallationFacts{AutologonAccountMatches: true, AgentTask: task, OwnerTrusted: true, ACLProtected: true, ACLExpected: true, RunnerTask: task}
 			b, _ := json.Marshal(f)
 			return b, 0
 		}
@@ -147,15 +165,68 @@ func TestFactoryAgentConversation(t *testing.T) {
 			return nil, 18
 		}
 		switch {
+		case payload.Script == setupPolicyEntry || payload.Script == setupQuiescenceEntry:
+			action, _ := payload.Data["action"].(string)
+			stages = append(stages, action)
+			cp := first
+			facts := policyObservation{
+				Defender:   &defenderObservation{Requested: &defenderRequested{}, Effective: &defenderEffective{}, FixedVolumes: 1, Exclusions: []exclusionObservation{{RootListed: true, Excluded: true}}},
+				Background: &backgroundObservation{SearchStopped: true, SearchDisabled: true, HighPerformance: true, UTC: true},
+			}
+			protected, live := false, uint32(4)
+			if action == "quiescence" {
+				cp = settled
+				facts.Quiet = &quiescenceObservation{CacheBytes: 4096, FirstMS: 2300, WarmMS: 400}
+				protected, live = true, 5
+			}
+			facts.Defender.TamperProtected, facts.Defender.TamperDWORD = &protected, &live
+			if payload.Data["boot"] != cp.Boot || payload.Data["defender"] != defenderTamper || payload.Data["offline_tamper_written"] != true {
+				return nil, 40
+			}
+			cp.Phase, cp.Steps = action, map[string]int64{action: 1}
+			b, _ := json.Marshal(map[string]any{"checkpoint": cp, "facts": facts})
+			return b, 0
+		case payload.Script == setupEntry:
+			action, _ := payload.Data["action"].(string)
+			stages = append(stages, action)
+			switch action {
+			case "firstlogon":
+				b, _ := json.Marshal(first)
+				return b, 0
+			case "reboot":
+				return []byte("settle-reboot-scheduled"), 0
+			case "boot":
+				return []byte(fixtureSettledBoot), 0
+			case "settled":
+				if payload.Data["boot"] != fixtureSettledBoot {
+					return nil, 45
+				}
+				b, _ := json.Marshal(settled)
+				return b, 0
+			case "validated":
+				cp := settled
+				cp.Phase = "validate"
+				b, _ := json.Marshal(cp)
+				return b, 0
+			case "shutdown":
+				if payload.Data["boot"] != fixtureSettledBoot {
+					return nil, 40
+				}
+				return []byte("shutdown-scheduled"), 0
+			}
+			return nil, 18
 		case payload.Script == validateEntry:
 			stages = append(stages, "validate")
 			if payload.Data["require_setup"] != true || payload.Data["script_sha256"] != r.Manifest.ValidationSHA256 {
 				return nil, 14
 			}
-			return []byte(`{"secure_boot":true,"tpm_present":true,"tpm_ready":true,"guest_ready":true,"desktop_ready":true,"hardware_d3d11":true,"presented":true,"pixel_readback":true,"stage":7,"hresult":0,"vendor_id":4098,"device_id":1,"adapter_count":2,"hardware_adapter_count":1,"gpu_device_diagnostics_valid":true,"display_device_count":2,"virtual_render_device_count":1,"virtual_render_problem_code":0,"topology_valid":true,"active_display_count":1,"primary_display_count":1,"primary_width":1024,"primary_height":768,"virtual_equals_primary":true,"primary_adapter_kind":1,"vdd_node_count":0,"hyperv_video_enabled":true,"hyperv_video_started":true}`), 0
+			return []byte(`{"ssh_server_absent":true,"secure_boot":true,"tpm_present":true,"tpm_ready":true,"guest_ready":true,"desktop_ready":true,"hardware_d3d11":true,"presented":true,"pixel_readback":true,"stage":7,"hresult":0,"vendor_id":4098,"device_id":1,"adapter_count":2,"hardware_adapter_count":1,"gpu_device_diagnostics_valid":true,"display_device_count":2,"virtual_render_device_count":1,"virtual_render_problem_code":0,"topology_valid":true,"active_display_count":1,"primary_display_count":1,"primary_width":1024,"primary_height":768,"virtual_equals_primary":true,"primary_adapter_kind":1,"hyperv_video_enabled":true,"hyperv_video_started":true}`), 0
 		case payload.Script == sanitizeEntry:
 			stages = append(stages, "sanitize")
-			return []byte("sanitized-shutdown-scheduled"), 0
+			if payload.Data["boot"] != fixtureSettledBoot {
+				return nil, 40
+			}
+			return []byte("sanitized"), 0
 		case strings.Contains(payload.Script, "hcs-runner-check.ps1"):
 			stages = append(stages, "runner")
 			return []byte("2.300.0"), 0
@@ -163,19 +234,46 @@ func TestFactoryAgentConversation(t *testing.T) {
 			return nil, 18
 		}
 	})
-	if err := prepareGuestWithDial(t.Context(), testConfig(), r, dial); err != nil {
+	config := testConfig()
+	config.Defender = defenderTamper
+	session := guestSetupSession{record: r, config: config, dial: dial, bootStart: time.Now(), save: func() error { return nil }}
+	if err := session.prepare(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(stages, []string{"proof", "installation", "validate", "runner", "installation", "sanitize"}) || r.Manifest.Topology == nil || r.Manifest.RunnerVersion != "2.300.0" || !r.Manifest.AutologonAccountMatches {
+	wait := func(name string, budget time.Duration) func(context.Context) error {
+		return func(ctx context.Context) error {
+			stages = append(stages, name)
+			deadline, ok := ctx.Deadline()
+			if !ok || time.Until(deadline) > budget || time.Until(deadline) < budget-time.Second {
+				return errors.New("wrong shutdown stage deadline")
+			}
+			return nil
+		}
+	}
+	if err := session.shutdown(t.Context(), wait("exit", shutdownExitBudget), wait("absence", shutdownAbsentBudget)); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(stages, []string{"proof", "firstlogon", "policy", "reboot", "boot", "settled", "quiescence", "installation", "validate", "runner", "validated", "installation", "sanitize", "shutdown", "exit", "absence"}) || r.Phase != "shutdown" || r.Manifest.Topology == nil || r.Manifest.RunnerVersion != "2.300.0" || !r.Manifest.AutologonAccountMatches {
 		t.Fatal("wrong factory conversation")
+	}
+	if _, ok := r.Manifest.PhaseMS["policy"]; !ok {
+		t.Fatal("policy phase timing missing")
+	}
+	if _, ok := r.Manifest.PhaseMS["quiescence"]; !ok || r.Manifest.Quiescence.Quiet.WarmMS != 400 || r.Manifest.Policy.Defender.uncovered() != 0 {
+		t.Fatal("policy or quiescence facts missing")
+	}
+	before, after := r.Manifest.Policy.Defender, r.Manifest.Quiescence.Defender
+	reenabled := r.Manifest.TamperReenabledAfterSettle
+	if !r.Manifest.OfflineTamperWritten || *before.TamperProtected || !*after.TamperProtected || *before.TamperDWORD != 4 || *after.TamperDWORD != 5 || reenabled == nil || !*reenabled {
+		t.Fatal("offline receipt or live Tamper Protection transition was lost")
 	}
 }
 
 func TestFactoryInstallationRequiresAutologonAgreement(t *testing.T) {
-	goodTask := guestagent.TaskFacts{TaskUser: true, TaskHighest: true, TaskInteractive: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}
+	goodTask := guestagent.TaskFacts{TaskSystem: true, TaskHighest: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}
 	for _, mode := range []string{"matching", "mismatch", "missing"} {
 		t.Run(mode, func(t *testing.T) {
-			f := guestagent.InstallationFacts{TaskUser: true, TaskHighest: true, TaskInteractive: true, TaskAction: true, TaskPriority: 4, OwnerTrusted: true, ACLProtected: true, ACLExpected: true, RunnerTask: goodTask, AutologonAccountMatches: mode == "matching"}
+			f := guestagent.InstallationFacts{AgentTask: goodTask, OwnerTrusted: true, ACLProtected: true, ACLExpected: true, RunnerTask: goodTask, AutologonAccountMatches: mode == "matching"}
 			raw, _ := json.Marshal(f)
 			if mode == "missing" {
 				var fields map[string]any

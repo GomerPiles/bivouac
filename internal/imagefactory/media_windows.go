@@ -6,6 +6,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -73,7 +75,7 @@ func prepareMediaWith(ctx context.Context, c Config, r *record, mkdir func(strin
 	data["assets"] = assets
 	data["destination"] = filepath.Join(private, "setup.iso")
 	data["unattend"] = unattended(r.Name, c.GuestUser, password)
-	data["specialize"] = guestVideo + guestSpecialize + disableFirstLogonAnimation
+	data["specialize"] = setupJournal + guestSpecialize
 	data["agent"] = agent
 	data["agent_sha256"] = digest
 	driverPlan, err := encodeDriverPlan(r.Manifest.Drivers)
@@ -86,16 +88,27 @@ func prepareMediaWith(ctx context.Context, c Config, r *record, mkdir func(strin
 		r.hostError("setup_iso", err)
 		return fmt.Errorf("protected setup ISO creation failed: %w", err)
 	}
-	if _, err := run(ctx, offlineEncryption+offlinePayload+stageSetup, data, false); err != nil {
+	data["defender"] = c.Defender
+	r.Manifest.Defender = c.Defender
+	b, err := run(ctx, offlineEncryption+offlinePayload+stageSetup, data, true)
+	var result struct {
+		Written *bool  `json:"offline_tamper_written"`
+		Created *bool  `json:"offline_tamper_features_created"`
+		Failure uint32 `json:"failure"`
+	}
+	valid := json.Unmarshal(b, &result) == nil && result.Written != nil && result.Created != nil &&
+		(!*result.Written || c.Defender == defenderTamper) && (!*result.Created || *result.Written)
+	if valid {
+		r.Manifest.OfflineTamperWritten = *result.Written
+		r.Manifest.OfflineTamperFeaturesCreated = *result.Created
+	}
+	if err != nil {
 		r.hostError("stage_setup", err)
 		return fmt.Errorf("offline owned-child answer staging failed: %w", err)
+	}
+	if !valid || result.Failure != 0 {
+		return errors.New("invalid bounded offline staging result")
 	}
 	r.Manifest.PreventDeviceEncryption = true
 	return nil
 }
-
-const disableFirstLogonAnimation = `
-$policy='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
-if(!(Test-Path -LiteralPath $policy)){New-Item -Path $policy | Out-Null}
-New-ItemProperty -Path $policy -Name EnableFirstLogonAnimation -Value 0 -PropertyType DWord -Force | Out-Null
-`

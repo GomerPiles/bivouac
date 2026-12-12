@@ -12,44 +12,55 @@ import (
 	"github.com/GomerPiles/bivouac/internal/guestagent"
 )
 
-func TestRunnerTaskRegistrationXML(t *testing.T) {
-	start, end := strings.Index(guestSetup, "# Fixed XML"), strings.Index(guestSetup, "$step=60;")
-	if start < 0 || end <= start {
+func TestGuestTaskRegistrationXML(t *testing.T) {
+	start := strings.Index(guestSetup, "# Fixed XML")
+	registration := "Register-GuestTask 'bivouac-guest-runner' $runnerXml"
+	runnerCall := strings.Index(guestSetup, registration)
+	end := runnerCall + len(registration)
+	if start < 0 || runnerCall <= start {
 		t.Fatal("registration block unavailable")
 	}
-	// TASK_CREATE|TASK_DONT_ADD_PRINCIPAL_ACE with an interactive-token logon;
-	// the cmdlet would grant the principal read access, which lets it run.
-	if !strings.Contains(guestSetup, `RegisterTask('bivouac-guest-runner',$Xml,0x12,$null,$null,3,$null)`) || strings.Contains(guestSetup, "Register-ScheduledTask -TaskName 'bivouac-guest-runner'") {
-		t.Fatal("runner task registration may add a principal entry")
+	if !strings.Contains(guestSetup, `RegisterTask($Name,$Xml,0x12,'S-1-5-18',$null,5,$null)`) || strings.Contains(guestSetup, "Register-ScheduledTask") {
+		t.Fatal("wrong registration flags or logon type")
 	}
-	guardStart, guardEnd := strings.Index(guestSetup, "# Check both tasks"), strings.Index(guestSetup, "$principal=New-ScheduledTaskPrincipal")
-	runnerCall := strings.Index(guestSetup, "Register-RunnerTask $runnerXml")
-	if guardStart < 0 || guardEnd <= guardStart || guardEnd > strings.Index(guestSetup, "Register-ScheduledTask") || runnerCall < guardEnd {
+	guardStart := strings.Index(guestSetup, "# Check both tasks")
+	if guardStart < 0 || start <= guardStart {
 		t.Fatal("task prechecks do not precede both registrations")
 	}
 	for _, existing := range []string{"", "bivouac-guest-agent", "bivouac-guest-runner"} {
 		exists := existing != ""
 		input, _ := json.Marshal(map[string]string{"existing": existing})
-		script := `$ErrorActionPreference='Stop';$d=[Console]::In.ReadToEnd()|ConvertFrom-Json;$registered=$false;$refused=$false
+		script := `$ErrorActionPreference='Stop';$d=[Console]::In.ReadToEnd()|ConvertFrom-Json;$registered=@();$refused=$false;$user='imageuser'
 function Get-ScheduledTask {param($TaskName,$ErrorAction) if($TaskName -cnotin @('bivouac-guest-agent','bivouac-guest-runner')){throw 'wrong task'};if($d.existing -ceq $TaskName){[pscustomobject]@{State=3}}}
-function Register-RunnerTask {param($Xml)
+function Register-GuestTask {param($Name,$Xml)
  $x=[xml]$Xml;$t=$x.Task
- if($t.Triggers.ChildNodes.Count -ne 0 -or $t.Principals.Principal.Count -gt 1 -or $t.Principals.Principal.UserId -cne ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value) -or $t.Principals.Principal.LogonType -cne 'InteractiveToken' -or $t.Principals.Principal.RunLevel -cne 'HighestAvailable'){throw 'principal or trigger'}
- if($t.Actions.ChildNodes.Count -ne 1 -or $t.Actions.Exec.Command -cne 'C:\Program Files\Bivouac\bivouac.exe' -or $t.Actions.Exec.Arguments -cne 'guest windows detached' -or $t.Actions.Exec.WorkingDirectory -cne 'C:\ProgramData\Bivouac\Guest'){throw 'action'}
- if($t.Settings.Priority -cne '4' -or $t.Settings.ExecutionTimeLimit -cne 'PT0S' -or $t.Settings.MultipleInstancesPolicy -cne 'IgnoreNew' -or $null -ne $t.Settings.RestartOnFailure){throw 'settings'}
- foreach($name in @('DisallowStartIfOnBatteries','StopIfGoingOnBatteries','RunOnlyIfIdle','RunOnlyIfNetworkAvailable')){if($t.Settings.$name -cne 'false'){throw 'condition'}}
- foreach($name in @('AllowStartOnDemand','Enabled')){if($t.Settings.$name -cne 'true'){throw 'disabled'}}
+ if($t.Principals.Principal.Count -gt 1 -or $t.Principals.Principal.UserId -cne 'S-1-5-18' -or $null -ne $t.Principals.Principal.LogonType -or $t.Principals.Principal.RunLevel -cne 'HighestAvailable'){throw 'principal'}
+ if($t.Actions.ChildNodes.Count -ne 1 -or $t.Actions.Exec.Command -cne 'C:\Program Files\Bivouac\bivouac.exe'){throw 'action'}
+ if($t.Settings.Priority -cne '4' -or $t.Settings.ExecutionTimeLimit -cne 'PT0S' -or $t.Settings.MultipleInstancesPolicy -cne 'IgnoreNew'){throw 'settings'}
+ foreach($setting in @('DisallowStartIfOnBatteries','StopIfGoingOnBatteries')){if($t.Settings.$setting -cne 'false'){throw 'battery'}}
  if($t.RegistrationInfo.SecurityDescriptor -cne 'O:BAD:(A;;FA;;;SY)(A;;FA;;;BA)'){throw 'security'}
- $script:registered=$true
+ if($Name -ceq 'bivouac-guest-agent'){
+  if($t.Triggers.ChildNodes.Count -ne 1 -or $t.Triggers.LogonTrigger.UserId -cne $user -or $t.Actions.Exec.Arguments -cne ('guest-launch agent --user '+$user) -or $null -ne $t.Actions.Exec.WorkingDirectory){throw 'agent action or trigger'}
+  if($t.Settings.RestartOnFailure.Interval -cne 'PT1M' -or $t.Settings.RestartOnFailure.Count -cne '3'){throw 'restart'}
+ }elseif($Name -ceq 'bivouac-guest-runner'){
+  if($t.Triggers.ChildNodes.Count -ne 0 -or $t.Actions.Exec.Arguments -cne 'guest-launch runner' -or $t.Actions.Exec.WorkingDirectory -cne 'C:\ProgramData\Bivouac\Guest' -or $null -ne $t.Settings.RestartOnFailure){throw 'runner action or settings'}
+  foreach($setting in @('RunOnlyIfIdle','RunOnlyIfNetworkAvailable')){if($t.Settings.$setting -cne 'false'){throw 'condition'}}
+  foreach($setting in @('AllowStartOnDemand','Enabled')){if($t.Settings.$setting -cne 'true'){throw 'disabled'}}
+ }else{throw 'wrong task'}
+ $script:registered+=@($Name)
 }
 try{
-` + guestSetup[guardStart:guardEnd] + guestSetup[start:end] + `
+` + guestSetup[guardStart:end] + `
 }catch{$refused=$true}
 [Console]::Out.Write((@{registered=$registered;refused=$refused}|ConvertTo-Json -Compress))`
-		var facts struct{ Registered, Refused bool }
+		var facts struct {
+			Registered []string
+			Refused    bool
+		}
 		out := runTestPS(t, script, input)
-		if json.Unmarshal([]byte(out), &facts) != nil || facts.Registered == exists || facts.Refused != exists {
-			t.Fatal("registration or preexistence refusal differs")
+		if json.Unmarshal([]byte(out), &facts) != nil || facts.Refused != exists || (exists && len(facts.Registered) != 0) ||
+			(!exists && strings.Join(facts.Registered, ",") != "bivouac-guest-agent,bivouac-guest-runner") {
+			t.Fatal("registration or preexistence refusal differs", out)
 		}
 	}
 }
@@ -74,6 +85,15 @@ func TestRunnerTaskSanitation(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			localAppData := filepath.Join(root, "Profile")
+			cache := filepath.Join(localAppData, "Microsoft", "Windows", "PowerShell", "ModuleAnalysisCache")
+			if err := os.MkdirAll(filepath.Dir(cache), 0700); err != nil {
+				t.Fatal(err)
+			}
+			const savedCache = "fixture module analysis cache"
+			if err := os.WriteFile(cache, []byte(savedCache), 0600); err != nil {
+				t.Fatal(err)
+			}
 			for _, name := range []string{"launched", "launch-mode", "detached.claim", "cancelled", "jit", "lab-probe.json", "lab-grandchild.json", "lab-task-request.json", "lab-agent-request.json", "lab-task-complete.json", "lab-agent-complete.json"} {
 				if err := os.WriteFile(filepath.Join(guest, name), []byte("public fixture"), 0600); err != nil {
 					t.Fatal(err)
@@ -93,8 +113,11 @@ func TestRunnerTaskSanitation(t *testing.T) {
 			case "unknown":
 				state = 0
 			}
-			input, _ := json.Marshal(map[string]any{"guest": guest, "agent": agent, "state": state})
-			script := `$ErrorActionPreference='Stop';$d=[Console]::In.ReadToEnd()|ConvertFrom-Json;$refused=$false;$tasks=[Collections.Generic.List[string]]::new()
+			input, _ := json.Marshal(map[string]any{"guest": guest, "agent": agent, "state": state, "local_app_data": localAppData})
+			script := setupJournal + `
+$ErrorActionPreference='Stop';$d=[Console]::In.ReadToEnd()|ConvertFrom-Json;$refused=$false;$tasks=[Collections.Generic.List[string]]::new()
+$env:LOCALAPPDATA=$d.local_app_data
+$env:PSModuleAnalysisCachePath=$null
 function Get-ScheduledTask {param($TaskName,$ErrorAction) $tasks.Add($TaskName);[pscustomobject]@{State=$d.state}}
 function Assert-Ordinary {param($Path) if((Get-Item -LiteralPath $Path).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'link'}}
 try{
@@ -110,6 +133,9 @@ try{
 				t.Fatal("sanitation refusal differs")
 			}
 			if mode == "ready" {
+				if b, err := os.ReadFile(cache); err != nil || string(b) != savedCache {
+					t.Fatal("sanitation lost the account's module analysis cache")
+				}
 				if _, err := os.Stat(guest); !os.IsNotExist(err) {
 					t.Fatal("guest launch residue remained")
 				}
@@ -126,8 +152,8 @@ try{
 }
 
 func TestPublicationRequiresBothTaskFacts(t *testing.T) {
-	good := guestagent.TaskFacts{TaskUser: true, TaskHighest: true, TaskInteractive: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}
-	for _, mode := range []string{"both", "missing agent", "missing runner", "invalid security", "autologon mismatch"} {
+	good := guestagent.TaskFacts{TaskSystem: true, TaskHighest: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}
+	for _, mode := range []string{"both", "missing agent", "missing runner", "invalid agent security", "invalid runner security", "autologon mismatch"} {
 		m := Manifest{AgentTask: good, RunnerTask: good, AutologonAccountMatches: true}
 		switch mode {
 		case "autologon mismatch":
@@ -136,7 +162,9 @@ func TestPublicationRequiresBothTaskFacts(t *testing.T) {
 			m.AgentTask = guestagent.TaskFacts{}
 		case "missing runner":
 			m.RunnerTask = guestagent.TaskFacts{}
-		case "invalid security":
+		case "invalid agent security":
+			m.AgentTask.TaskSecurity = false
+		case "invalid runner security":
 			m.RunnerTask.TaskSecurity = false
 		}
 		path := filepath.Join(t.TempDir(), "manifest.json")
