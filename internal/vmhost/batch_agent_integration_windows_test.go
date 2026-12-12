@@ -85,13 +85,13 @@ func agentLiveChecks(ctx context.Context, dial guestagent.Dialer) (facts agentLi
 		return
 	}
 	baseline := facts.Probe
-	// The probe holds the runner task, so neither run below starts anything.
+	// Both tasks are active. IgnoreNew suppresses accepted duplicate runs.
 	facts.GateStage = "runner-run"
 	if err = command(ctx, "lab-runner-run", &facts.RunnerRun); err != nil {
 		return
 	}
 	if !facts.RunnerRun.Valid() {
-		return facts, errors.New("runner task activation is not limited to administrators")
+		return facts, errors.New("guest task access proof failed")
 	}
 	for _, cycle := range []struct {
 		start, result string

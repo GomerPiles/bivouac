@@ -11,25 +11,55 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func TestTaskFactsAreFixedAndRequireActualSettings(t *testing.T) {
-	raw := `<?xml version="1.0" encoding="UTF-16"?><Task><Principals><Principal><UserId>user-sid</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals><Settings><Priority>4</Priority></Settings><Actions><Exec><Command>C:\Program Files\Bivouac\bivouac.exe</Command><Arguments>guest-agent --user imageuser</Arguments></Exec></Actions></Task>`
-	resolve := func(value string) string { return value }
-	for _, mode := range []string{"valid", "utf16", "user", "priority", "interactive", "action", "highest", "DTD"} {
+const agentTaskXML = `<Task>
+<RegistrationInfo><SecurityDescriptor>O:BAD:(A;;FA;;;SY)(A;;FA;;;BA)</SecurityDescriptor></RegistrationInfo>
+<Triggers><LogonTrigger><UserId>imageuser</UserId></LogonTrigger></Triggers>
+<Principals><Principal><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+<Settings><Priority>4</Priority><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure></Settings>
+<Actions><Exec><Command>C:\Program Files\Bivouac\bivouac.exe</Command><Arguments>guest-launch agent --user imageuser</Arguments></Exec></Actions>
+</Task>`
+
+const taskTestSID = "S-1-5-21-1-2-3-1001"
+
+func taskTestResolve(account string) string {
+	switch account {
+	case "imageuser":
+		return taskTestSID
+	case `NT AUTHORITY\SYSTEM`:
+		return localSystemSID
+	}
+	return ""
+}
+
+func TestAgentTaskDefinitionRefusals(t *testing.T) {
+	for _, mode := range []string{"valid", "utf16", "principal", "priority", "interactive", "action", "highest", "DTD", "trigger user", "disabled trigger", "extra trigger", "missing trigger", "restart count", "restart interval"} {
 		t.Run(mode, func(t *testing.T) {
-			text := raw
+			text := `<?xml version="1.0" encoding="UTF-16"?>` + agentTaskXML
 			switch mode {
-			case "user":
-				text = strings.ReplaceAll(text, "user-sid", "other-sid")
+			case "principal":
+				text = strings.ReplaceAll(text, localSystemSID, taskTestSID)
 			case "priority":
 				text = strings.ReplaceAll(text, ">4<", ">7<")
 			case "interactive":
-				text = strings.ReplaceAll(text, "InteractiveToken", "Password")
+				text = strings.ReplaceAll(text, "</Principal>", "<LogonType>InteractiveToken</LogonType></Principal>")
 			case "highest":
 				text = strings.ReplaceAll(text, "HighestAvailable", "LeastPrivilege")
 			case "action":
 				text = strings.ReplaceAll(text, "--user imageuser", "--user other")
 			case "DTD":
 				text = `<!DOCTYPE Task>` + text
+			case "trigger user":
+				text = strings.ReplaceAll(text, "<UserId>imageuser", "<UserId>otheruser")
+			case "disabled trigger":
+				text = strings.ReplaceAll(text, "</LogonTrigger>", "<Enabled>false</Enabled></LogonTrigger>")
+			case "extra trigger":
+				text = strings.ReplaceAll(text, "</Triggers>", "<BootTrigger/></Triggers>")
+			case "missing trigger":
+				text = strings.ReplaceAll(text, "<LogonTrigger><UserId>imageuser</UserId></LogonTrigger>", "")
+			case "restart count":
+				text = strings.ReplaceAll(text, "<Count>3", "<Count>1")
+			case "restart interval":
+				text = strings.ReplaceAll(text, "PT1M", "PT1H")
 			}
 			b := []byte(text)
 			if mode == "utf16" {
@@ -38,8 +68,8 @@ func TestTaskFactsAreFixedAndRequireActualSettings(t *testing.T) {
 					b = binary.LittleEndian.AppendUint16(b, word)
 				}
 			}
-			facts, err := taskFacts(b, WindowsTaskName, "imageuser", "user-sid", resolve)
-			valid := err == nil && facts.TaskUser && facts.TaskHighest && facts.TaskInteractive && facts.TaskAction && facts.TaskPriority == 4
+			facts, err := taskFacts(b, WindowsTaskName, "imageuser", taskTestSID, taskTestResolve)
+			valid := err == nil && facts.ValidDefinition()
 			if valid != (mode == "valid" || mode == "utf16") {
 				t.Fatal("invalid task facts decision")
 			}
@@ -47,8 +77,7 @@ func TestTaskFactsAreFixedAndRequireActualSettings(t *testing.T) {
 	}
 }
 
-func TestTaskFactsUserID(t *testing.T) {
-	const agentSID = "S-1-5-21-1-2-3-1001"
+func TestTaskFactsLogonTriggerUserID(t *testing.T) {
 	const otherSID = "S-1-5-21-1-2-3-1002"
 	for _, tc := range []struct {
 		name        string
@@ -56,7 +85,7 @@ func TestTaskFactsUserID(t *testing.T) {
 		wantMatch   bool
 		wantResolve bool
 	}{
-		{"SID match", agentSID, true, false},
+		{"SID match", taskTestSID, true, false},
 		{"SID mismatch", otherSID, false, false},
 		{"account match", "imageuser", true, true},
 		{"account mismatch", "otheruser", false, true},
@@ -64,24 +93,24 @@ func TestTaskFactsUserID(t *testing.T) {
 		{"malformed SID", "S-1-5-invalid", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := `<Task><Principals><Principal><UserId>` + tc.userID + `</UserId></Principal></Principals><Actions><Exec/></Actions></Task>`
+			raw := strings.ReplaceAll(agentTaskXML, "<UserId>imageuser", "<UserId>"+tc.userID)
 			resolved := false
 			resolve := func(name string) string {
 				resolved = true
 				switch name {
 				case "imageuser":
-					return agentSID
+					return taskTestSID
 				case "otheruser":
 					return otherSID
 				}
 				return ""
 			}
-			facts, err := taskFacts([]byte(raw), WindowsTaskName, "imageuser", agentSID, resolve)
+			facts, err := taskFacts([]byte(raw), WindowsTaskName, "imageuser", taskTestSID, resolve)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if facts.TaskUser != tc.wantMatch || resolved != tc.wantResolve {
-				t.Fatalf("task user match = %t, account lookup = %t; want %t, %t", facts.TaskUser, resolved, tc.wantMatch, tc.wantResolve)
+			if facts.TaskPolicy != tc.wantMatch || resolved != tc.wantResolve {
+				t.Fatalf("trigger user match = %t, account lookup = %t, want %t, %t", facts.TaskPolicy, resolved, tc.wantMatch, tc.wantResolve)
 			}
 		})
 	}

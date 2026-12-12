@@ -870,9 +870,11 @@ lazily committed memory, a flattened parent, and two production-sized guests
 (4 CPU, 8 GiB). Each run proves the agent and the image's desktop validation:
 an unelevated child is refused the ungranted service, guest-loopback HvSocket
 is refused, task and ACL facts match, and a probe started through the runner
-task and its grandchild survive both `schtasks /End` + `/Run` and an agent kill
-+ `/Run`. Every desktop run requires one primary display on Hyper-V video
-and a probe window that takes focus and receives SendInput.
+task and its grandchild survive both an agent task cycle and an agent process
+cycle. The task cycle checks agent survival after `schtasks /End`, then kills
+the verified agent payload before `/Run`. Every desktop run requires one
+primary display on Hyper-V video and a probe window that takes focus and
+receives SendInput.
 `-lab.only` takes a comma-separated list of run labels and runs only those;
 `failed-start`, which runs only when named, attempts to start a guest with a
 missing second disk, which HCS refuses, and checks cleanup.

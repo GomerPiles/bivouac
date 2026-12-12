@@ -80,12 +80,22 @@ func run() int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	closeStreams, err := guestTaskStreams(os.Args[1], os.Args[2:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "bivouac:", err)
+		return 1
+	}
+	defer closeStreams()
 	if err := dispatch(ctx, os.Args[1], os.Args[2:]); err != nil {
 		if errors.Is(err, errUsage) {
 			fmt.Fprint(os.Stderr, usage)
 			return 2
 		}
 		fmt.Fprintln(os.Stderr, "bivouac:", err)
+		var taskExit guestTaskExit
+		if errors.As(err, &taskExit) {
+			return int(taskExit)
+		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			return exit.ExitCode()
@@ -96,6 +106,10 @@ func run() int {
 }
 
 var errUsage = errors.New("usage")
+
+type guestTaskExit uint32
+
+func (guestTaskExit) Error() string { return "guest task payload failed" }
 
 func dispatch(ctx context.Context, cmd string, args []string) error {
 	if cmd == "login-run" {
@@ -127,6 +141,9 @@ func dispatch(ctx context.Context, cmd string, args []string) error {
 			return errUsage
 		}
 		return guestagent.RunCLI(ctx, args, os.Stdin)
+	}
+	if cmd == "guest-launch" {
+		return guestLaunch(ctx, args)
 	}
 	if cmd == "vm" {
 		if len(args) >= 2 && args[0] == "network" {

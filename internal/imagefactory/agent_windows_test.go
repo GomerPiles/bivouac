@@ -127,8 +127,8 @@ func fakeFactoryAgentFrames(respond func([]string, []byte) ([]byte, int), frameS
 func answerInstallation(respond func([]string, []byte) ([]byte, int)) func([]string, []byte) ([]byte, int) {
 	return func(argv []string, input []byte) ([]byte, int) {
 		if slices.Equal(argv, []string{guestagent.WindowsPath, "guest-agent", "selftest", "inspect"}) {
-			task := guestagent.TaskFacts{TaskUser: true, TaskHighest: true, TaskInteractive: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}
-			b, _ := json.Marshal(guestagent.InstallationFacts{AutologonAccountMatches: true, TaskUser: true, TaskHighest: true, TaskInteractive: true, TaskAction: true, TaskPriority: 4, OwnerTrusted: true, ACLProtected: true, ACLExpected: true, RunnerTask: task})
+			task := guestagent.TaskFacts{TaskSystem: true, TaskHighest: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}
+			b, _ := json.Marshal(guestagent.InstallationFacts{AutologonAccountMatches: true, AgentTask: task, OwnerTrusted: true, ACLProtected: true, ACLExpected: true, RunnerTask: task})
 			return b, 0
 		}
 		return respond(argv, input)
@@ -148,7 +148,8 @@ func TestFactoryAgentConversation(t *testing.T) {
 		}
 		if slices.Equal(argv, []string{guestagent.WindowsPath, "guest-agent", "selftest", "inspect"}) {
 			stages = append(stages, "installation")
-			f := guestagent.InstallationFacts{AutologonAccountMatches: true, TaskUser: true, TaskHighest: true, TaskInteractive: true, TaskAction: true, TaskPriority: 4, OwnerTrusted: true, ACLProtected: true, ACLExpected: true, RunnerTask: guestagent.TaskFacts{TaskUser: true, TaskHighest: true, TaskInteractive: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}}
+			task := guestagent.TaskFacts{TaskSystem: true, TaskHighest: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}
+			f := guestagent.InstallationFacts{AutologonAccountMatches: true, AgentTask: task, OwnerTrusted: true, ACLProtected: true, ACLExpected: true, RunnerTask: task}
 			b, _ := json.Marshal(f)
 			return b, 0
 		}
@@ -269,10 +270,10 @@ func TestFactoryAgentConversation(t *testing.T) {
 }
 
 func TestFactoryInstallationRequiresAutologonAgreement(t *testing.T) {
-	goodTask := guestagent.TaskFacts{TaskUser: true, TaskHighest: true, TaskInteractive: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}
+	goodTask := guestagent.TaskFacts{TaskSystem: true, TaskHighest: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}
 	for _, mode := range []string{"matching", "mismatch", "missing"} {
 		t.Run(mode, func(t *testing.T) {
-			f := guestagent.InstallationFacts{TaskUser: true, TaskHighest: true, TaskInteractive: true, TaskAction: true, TaskPriority: 4, OwnerTrusted: true, ACLProtected: true, ACLExpected: true, RunnerTask: goodTask, AutologonAccountMatches: mode == "matching"}
+			f := guestagent.InstallationFacts{AgentTask: goodTask, OwnerTrusted: true, ACLProtected: true, ACLExpected: true, RunnerTask: goodTask, AutologonAccountMatches: mode == "matching"}
 			raw, _ := json.Marshal(f)
 			if mode == "missing" {
 				var fields map[string]any

@@ -129,19 +129,17 @@ func selftest(ctx context.Context, args []string, out io.Writer) error {
 // Failure of either independent query leaves fixed false predicates for that
 // task, while preserving the other task's facts. No raw query error is emitted.
 func inspectTaskFacts(agentSID string, query func(string) (TaskFacts, error), autologonSID func() (string, error)) InstallationFacts {
-	agent, agentErr := query(WindowsTaskName)
-	if agentErr != nil {
-		agent = TaskFacts{}
+	read := func(name string) TaskFacts {
+		facts, err := query(name)
+		// A descriptor-query failure may still leave useful structural facts.
+		if err != nil {
+			facts.TaskSecurity = false
+		}
+		return facts
 	}
-	runner, err := query(WindowsRunnerTaskName)
-	// A descriptor-query failure may still leave useful structural facts.
-	if err != nil {
-		runner.TaskSecurity = false
-	}
+	agent, runner := read(WindowsTaskName), read(WindowsRunnerTaskName)
 	sid, sidErr := autologonSID()
-	// TaskUser already proves runner principal SID == agent token SID. Join
-	// that proof with the independently resolved Winlogon account, retaining
-	// only one fixed predicate; no account identifiers leave inspection.
-	match := sidErr == nil && agentSID != "" && sid == agentSID && runner.TaskUser
-	return InstallationFacts{TaskUser: agent.TaskUser, TaskHighest: agent.TaskHighest, TaskInteractive: agent.TaskInteractive, TaskAction: agent.TaskAction, TaskPriority: agent.TaskPriority, RunnerTask: runner, AutologonAccountMatches: match}
+	// Both launch modes require Winlogon's SID. Match it to the serving agent.
+	match := sidErr == nil && agentSID != "" && sid == agentSID
+	return InstallationFacts{AgentTask: agent, RunnerTask: runner, AutologonAccountMatches: match}
 }

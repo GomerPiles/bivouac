@@ -57,6 +57,16 @@ func (e taskElement) setting(name, defaultValue string) string {
 	return e.value(name) // Duplicates and malformed explicit values never default.
 }
 
+func resolveTaskSID(account string, resolve func(string) string) string {
+	if account == "" {
+		return ""
+	}
+	if sid, err := windows.StringToSid(account); err == nil {
+		return sid.String()
+	}
+	return resolve(account)
+}
+
 // Bound bytes, depth and node count before decoding. Directives, duplicate
 // sections and additional action types cannot disappear in struct decoding.
 func taskFacts(raw []byte, name, user, sid string, resolve func(string) string) (TaskFacts, error) {
@@ -125,31 +135,32 @@ func taskFacts(raw []byte, name, user, sid string, resolve func(string) string) 
 		return facts, bad
 	}
 	p, a := principals.Children[0], actions.Children[0]
-	if taskSID, err := windows.StringToSid(p.value("UserId")); err == nil {
-		facts.TaskUser = taskSID.String() == sid
-	} else {
-		facts.TaskUser = resolve(p.value("UserId")) == sid && sid != ""
-	}
+	// The scheduler's XML represents service accounts with UserId alone.
+	// Its LogonType enumeration has no ServiceAccount value.
+	facts.TaskSystem = resolveTaskSID(p.value("UserId"), resolve) == localSystemSID && len(p.elements("LogonType")) == 0 && len(p.elements("GroupId")) == 0
 	facts.TaskHighest = p.value("RunLevel") == "HighestAvailable"
-	facts.TaskInteractive = p.value("LogonType") == "InteractiveToken"
-	facts.TaskAction = strings.EqualFold(a.value("Command"), WindowsPath) && a.value("Arguments") == "guest-agent --user "+user
+	command := strings.EqualFold(a.value("Command"), WindowsPath)
 	settings := task.one("Settings")
 	if settings.value("Priority") == "4" {
 		facts.TaskPriority = 4
 	}
-	if name == WindowsRunnerTaskName {
-		facts.TaskAction = strings.EqualFold(a.value("Command"), WindowsPath) && a.value("Arguments") == "guest windows detached" && strings.EqualFold(a.value("WorkingDirectory"), guestDirectory)
-		// Task Scheduler settingsType schema defaults: AllowStartOnDemand and
-		// Enabled=true; RunOnlyIfIdle and RunOnlyIfNetworkAvailable=false;
-		// MultipleInstancesPolicy=IgnoreNew; RestartOnFailure is optional.
-		// Priority defaults to 7, time limit to PT72H, both battery flags to
-		// true, so those four must explicitly override their defaults.
-		// https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-schema
-		facts.TaskPolicy = len(task.elements("Triggers")) <= 1 && len(task.one("Triggers").Children) == 0 &&
-			len(task.elements("Settings")) == 1 && settings.setting("MultipleInstancesPolicy", "IgnoreNew") == "IgnoreNew" && settings.value("ExecutionTimeLimit") == "PT0S" && len(settings.elements("RestartOnFailure")) == 0 &&
-			settings.setting("AllowStartOnDemand", "true") == "true" && settings.setting("Enabled", "true") == "true" && settings.setting("RunOnlyIfIdle", "false") == "false" &&
-			settings.setting("RunOnlyIfNetworkAvailable", "false") == "false" && settings.value("DisallowStartIfOnBatteries") == "false" && settings.value("StopIfGoingOnBatteries") == "false"
-	} else if name != WindowsTaskName {
+	// Priority, time limit and the battery flags must override schema defaults.
+	// https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-schema
+	policy := len(task.elements("Settings")) == 1 && settings.setting("MultipleInstancesPolicy", "IgnoreNew") == "IgnoreNew" && settings.value("ExecutionTimeLimit") == "PT0S" &&
+		settings.setting("AllowStartOnDemand", "true") == "true" && settings.setting("Enabled", "true") == "true" && settings.setting("RunOnlyIfIdle", "false") == "false" &&
+		settings.setting("RunOnlyIfNetworkAvailable", "false") == "false" && settings.value("DisallowStartIfOnBatteries") == "false" && settings.value("StopIfGoingOnBatteries") == "false"
+	triggers := task.one("Triggers")
+	switch name {
+	case WindowsRunnerTaskName:
+		facts.TaskAction = command && a.value("Arguments") == "guest-launch runner" && strings.EqualFold(a.value("WorkingDirectory"), guestDirectory)
+		facts.TaskPolicy = policy && len(task.elements("Triggers")) <= 1 && len(triggers.Children) == 0 && len(settings.elements("RestartOnFailure")) == 0
+	case WindowsTaskName:
+		facts.TaskAction = command && user != "" && a.value("Arguments") == "guest-launch agent --user "+user && len(a.elements("WorkingDirectory")) == 0
+		logon := triggers.one("LogonTrigger")
+		restart := settings.one("RestartOnFailure")
+		facts.TaskPolicy = policy && len(triggers.Children) == 1 && logon.setting("Enabled", "true") == "true" &&
+			sid != "" && resolveTaskSID(logon.value("UserId"), resolve) == sid && restart.value("Interval") == "PT1M" && restart.value("Count") == "3"
+	default:
 		return TaskFacts{}, bad
 	}
 	return facts, nil
@@ -162,7 +173,7 @@ func taskFacts(raw []byte, name, user, sid string, resolve func(string) string) 
 // Registration suppresses the principal's read entry: a task's own user may
 // run a task it can read, even unelevated. No other principal is accepted,
 // explicit or inherited.
-func runnerTaskSecurity(text string) bool {
+func taskSecurity(text string) bool {
 	sd, err := windows.SecurityDescriptorFromString(text)
 	if err != nil {
 		return false
@@ -251,11 +262,12 @@ func securityShape(text, principal string) string {
 	return shape
 }
 
-func taskOutput(ctx context.Context, limit time.Duration, binary string, args ...string) ([]byte, error) {
+func taskOutput(ctx context.Context, limit time.Duration, input io.Reader, binary string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+	cmd.Stdin = input
 	var b selftestBuffer
 	cmd.Stdout = &b
 	cmd.Stderr = io.Discard
@@ -270,7 +282,7 @@ func readTaskDefinition(ctx context.Context, name, user, sid string) (TaskFacts,
 	if err != nil {
 		return TaskFacts{}, errors.New("task facts unavailable")
 	}
-	raw, err := taskOutput(ctx, 10*time.Second, filepath.Join(system, "schtasks.exe"), "/Query", "/TN", name, "/XML")
+	raw, err := taskOutput(ctx, 10*time.Second, nil, filepath.Join(system, "schtasks.exe"), "/Query", "/TN", name, "/XML")
 	if err != nil {
 		return TaskFacts{}, err
 	}
@@ -294,38 +306,33 @@ func readTaskFacts(ctx context.Context, name, user, sid string) (TaskFacts, erro
 	if err != nil {
 		return facts, err
 	}
-	if name == WindowsRunnerTaskName {
-		system, err := windows.GetSystemDirectory()
-		if err != nil {
-			return facts, err
-		}
-		// Query the registered object's descriptor; XML registration metadata alone
-		// does not prove that its current DACL still matches. Fixed code, no input.
-		raw, err := taskOutput(ctx, time.Minute, filepath.Join(system, `WindowsPowerShell\v1.0\powershell.exe`), "-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop';$s=New-Object -ComObject Schedule.Service;try{$s.Connect();$f=$s.GetFolder('\');try{$t=$f.GetTask('bivouac-guest-runner');try{[Console]::Out.Write($t.GetSecurityDescriptor(5))}finally{[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($t)}}finally{[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($f)}}finally{[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($s)}`)
-		if err != nil {
-			facts.TaskSecurity = false
-			facts.SecurityShape = "query"
-			return facts, err
-		}
-		facts.TaskSecurity = runnerTaskSecurity(string(raw))
-		if !facts.TaskSecurity {
-			facts.SecurityShape = securityShape(string(raw), sid)
-		}
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		return facts, err
 	}
-	return facts, nil
+	// Read the registered object's DACL and numeric service-account type.
+	// XML contains neither proof. The task name arrives as data on stdin.
+	raw, err := taskOutput(ctx, time.Minute, strings.NewReader(name), filepath.Join(system, `WindowsPowerShell\v1.0\powershell.exe`), "-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop';$name=[Console]::In.ReadToEnd();$s=New-Object -ComObject Schedule.Service;try{$s.Connect();$f=$s.GetFolder('\');try{$t=$f.GetTask($name);try{[Console]::Out.WriteLine([int]$t.Definition.Principal.LogonType);[Console]::Out.Write($t.GetSecurityDescriptor(5))}finally{[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($t)}}finally{[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($f)}}finally{[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($s)}`)
+	if err != nil {
+		facts.SecurityShape = "query"
+		return facts, err
+	}
+	return taskRegistrationFacts(facts, string(raw), sid), nil
+}
+
+func taskRegistrationFacts(facts TaskFacts, raw, sid string) TaskFacts {
+	logon, descriptor, ok := strings.Cut(raw, "\n")
+	facts.TaskSystem = facts.TaskSystem && ok && strings.TrimSuffix(logon, "\r") == "5" // TASK_LOGON_SERVICE_ACCOUNT
+	facts.TaskSecurity = taskSecurity(descriptor)
+	if !facts.TaskSecurity {
+		facts.SecurityShape = securityShape(descriptor, sid)
+	}
+	return facts
 }
 
 // CheckRunnerTask is the pre-marker launch proof. It never queries run state.
 func CheckRunnerTask(ctx context.Context) error {
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil {
-		return errors.New("runner task unavailable")
-	}
-	name, _, _, err := user.User.Sid.LookupAccount("")
-	if err != nil {
-		return errors.New("runner task unavailable")
-	}
-	facts, err := readTaskDefinition(ctx, WindowsRunnerTaskName, name, user.User.Sid.String())
+	facts, err := readTaskDefinition(ctx, WindowsRunnerTaskName, "", "")
 	if err != nil || !facts.ValidDefinition() {
 		return errors.New("runner task unavailable")
 	}

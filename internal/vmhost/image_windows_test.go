@@ -14,7 +14,7 @@ import (
 )
 
 func validTaskFixture() guestagent.TaskFacts {
-	return guestagent.TaskFacts{TaskUser: true, TaskHighest: true, TaskInteractive: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}
+	return guestagent.TaskFacts{TaskSystem: true, TaskHighest: true, TaskAction: true, TaskPriority: 4, TaskPolicy: true, TaskSecurity: true}
 }
 
 func TestProtectedImageContractFacts(t *testing.T) {

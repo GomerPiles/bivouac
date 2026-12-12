@@ -143,17 +143,15 @@ func executeLabCycle(ctx context.Context, kind string, request labCycleRequest) 
 	}
 	control, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	var err error
 	if kind == "task" {
-		err = labTask(control, "/End")
-	} else {
-		// Revalidate the supplied current identity on the opened termination handle.
-		err = writeGuestJSON("lab-agent.json", labProbeRecord{Identity: request.Agent})
-		if err == nil {
-			err = terminateLabProcess("lab-agent.json")
+		// /End stops the SYSTEM launcher. The agent must survive before we
+		// kill that specific payload to make room for the replacement.
+		if labTask(control, "/End") != nil || pauseGuest(control, time.Second) != nil || !validateLabAgent(request.Agent) {
+			return result
 		}
 	}
-	if err != nil || pauseGuest(control, time.Second) != nil {
+	// Revalidate the supplied current identity on the opened termination handle.
+	if writeGuestJSON("lab-agent.json", labProbeRecord{Identity: request.Agent}) != nil || terminateLabProcess("lab-agent.json") != nil || pauseGuest(control, time.Second) != nil {
 		return result
 	}
 	result.Complete = labTask(control, "/Run") == nil
