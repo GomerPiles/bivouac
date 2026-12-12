@@ -620,9 +620,15 @@ after a host driver update. Time zone and execution policy come from the media.
   Boot with GPU-PV and the agent service only, without networking or shares.
   Require D3D11 rendering, presentation and pixel readback, graceful shutdown
   and a flattened disk. GL, Vulkan and vendor runtimes are outside the gate.
+  Specialize, OOBE, FirstLogon, one settle reboot, validation, sanitation
+  and shutdown run in order, each under a host deadline within
+  `timeout_seconds`. A failed phase ends the build; builds never resume.
+  The settle reboot counts only when the guest reports a new per-boot nonce
+  on the same HCS runtime ID (see `internal/imagefactory/setup_windows.go`).
   Publication requires Secure Boot, TPM, an unencrypted runtime volume where
-  BitLocker status is available, a single primary synthetic display, and
-  matching autologon, agent and runner account
+  BitLocker status is available, a single primary synthetic display, no
+  OpenSSH Server service, capability or listener, a parsed runner version,
+  and matching autologon, agent and runner account
   identities. TPM-bound BitLocker is unsupported. The manifest is written
   last and records provenance, the Windows contract and public task facts,
   without account identifiers or answer-file values.
@@ -633,12 +639,16 @@ after a host driver update. Time zone and execution policy come from the media.
   its own task can run it even from a filtered token. The default ACE on the
   agent task only allows starting the fixed agent. The factory verifies both
   tasks and the runner DACL. Runtime checks task XML on the immutable image.
-- **Sanitation and ownership.** Rotate the console password into the LSA
-  autologon secret and clear setup and launch residue, leaving both tasks
-  and a Ready runner task. Journal mount, attachment and access intents
-  before mutation. Cleanup proves guest absence, removes only recorded
-  access paths and confirms detach. Uncertain state stays in the protected
-  workspace. `--retain-failed` also preserves the build-time guest password.
+- **Sanitation and ownership.** FirstLogon rotates the console password into
+  the LSA autologon secret. Sanitation verifies that autologon, zero-fills
+  and deletes answer files, refuses any answer or password element left in
+  Panther or Sysprep, and clears setup and launch residue, leaving both tasks
+  and a Ready runner task. Freed NTFS space and LSA `OldVal` may retain the
+  answer-file password; its invalidation at rotation is the accepted control.
+  Journal mount, attachment and access intents before mutation. Cleanup
+  proves guest absence, removes only recorded access paths and confirms
+  detach. Uncertain state stays in the protected workspace. `--retain-failed`
+  also preserves the build-time guest password.
 
 See `internal/imagefactory` for the media, setup and publication gates.
 

@@ -70,6 +70,8 @@ func DecodeConfig(r io.Reader) (Config, error) {
 		c.MemoryMB = 8192
 	}
 	if c.TimeoutSeconds == 0 {
+		// HCS start and the setup phase budgets in setup_windows.go sum to
+		// 1140 s; the default keeps a minute of margin.
 		c.TimeoutSeconds = 1200
 	}
 	return c, c.Validate()
