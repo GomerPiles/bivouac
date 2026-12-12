@@ -97,6 +97,11 @@ function Set-OfflineEncryptionPolicy([string]$Mount){
  return (Complete-OfflineHiveReplacement $path $next $acl)
 }
 
+# Tamper Protection blocks the scan settings applied later. Turning it off
+# with an offline write (DWORD 4) is unsupported on unmanaged Windows and best
+# effort: a failed write leaves the build on exclusions alone, but a log
+# cleanup failure after the hive was replaced refuses it. The guest reports
+# the live result.
 function Set-OfflineTamperProtection([string]$Mount,[string]$Mode){
  $receipt=@{offline_tamper_written=$false;offline_tamper_features_created=$false;failure=0}
  if($Mode -cne 'exclusions-tamper'){return $receipt}

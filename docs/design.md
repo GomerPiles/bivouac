@@ -620,9 +620,10 @@ after a host driver update. Time zone and execution policy come from the media.
   Boot with GPU-PV and the agent service only, without networking or shares.
   Require D3D11 rendering, presentation and pixel readback, graceful shutdown
   and a flattened disk. GL, Vulkan and vendor runtimes are outside the gate.
-  Specialize, OOBE, FirstLogon, one settle reboot, validation, sanitation
-  and shutdown run in order, each under a host deadline within
-  `timeout_seconds`. A failed phase ends the build; builds never resume.
+  Specialize, OOBE, FirstLogon, CI policy, one settle reboot, quiescence,
+  validation, sanitation and shutdown run in order, each under a host
+  deadline within `timeout_seconds`. A failed phase ends the build; builds
+  never resume.
   The settle reboot counts only when the guest reports a new per-boot nonce
   on the same HCS runtime ID (see `internal/imagefactory/setup_windows.go`).
   Publication requires Secure Boot, TPM, an unencrypted runtime volume where
@@ -632,6 +633,17 @@ after a host driver update. Time zone and execution policy come from the media.
   identities. TPM-bound BitLocker is unsupported. The manifest is written
   last and records provenance, the Windows contract and public task facts,
   without account identifiers or answer-file values.
+- **CI policy.** Defender excludes the root of every lettered fixed volume,
+  each proved with `MpCmdRun -CheckExclusion` before and after the settle
+  reboot. `defender` mode `exclusions-tamper` (default) also attempts an
+  unsupported offline `TamperProtection=4` write before first boot, then
+  disables real-time and scheduled scanning only if Defender reports Tamper
+  Protection off; `exclusions` does neither. Search must be stopped and
+  disabled, with High performance power and UTC. Update, Store, Edge and
+  OneDrive background settings and Tamper Protection state are read back
+  and recorded, not gated. Quiescence then requires no pending reboot, PnP
+  install, device problem, RunOnce or NGen work and a warm PowerShell
+  module cache. See `internal/imagefactory/guest_*.ps1`.
 - **Tasks.** The elevated interactive agent starts at logon. The on-demand
   runner task has no trigger, uses IgnoreNew and never restarts. The task
   DACL gives access only to SYSTEM and Administrators.

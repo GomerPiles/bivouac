@@ -1,3 +1,5 @@
+# Quiescence leaves no pending reboot, device install, RunOnce or NGen work
+# for every clone to repeat at boot.
 function Get-FactoryRebootMask {
  $pending=Get-ServicingReboot
  $session=Get-Item -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
@@ -121,6 +123,7 @@ function Test-NGenEmpty($Run) {
  if($Run.Code -ne 0 -or $Run.TimedOut -or !$Run.OutputComplete -or $Run.HasStderr){return $false}
  # A second successful executeQueuedItems may print only the banner or an
  # idle summary. Any work record or unrecognized output leaves it unverified.
+ # The banner pattern assumes English reference media.
  $banner=$false
  foreach($line in ($Run.Output -split '\r?\n')){
   $text=$line.Trim()

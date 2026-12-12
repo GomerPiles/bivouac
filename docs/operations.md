@@ -815,9 +815,12 @@ owner's live-validation approval.
      own EditionIDs).
    - `disk_gb` defaults to 127 (64–256); the ISO may be at most 32 GiB, and
      the image's TOTALBYTES plus 4 GiB must fit the disk. `cpu` (default 4) and
-     `memory_mb` (8192) size the build guest. `timeout_seconds` (1200) bounds
+     `memory_mb` (8192) size the build guest. `timeout_seconds` (1800) bounds
      HCS start and all guest setup phases; lowering it below the sum of the
      phase deadlines can cut a phase short.
+   - `defender` is `exclusions-tamper` (default) or `exclusions`; see
+     design.md's image factory section. The manifest records the offline
+     write and live Tamper Protection state for comparing the two.
    - Keep `image_root` outside ISO and instance trees. Free space must cover
      the ISO plus three times 125% of the image's TOTALBYTES plus 10 GiB.
    - The runtime host's Secure Boot template must trust Windows UEFI CA 2023
@@ -896,6 +899,23 @@ Results are JSON lines (start, image verification, one per run, end) holding
 only numbers and fixed vocabulary. If a run retains storage, the batch stops;
 rerun the VM host's `Recover` on the same directory, and never delete it by
 hand while a guest may exist.
+
+## Direct HCS timing lab
+
+`TestLabTiming` in `internal/vmhost` boots sequential 4 CPU, 8 GiB GPU
+clones without a NIC from a factory image and reports boot-to-desktop
+timing, activity samples and disk growth as JSON lines. Follow the lab
+batch's isolation and elevation rules, with a fresh lab root and results
+file per batch:
+
+```powershell
+go test -tags integration ./internal/vmhost -run '^TestLabTiming$' -count=1 -timeout 2h -args -lab.timing-runs 5 -lab.root $LabRoot -lab.results $Results -lab.image $Image -lab.image-sha256 $ImageSHA256
+```
+
+`-lab.timing-defender-workload` adds a fixed small-file, extract and compile
+workload. `internal/vmhost/testdata/measure-windows-boot.ps1` (PowerShell 5.1
+`-File`, optional `-DefenderWorkload`) takes the same measurements inside
+another guest for comparison.
 
 ## Direct HCS network lab batch
 
