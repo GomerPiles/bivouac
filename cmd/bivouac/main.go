@@ -80,12 +80,6 @@ func run() int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	closeStreams, err := guestTaskStreams(os.Args[1], os.Args[2:])
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "bivouac:", err)
-		return 1
-	}
-	defer closeStreams()
 	if err := dispatch(ctx, os.Args[1], os.Args[2:]); err != nil {
 		if errors.Is(err, errUsage) {
 			fmt.Fprint(os.Stderr, usage)

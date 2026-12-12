@@ -91,6 +91,8 @@ func waitForConsoleToken(ctx context.Context, agent bool, query func() (windows.
 		if err == nil {
 			return token, session, nil
 		}
+		// Only a missing token is the logon race. Other WTS errors fail now and
+		// leave recovery to the task's RestartOnFailure policy.
 		if retries == 0 || !errors.Is(err, windows.ERROR_NO_TOKEN) || wait(ctx, consolePoll) != nil {
 			break
 		}
