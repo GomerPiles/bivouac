@@ -17,6 +17,8 @@ const guestBootstrap = `$ErrorActionPreference='Stop';$ProgressPreference='Silen
 const validateEntry = `param($data);$f=Join-Path 'C:\ProgramData\Bivouac\Image' 'hcs-spike-validate.ps1';if((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash -ine $data.script_sha256){exit 14};& $f $data`
 const sanitizeEntry = "param($data)\n" + setupJournal + answerCleanup + `$f=Join-Path 'C:\ProgramData\Bivouac\Image' 'hcs-spike-sanitize.ps1';if((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash -ine $data.sanitize_sha256){exit 14};& $f $data`
 const setupEntry = "param($data)\n" + setupJournal + nativeTool + setupControl
+const setupPolicyEntry = "param($data)\n" + setupJournal + nativeTool + guestDefender + guestBackground + setupControl
+const setupQuiescenceEntry = "param($data)\n" + setupJournal + nativeTool + guestDefender + guestBackground + guestQuiescence + setupControl
 
 func guestInput(script string, data any) ([]byte, error) {
 	b, err := json.Marshal(map[string]any{"script": script, "data": data})

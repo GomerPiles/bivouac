@@ -55,6 +55,15 @@ function Save-SetupFailure($Journal,[int]$Step){
   Save-SetupJournal $Journal
  }catch{}
 }
+function Get-FactoryCacheSize {
+ # Preserve the real autologon profile cache. An override would warm a
+ # different file from the one used by normal Windows PowerShell commands.
+ if(!$env:LOCALAPPDATA -or $env:PSModuleAnalysisCachePath){return [long]0}
+ $path=[IO.Path]::Combine($env:LOCALAPPDATA,'Microsoft\Windows\PowerShell\ModuleAnalysisCache')
+ $item=Get-Item -Force -LiteralPath $path -ErrorAction SilentlyContinue
+ if($item -and !$item.PSIsContainer -and !($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){return [long]$item.Length}
+ return [long]0
+}
 function Set-SetupDword([string]$Path,[string]$Name,[int]$Value){
  if(!(Test-Path -LiteralPath $Path)){New-Item -Path $Path -Force | Out-Null}
  New-ItemProperty -LiteralPath $Path -Name $Name -Value $Value -PropertyType DWord -Force | Out-Null

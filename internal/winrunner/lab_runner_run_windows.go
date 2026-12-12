@@ -16,26 +16,21 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// LabRunnerRunFacts says whether the configured account, without its
-// administrator rights, is refused starting the elevated runner task. The lab
-// asks while the probe holds the task: under IgnoreNew an accepted run starts
-// nothing, so only the exit status differs. schtasks exits 1 for any error, so
-// the same token must also read the agent task, which keeps Task Scheduler's
-// default read entry for its principal: that proves schtasks works under the
-// token and that the runner refusals are about access. AgentRunAccepted is a
-// diagnostic of why the runner task omits that entry (a task's own user may
-// run a task it can read); it does not gate.
+// LabRunnerRunFacts proves both tasks refuse a filtered token. The lab runs
+// while both tasks are active, so IgnoreNew makes an accepted run a no-op.
+// Folder enumeration is the positive control for schtasks under that token.
 type LabRunnerRunFacts struct {
-	FilteredToken      bool `json:"filtered_token"`
-	AgentQueryAccepted bool `json:"agent_query_accepted"`
-	RunnerQueryRefused bool `json:"runner_query_refused"`
-	FilteredRefused    bool `json:"filtered_refused"`
-	ElevatedAccepted   bool `json:"elevated_accepted"`
-	AgentRunAccepted   bool `json:"agent_run_accepted"`
+	FilteredToken       bool `json:"filtered_token"`
+	FolderQueryAccepted bool `json:"folder_query_accepted"`
+	AgentQueryRefused   bool `json:"agent_query_refused"`
+	AgentRunRefused     bool `json:"agent_run_refused"`
+	RunnerQueryRefused  bool `json:"runner_query_refused"`
+	RunnerRunRefused    bool `json:"runner_run_refused"`
+	ElevatedAccepted    bool `json:"elevated_accepted"`
 }
 
 func (f LabRunnerRunFacts) Valid() bool {
-	return f.FilteredToken && f.AgentQueryAccepted && f.RunnerQueryRefused && f.FilteredRefused && f.ElevatedAccepted
+	return f.FilteredToken && f.FolderQueryAccepted && f.AgentQueryRefused && f.AgentRunRefused && f.RunnerQueryRefused && f.RunnerRunRefused && f.ElevatedAccepted
 }
 
 func labRunnerRun(ctx context.Context) LabRunnerRunFacts {
@@ -53,11 +48,11 @@ func labRunnerRun(ctx context.Context) LabRunnerRunFacts {
 				code, err := runWithToken(ctx, token, schtasks, args)
 				return err == nil && code == 0, err == nil && code != 0
 			}
-			f.AgentQueryAccepted, _ = run("/Query", "/TN", guestagent.WindowsTaskName)
+			f.FolderQueryAccepted, _ = run("/Query")
+			_, f.AgentQueryRefused = run("/Query", "/TN", guestagent.WindowsTaskName)
+			_, f.AgentRunRefused = run("/Run", "/TN", guestagent.WindowsTaskName)
 			_, f.RunnerQueryRefused = run("/Query", "/TN", guestagent.WindowsRunnerTaskName)
-			_, f.FilteredRefused = run(args...)
-			// The agent is running and its task uses IgnoreNew: nothing starts.
-			f.AgentRunAccepted, _ = run("/Run", "/TN", guestagent.WindowsTaskName)
+			_, f.RunnerRunRefused = run(args...)
 		}
 		_ = token.Close()
 	}

@@ -54,6 +54,9 @@ try {
  }
  if(!(Get-ScheduledTask -TaskName 'bivouac-guest-agent' -ErrorAction SilentlyContinue)){exit 1}
  if(!(Get-ScheduledTask -TaskName 'bivouac-guest-runner' -ErrorAction SilentlyContinue)){exit 1}
+ # Sanitation only removes owned residue above. Prove that the account's
+ # saved module-analysis cache will still be present at publication.
+ if(!(Get-FactoryCacheSize)){exit 63}
  $marker=Join-Path $base 'hcs-spike-prepared.json';Assert-Ordinary $marker
  if(Test-Path -LiteralPath $marker){exit 1}
  $metadata=[ordered]@{name=$data.name;user=$data.user;probe_sha256=$data.probe_sha256;validation_sha256=$data.validation_sha256;autologon_sha256=$data.autologon_sha256}

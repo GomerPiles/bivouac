@@ -357,7 +357,7 @@ func TestDefaultTimeoutCoversSetupBudgets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	budgets := guestStartBudget + specializeBudget + oobeBudget + firstLogonBudget + settleBudget + validateBudget + sanitizeBudget + shutdownBudget
+	budgets := guestStartBudget + specializeBudget + oobeBudget + firstLogonBudget + policyBudget + settleBudget + quiescenceBudget + validateBudget + sanitizeBudget + shutdownBudget
 	if time.Duration(c.TimeoutSeconds)*time.Second-budgets < time.Minute {
 		t.Fatal("default timeout does not cover the fixed budgets and margin")
 	}

@@ -18,10 +18,13 @@ func TestDisplayMediaAndManifest(t *testing.T) {
 	c := testConfig()
 	r := &record{Name: "bivouac-aaaaaaa", Workspace: t.TempDir(), Manifest: Manifest{Assets: map[string]string{}, Topology: &windesktop.Topology{ActiveDisplays: 1}}}
 	copyFile := func(_ context.Context, _, _, pin string, _ int64) (int64, string, error) { return 1, pin, nil }
-	run := func(_ context.Context, _ string, input any, _ bool) ([]byte, error) {
+	run := func(_ context.Context, _ string, input any, output bool) ([]byte, error) {
 		content := input.(map[string]string)["specialize"]
 		if content != setupJournal+guestSpecialize || strings.Contains(content, "$display") {
 			t.Fatal("specialize retained mode selection")
+		}
+		if output {
+			return []byte(`{"offline_tamper_written":false,"offline_tamper_features_created":false}`), nil
 		}
 		return nil, nil
 	}

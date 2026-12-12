@@ -19,7 +19,9 @@ const (
 	specializeBudget      = 120 * time.Second
 	oobeBudget            = 180 * time.Second
 	firstLogonBudget      = 120 * time.Second
+	policyBudget          = 120 * time.Second
 	settleBudget          = 150 * time.Second
+	quiescenceBudget      = 420 * time.Second
 	validateBudget        = 300 * time.Second
 	sanitizeBudget        = 90 * time.Second
 	shutdownRequestBudget = 15 * time.Second
@@ -49,12 +51,14 @@ type setupCheckpoint struct {
 }
 
 type setupControlRequest struct {
-	Action          string `json:"action"`
-	Name            string `json:"name"`
-	User            string `json:"user"`
-	AutologonSHA256 string `json:"autologon_sha256"`
-	Boot            string `json:"boot"`
-	ElapsedMS       int64  `json:"elapsed_ms"`
+	Action               string `json:"action"`
+	Name                 string `json:"name"`
+	User                 string `json:"user"`
+	AutologonSHA256      string `json:"autologon_sha256"`
+	Boot                 string `json:"boot"`
+	ElapsedMS            int64  `json:"elapsed_ms"`
+	Defender             string `json:"defender,omitempty"`
+	OfflineTamperWritten bool   `json:"offline_tamper_written,omitempty"`
 }
 
 type guestSetupSession struct {
@@ -97,7 +101,10 @@ func (s guestSetupSession) phase(ctx context.Context, name, startState string, b
 }
 
 func (s guestSetupSession) request(action, boot string, elapsedMS int64) setupControlRequest {
-	return setupControlRequest{action, s.record.Name, s.config.GuestUser, s.record.Manifest.AutologonSHA256, boot, elapsedMS}
+	return setupControlRequest{
+		Action: action, Name: s.record.Name, User: s.config.GuestUser, AutologonSHA256: s.record.Manifest.AutologonSHA256,
+		Boot: boot, ElapsedMS: elapsedMS,
+	}
 }
 
 func validSetupBoot(boot string) bool {
@@ -114,10 +121,103 @@ func (s guestSetupSession) checkpoint(ctx context.Context, request setupControlR
 	if err != nil {
 		return checkpoint, err
 	}
-	if json.Unmarshal(b, &checkpoint) != nil || checkpoint.Phase != expected || !validSetupBoot(checkpoint.Boot) || !validSetupBoot(checkpoint.SpecializeBoot) || checkpoint.Boot == checkpoint.SpecializeBoot || checkpoint.FailedStep != 0 {
+	if json.Unmarshal(b, &checkpoint) != nil || !checkpoint.valid(expected) {
 		return checkpoint, errors.New("guest setup checkpoint invalid")
 	}
 	return checkpoint, nil
+}
+
+func (c setupCheckpoint) valid(phase string) bool {
+	return c.Phase == phase && validSetupBoot(c.Boot) && validSetupBoot(c.SpecializeBoot) && c.Boot != c.SpecializeBoot && c.FailedStep == 0
+}
+
+func (c setupCheckpoint) sameBoot(prior setupCheckpoint) bool {
+	return c.Boot == prior.Boot && c.SpecializeBoot == prior.SpecializeBoot && c.RebootFrom == prior.RebootFrom && c.Reboots == prior.Reboots
+}
+
+func (d *defenderObservation) uncovered() uint32 {
+	missing := d.FixedVolumes
+	for _, e := range d.Exclusions {
+		if e.RootListed && e.CheckExit == 0 && e.Excluded {
+			missing--
+		}
+	}
+	return missing
+}
+
+func (q *quiescenceObservation) valid() bool {
+	return q.RebootMask == 0 && q.PnPWait == 0 && q.DeviceProblems == 0 && q.RunOnce == 0 && q.NGenMask == 0 && q.NGenTimeoutMask == 0 &&
+		q.CacheBytes > 0 && q.FirstMS > 0 && q.WarmMS > 0 && q.WarmMS <= 5000
+}
+
+func (o *policyObservation) wellFormed() bool {
+	return o.Defender != nil && o.Defender.Requested != nil && o.Defender.Effective != nil &&
+		o.Defender.FixedVolumes > 0 && o.Defender.FixedVolumes <= 64 && int(o.Defender.FixedVolumes) == len(o.Defender.Exclusions) &&
+		o.Background != nil
+}
+
+func (o *policyObservation) verify(quiescence bool) error {
+	if missing := o.Defender.uncovered(); missing != 0 {
+		var each strings.Builder
+		for _, e := range o.Defender.Exclusions {
+			fmt.Fprintf(&each, " [listed=%t exit=%d excluded=%t]", e.RootListed, e.CheckExit, e.Excluded)
+		}
+		return fmt.Errorf("missing Defender root exclusion: fixed_volumes=%d uncovered=%d%s", o.Defender.FixedVolumes, missing, each.String())
+	}
+	if b := o.Background; !b.SearchStopped || !b.SearchDisabled || !b.HighPerformance || !b.UTC {
+		return fmt.Errorf("required background controls failed: search_stopped=%t search_disabled=%t high_performance=%t utc=%t", b.SearchStopped, b.SearchDisabled, b.HighPerformance, b.UTC)
+	}
+	if quiescence {
+		q := o.Quiet
+		if q == nil {
+			return errors.New("quiescence facts missing")
+		}
+		if !q.valid() {
+			return fmt.Errorf("quiescence failed: reboot_mask=%d pnp_wait=%d device_problems=%d run_once=%d ngen_mask=%d ngen_timeout_mask=%d ngen_x86_drain_ms=%d ngen_x64_drain_ms=%d cache_bytes=%d powershell_first_ms=%d powershell_warm_ms=%d",
+				q.RebootMask, q.PnPWait, q.DeviceProblems, q.RunOnce, q.NGenMask, q.NGenTimeoutMask, q.NGenX86DrainMS, q.NGenX64DrainMS, q.CacheBytes, q.FirstMS, q.WarmMS)
+		}
+	}
+	return nil
+}
+
+func (s guestSetupSession) observePolicy(ctx context.Context, prior setupCheckpoint, phase, script string, budget time.Duration, target **policyObservation) error {
+	return s.phase(ctx, phase, "started", budget, func(ctx context.Context) error {
+		request := s.request(phase, prior.Boot, 0)
+		request.Defender = s.config.Defender
+		request.OfflineTamperWritten = s.record.Manifest.OfflineTamperWritten
+		out, err := guestCommand(ctx, s.dial, script, request)
+		var report struct {
+			Checkpoint setupCheckpoint    `json:"checkpoint"`
+			Facts      *policyObservation `json:"facts"`
+		}
+		if json.Unmarshal(out, &report) != nil || report.Facts == nil || !report.Facts.wellFormed() {
+			if err != nil {
+				return guestCommandError(script, out, err)
+			}
+			return errors.New("invalid guest policy facts")
+		}
+		*target = report.Facts
+		isQuiescence := phase == "quiescence"
+		if policy := s.record.Manifest.Policy; isQuiescence && policy != nil {
+			before, after := policy.Defender.TamperProtected, report.Facts.Defender.TamperProtected
+			if before != nil && after != nil {
+				reenabled := !*before && *after
+				s.record.Manifest.TamperReenabledAfterSettle = &reenabled
+			}
+		}
+		if factErr := report.Facts.verify(isQuiescence); factErr != nil {
+			return factErr
+		}
+		if err != nil {
+			return guestCommandError(script, out, err)
+		}
+		cp := report.Checkpoint
+		ms, found := cp.Steps[phase]
+		if !cp.valid(phase) || !cp.sameBoot(prior) || !found || ms < 0 || ms > budget.Milliseconds() {
+			return errors.New("policy phase checkpoint invalid")
+		}
+		return nil
+	})
 }
 
 func (s guestSetupSession) firstLogon(ctx context.Context) (setupCheckpoint, error) {
@@ -240,7 +340,9 @@ func (s guestSetupSession) prepare(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Policy and tools run after FirstLogon and before requesting the reset.
+	if err := s.observePolicy(ctx, first, "policy", setupPolicyEntry, policyBudget, &s.record.Manifest.Policy); err != nil {
+		return err
+	}
 	var settled setupCheckpoint
 	if err := s.phase(ctx, "settle-reboot", "reboot-requested", settleBudget, func(ctx context.Context) error {
 		var err error
@@ -249,7 +351,9 @@ func (s guestSetupSession) prepare(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	// Quiescence runs on the proven new boot, before validating the desktop.
+	if err := s.observePolicy(ctx, settled, "quiescence", setupQuiescenceEntry, quiescenceBudget, &s.record.Manifest.Quiescence); err != nil {
+		return err
+	}
 	if err := s.phase(ctx, "validate", "started", validateBudget, func(ctx context.Context) error {
 		started := time.Now()
 		if err := validateGuest(ctx, s.config, s.record, s.dial); err != nil {
@@ -259,7 +363,7 @@ func (s guestSetupSession) prepare(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if next.Boot != settled.Boot || next.Reboots != settled.Reboots {
+		if !next.sameBoot(settled) {
 			return errors.New("guest boot changed during validation")
 		}
 		return nil

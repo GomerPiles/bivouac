@@ -535,8 +535,16 @@ require the configured SID, active console session and an elevated token.
 Each command owns a hidden kill-on-close job without breakaway. Listener
 recovery happens in process, with logon task retries as a backstop.
 
-`guestagent.WindowsContract` versions the agent CLI, receiver and adapter
-semantics independently of the framing `Version`. The factory records it and
+Task Scheduler's background job slows cached writes. Its interactive task
+jobs trap descendants, while its SYSTEM jobs allow silent breakaway.
+`guest-launch` requires the installed path and LocalSystem, then starts only
+the fixed payload as the elevated active-console autologon user on
+`WinSta0\Default`. The agent's configured local account must match that SID.
+The launcher reports the payload's exit code. Ending the task ends the
+launcher while its payload keeps running.
+
+`guestagent.WindowsContract` versions the tasks, agent CLI, receiver and
+adapter independently of the framing `Version`. The factory records it and
 the VM host exposes it. `doctor` and activation require an exact match.
 
 - **Receive and prepare.** Only the helper, configuration and runner archive
@@ -549,14 +557,14 @@ the VM host exposes it. `doctor` and activation require an exact match.
   uncertain dispatch is never replayed. Scheduler acceptance alone is
   insufficient. Cancellation is recorded before signalling a proven listener. The trampoline and helper check it on both sides of listener creation.
 - **Trampoline.** Use the image’s autologon account, elevated in
-  `WinSta0\Default`. The listener, worker and steps belong to the runner
-  task’s tree, independent of agent commands. Another console user breaks
-  runner start.
+  `WinSta0\Default`. The listener, worker and steps descend from the
+  trampoline outside Scheduler's job and independently of agent commands.
+  The listener owns its hidden console for cancellation.
 - **Clock and cache.** The RTC holds host local time without a time-sync
   channel. The provider sets UTC and checks skew before JIT. The cache
   listener is guest-loopback only.
 
-The launcher uses process-scope `RemoteSigned` when needed because the runner
+The runner uses process-scope `RemoteSigned` when needed because it
 dot-sources hooks and steps. Group Policy still wins. See
 `internal/guestagent` and `internal/winrunner`.
 
@@ -620,9 +628,10 @@ after a host driver update. Time zone and execution policy come from the media.
   Boot with GPU-PV and the agent service only, without networking or shares.
   Require D3D11 rendering, presentation and pixel readback, graceful shutdown
   and a flattened disk. GL, Vulkan and vendor runtimes are outside the gate.
-  Specialize, OOBE, FirstLogon, one settle reboot, validation, sanitation
-  and shutdown run in order, each under a host deadline within
-  `timeout_seconds`. A failed phase ends the build; builds never resume.
+  Specialize, OOBE, FirstLogon, CI policy, one settle reboot, quiescence,
+  validation, sanitation and shutdown run in order, each under a host
+  deadline within `timeout_seconds`. A failed phase ends the build; builds
+  never resume.
   The settle reboot counts only when the guest reports a new per-boot nonce
   on the same HCS runtime ID (see `internal/imagefactory/setup_windows.go`).
   Publication requires Secure Boot, TPM, an unencrypted runtime volume where
@@ -632,13 +641,23 @@ after a host driver update. Time zone and execution policy come from the media.
   identities. TPM-bound BitLocker is unsupported. The manifest is written
   last and records provenance, the Windows contract and public task facts,
   without account identifiers or answer-file values.
-- **Tasks.** The elevated interactive agent starts at logon. The on-demand
-  runner task has no trigger, uses IgnoreNew and never restarts. The task
-  DACL gives access only to SYSTEM and Administrators.
-  `TASK_DONT_ADD_PRINCIPAL_ACE` is required since a principal that can read
-  its own task can run it even from a filtered token. The default ACE on the
-  agent task only allows starting the fixed agent. The factory verifies both
-  tasks and the runner DACL. Runtime checks task XML on the immutable image.
+- **CI policy.** Defender excludes the root of every lettered fixed volume,
+  each proved with `MpCmdRun -CheckExclusion` before and after the settle
+  reboot. `defender` mode `exclusions-tamper` (default) also attempts an
+  unsupported offline `TamperProtection=4` write before first boot, then
+  disables real-time and scheduled scanning only if Defender reports Tamper
+  Protection off; `exclusions` does neither. Search must be stopped and
+  disabled, with High performance power and UTC. Update, Store, Edge and
+  OneDrive background settings and Tamper Protection state are read back
+  and recorded, not gated. Quiescence then requires no pending reboot, PnP
+  install, device problem, RunOnce or NGen work and a warm PowerShell
+  module cache. See `internal/imagefactory/guest_*.ps1`.
+- **Tasks.** Both tasks use the SYSTEM service account and IgnoreNew. The
+  agent triggers at its configured user's logon and retries on failure. The
+  runner is on-demand without restarts. Both task DACLs admit only SYSTEM and
+  Administrators, with `TASK_DONT_ADD_PRINCIPAL_ACE` at registration. The
+  factory verifies both definitions and DACLs. Runtime checks runner task XML
+  on the immutable image.
 - **Sanitation and ownership.** FirstLogon rotates the console password into
   the LSA autologon secret. Sanitation verifies that autologon, zero-fills
   and deletes answer files, refuses any answer or password element left in

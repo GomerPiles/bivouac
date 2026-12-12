@@ -50,7 +50,24 @@ func TestGrantsNeverTargetInput(t *testing.T) {
 	}
 }
 func TestSetupMediaGeneration(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode                   string
+		written, created, logFailure bool
+	}{
+		{name: "exclusions only", mode: defenderExclusions},
+		{name: "offline write failed", mode: defenderTamper},
+		{name: "offline write succeeded", mode: defenderTamper, written: true},
+		{name: "offline write created Features", mode: defenderTamper, written: true, created: true},
+		{name: "log cleanup failed after replacement", mode: defenderTamper, written: true, created: true, logFailure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkSetupMediaGeneration(t, tc.mode, tc.written, tc.created, tc.logFailure) })
+	}
+}
+
+func checkSetupMediaGeneration(t *testing.T, mode string, tamperWritten, created, logFailure bool) {
+	t.Helper()
 	c := testConfig()
+	c.Defender = mode
 	r := &record{BuildID: strings.Repeat("a", 32), Name: "bivouac-aaaaaaa", Workspace: t.TempDir(), Manifest: Manifest{Assets: map[string]string{}}}
 	var phases []string
 	var copied []string
@@ -63,9 +80,6 @@ func TestSetupMediaGeneration(t *testing.T) {
 		return 1, pin, os.WriteFile(dest, []byte("public-asset"), 0600)
 	}
 	run := func(_ context.Context, script string, input any, output bool) ([]byte, error) {
-		if output {
-			t.Fatal("private output enabled")
-		}
 		data := input.(map[string]string)
 		if data["agent"] != filepath.Join(r.Workspace, "agent.exe") || !pin(data["agent_sha256"]) || data["driver_plan"] != "[]" {
 			t.Fatal("agent staging plan missing")
@@ -75,13 +89,23 @@ func TestSetupMediaGeneration(t *testing.T) {
 		}
 		switch script {
 		case makeISO:
+			if output {
+				t.Fatal("ISO script output enabled")
+			}
 			phases = append(phases, "iso")
 			answer = data["unattend"]
 		case offlineEncryption + offlinePayload + stageSetup:
 			phases = append(phases, "answer")
-			if answer != data["unattend"] {
-				t.Fatal("answer file differs from ISO")
+			if answer != data["unattend"] || data["defender"] != mode || !output {
+				t.Fatal("offline staging input or bounded receipt differs")
 			}
+			receipt := map[string]any{"offline_tamper_written": tamperWritten, "offline_tamper_features_created": created}
+			if logFailure {
+				receipt["failure"] = 13
+				b, _ := json.Marshal(receipt)
+				return b, &HostScriptError{Step: 67013}
+			}
+			return json.Marshal(receipt)
 		default:
 			t.Fatal("unexpected script")
 		}
@@ -90,7 +114,18 @@ func TestSetupMediaGeneration(t *testing.T) {
 		}
 		return nil, nil
 	}
-	if err := prepareMediaWith(context.Background(), c, r, func(p string) error { return os.Mkdir(p, 0700) }, copyFile, run); err != nil {
+	err := prepareMediaWith(context.Background(), c, r, func(p string) error { return os.Mkdir(p, 0700) }, copyFile, run)
+	if r.Manifest.Defender != mode || r.Manifest.OfflineTamperWritten != tamperWritten || r.Manifest.OfflineTamperFeaturesCreated != created {
+		t.Fatal("offline Tamper Protection receipt differs")
+	}
+	if logFailure {
+		var step *HostScriptError
+		if !errors.As(err, &step) || step.Step != 67013 {
+			t.Fatal("post-replacement log failure must fail preparation with its numeric step")
+		}
+		return
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(phases, []string{"iso", "answer"}) || len(copied) != len(c.SetupAssets)+2 {
@@ -116,7 +151,7 @@ func TestSetupMediaGeneration(t *testing.T) {
 func TestPowerShellSyntax(t *testing.T) {
 	script := `$ErrorActionPreference='Stop';$data=[Console]::In.ReadToEnd()|ConvertFrom-Json;foreach($text in $data){$tokens=$null;$errors=$null;[void][Management.Automation.Language.Parser]::ParseInput($text,[ref]$tokens,[ref]$errors);if($errors.Count){exit 1}};[Console]::Out.Write('parsed')`
 	texts := []string{embeddedSignatures, offlineEncryption, nativeTool + embeddedSignatures + bootHelpers + baseDisk, offlineEncryption + offlinePayload + stageSetup, bootHelpers, baseDisk, bootHelpers + baseDisk, makeISO, runnerExtract, guestVideo, nativeTool, setupJournal, answerCleanup, setupEntry, sanitizeEntry, setupJournal + nativeTool + guestVideo + guestSetup, guestSetup, stageSetup, guestSpecialize, guestValidate, imageSanitize, autologonSecret, inspectDisk, detachDisk, runnerCheck, offlineFiles, offlinePayload, guestBootstrap}
-	texts = append(texts, setupJournal+guestSpecialize)
+	texts = append(texts, setupJournal+guestSpecialize, setupPolicyEntry, setupQuiescenceEntry)
 	b, _ := json.Marshal(texts)
 	if got := runTestPS(t, script, b); got != "parsed" {
 		t.Fatal("scripts did not parse")

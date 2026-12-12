@@ -86,6 +86,10 @@ public static class SpikeOfflineAnswer {
   $phaseCode=66
   $encryption=Set-OfflineEncryptionPolicy $mount
   if($encryption -ne 0){$phaseCode=66000+[int]$encryption;throw 'offline device encryption policy'}
+  $tamper=Set-OfflineTamperProtection $mount $data.defender
+  [Console]::Out.WriteLine('BIVOUAC_IMAGE_RESULT')
+  [Console]::Out.WriteLine(($tamper|ConvertTo-Json -Compress))
+  if($tamper.failure){$phaseCode=67000+$tamper.failure;throw 'offline Defender hive cleanup'}
  } finally {
   if($image){try{if($partition){$null=Remove-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $partition.PartitionNumber -AccessPath $access}}finally{$null=Dismount-DiskImage -ImagePath $expectedDisk}}
  }

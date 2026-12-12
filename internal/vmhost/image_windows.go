@@ -35,7 +35,7 @@ func imageContract(image string, check func(string) error) int {
 		AutologonAccountMatches bool                 `json:"autologon_account_matches"`
 	}
 	d := json.NewDecoder(io.LimitReader(f, 65537))
-	if d.Decode(&manifest) != nil || d.Decode(new(any)) != io.EOF || !strings.EqualFold(manifest.Output, image) || manifest.WindowsContract < 1 || !manifest.AgentTask.ValidAgent() || !manifest.RunnerTask.Valid() || !manifest.AutologonAccountMatches {
+	if d.Decode(&manifest) != nil || d.Decode(new(any)) != io.EOF || !strings.EqualFold(manifest.Output, image) || manifest.WindowsContract < 1 || !manifest.AgentTask.Valid() || !manifest.RunnerTask.Valid() || !manifest.AutologonAccountMatches {
 		return 0
 	}
 	return manifest.WindowsContract
