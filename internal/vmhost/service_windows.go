@@ -41,7 +41,7 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return errors.New("the VM host must run elevated")
 	}
-	if err := protectedRoot(cfg.Root); err != nil {
+	if err := ProtectedRoot(cfg.Root); err != nil {
 		return err
 	}
 	host, err := Open(cfg.Root, cfg.Controller)
@@ -140,7 +140,7 @@ func Install(exe, configPath string, cfg Config) error {
 			return fmt.Errorf("%s must be administrator-protected: %w", path, err)
 		}
 	}
-	if err := protectedRoot(cfg.Root); err != nil {
+	if err := ProtectedRoot(cfg.Root); err != nil {
 		return err
 	}
 	m, err := mgr.Connect()
@@ -184,9 +184,9 @@ func setServiceDescriptor(handle windows.Handle, sddl string) error {
 	return windows.SetSecurityInfo(handle, windows.SE_SERVICE, windows.DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
 }
 
-// protectedRoot creates the journal directory administrator-only, or
+// ProtectedRoot creates the journal directory administrator-only, or
 // accepts an existing one only if it is protected.
-func protectedRoot(dir string) error {
+func ProtectedRoot(dir string) error {
 	if err := winhost.CheckProtectedParents(dir); err != nil {
 		return err
 	}
