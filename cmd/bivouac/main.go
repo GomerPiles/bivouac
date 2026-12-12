@@ -86,6 +86,10 @@ func run() int {
 			return 2
 		}
 		fmt.Fprintln(os.Stderr, "bivouac:", err)
+		var taskExit guestTaskExit
+		if errors.As(err, &taskExit) {
+			return int(taskExit)
+		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			return exit.ExitCode()
@@ -96,6 +100,10 @@ func run() int {
 }
 
 var errUsage = errors.New("usage")
+
+type guestTaskExit uint32
+
+func (guestTaskExit) Error() string { return "guest task payload failed" }
 
 func dispatch(ctx context.Context, cmd string, args []string) error {
 	if cmd == "login-run" {
@@ -127,6 +135,9 @@ func dispatch(ctx context.Context, cmd string, args []string) error {
 			return errUsage
 		}
 		return guestagent.RunCLI(ctx, args, os.Stdin)
+	}
+	if cmd == "guest-launch" {
+		return guestLaunch(ctx, args)
 	}
 	if cmd == "vm" {
 		if len(args) >= 2 && args[0] == "network" {

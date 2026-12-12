@@ -539,5 +539,5 @@ func encodeDriverPlan(drivers []Driver) ([]byte, error) {
 }
 
 func (m Manifest) tasksValid() bool {
-	return m.AgentTask.ValidAgent() && m.RunnerTask.Valid() && m.AutologonAccountMatches
+	return m.AgentTask.Valid() && m.RunnerTask.Valid() && m.AutologonAccountMatches
 }

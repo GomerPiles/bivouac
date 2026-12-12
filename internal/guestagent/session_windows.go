@@ -11,7 +11,6 @@ import (
 	"net"
 	"os"
 	"strconv"
-	"unsafe"
 
 	winio "github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
@@ -26,6 +25,7 @@ type sessionFacts struct {
 const (
 	elevationDefault = 1 // TOKEN_ELEVATION_TYPE: no split token.
 	elevationFull    = 2
+	elevationLimited = 3
 )
 
 func sessionAllowed(f sessionFacts, expected string) bool {
@@ -46,23 +46,9 @@ func currentSession() (sessionFacts, error) {
 		return f, err
 	}
 	f.user = user.User.Sid.String()
-	var elevated, returned uint32
-	// #nosec G103 -- Fixed DWORD token-information outputs.
-	if err := windows.GetTokenInformation(token, windows.TokenElevation, (*byte)(unsafe.Pointer(&elevated)), 4, &returned); err != nil {
-		return f, err
-	}
-	if returned != 4 {
-		return f, errors.New("invalid token elevation")
-	}
-	f.elevated = elevated != 0
-	// #nosec G103 -- Fixed DWORD token-information output.
-	if err := windows.GetTokenInformation(token, windows.TokenElevationType, (*byte)(unsafe.Pointer(&f.elevation)), 4, &returned); err != nil {
-		return f, err
-	}
-	if returned != 4 {
-		return f, errors.New("invalid token type")
-	}
-	return f, nil
+	f.elevated = token.IsElevated()
+	f.elevation, err = tokenDWORD(token, windows.TokenElevationType)
+	return f, err
 }
 
 // RunAgent requires an explicit fixed account configuration on Windows.

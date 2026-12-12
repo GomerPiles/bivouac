@@ -2,14 +2,12 @@ $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $step=89
 $accepted=$false
-# TASK_CREATE|TASK_DONT_ADD_PRINCIPAL_ACE (0x12) with an interactive-token
-# logon (3). The registration cmdlet would add read access for the principal,
-# and Task Scheduler lets a task's own user, even unelevated, run a task it
-# can read.
-function Register-RunnerTask([string]$Xml){
+# TASK_CREATE|TASK_DONT_ADD_PRINCIPAL_ACE (0x12), TASK_LOGON_SERVICE_ACCOUNT (5).
+# The service-account logon type is a COM setting with no XML enum value.
+function Register-GuestTask([string]$Name,[string]$Xml){
  $s=New-Object -ComObject Schedule.Service
  try{$s.Connect();$f=$s.GetFolder('\')
-  try{$null=$f.RegisterTask('bivouac-guest-runner',$Xml,0x12,$null,$null,3,$null)}finally{[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($f)}
+  try{$null=$f.RegisterTask($Name,$Xml,0x12,'S-1-5-18',$null,5,$null)}finally{[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($f)}
  }finally{[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($s)}
 }
 try{
@@ -67,25 +65,28 @@ if($user -notmatch '^[A-Za-z0-9_-]{1,20}$'){throw 'agent account'}
 foreach($taskName in @('bivouac-guest-agent','bivouac-guest-runner')){
  if(Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue){throw 'guest task already exists'}
 }
-$principal=New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
-# Task Scheduler stores arguments as one string; the account above is a validated identifier.
-$action=New-ScheduledTaskAction -Execute $agent -Argument ('guest-agent --user '+$user)
-$trigger=New-ScheduledTaskTrigger -AtLogOn -User $user
-$settings=New-ScheduledTaskSettingsSet -Priority 4 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-Register-ScheduledTask -TaskName 'bivouac-guest-agent' -Principal $principal -Action $action -Trigger $trigger -Settings $settings | Out-Null
 # Fixed XML applies the DACL at registration, before the task can run.
-$runnerUser=[Security.SecurityElement]::Escape(([Security.Principal.WindowsIdentity]::GetCurrent().User.Value))
+$agentXml=@'
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+<RegistrationInfo><SecurityDescriptor>O:BAD:(A;;FA;;;SY)(A;;FA;;;BA)</SecurityDescriptor></RegistrationInfo>
+<Triggers><LogonTrigger><UserId>AGENT_USER</UserId></LogonTrigger></Triggers>
+<Principals><Principal id="System"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority><RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure></Settings>
+<Actions Context="System"><Exec><Command>C:\Program Files\Bivouac\bivouac.exe</Command><Arguments>guest-launch agent --user AGENT_USER</Arguments></Exec></Actions>
+</Task>
+'@
+# The validated local account above is safe in XML and as one argv element.
+Register-GuestTask 'bivouac-guest-agent' ($agentXml.Replace('AGENT_USER',$user))
 $runnerXml=@'
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
 <RegistrationInfo><SecurityDescriptor>O:BAD:(A;;FA;;;SY)(A;;FA;;;BA)</SecurityDescriptor></RegistrationInfo>
 <Triggers/>
-<Principals><Principal id="Runner"><UserId>RUNNER_USER_SID</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+<Principals><Principal id="System"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
 <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>false</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><RunOnlyIfIdle>false</RunOnlyIfIdle><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority></Settings>
-<Actions Context="Runner"><Exec><Command>C:\Program Files\Bivouac\bivouac.exe</Command><Arguments>guest windows detached</Arguments><WorkingDirectory>C:\ProgramData\Bivouac\Guest</WorkingDirectory></Exec></Actions>
+<Actions Context="System"><Exec><Command>C:\Program Files\Bivouac\bivouac.exe</Command><Arguments>guest-launch runner</Arguments><WorkingDirectory>C:\ProgramData\Bivouac\Guest</WorkingDirectory></Exec></Actions>
 </Task>
 '@
-$runnerXml=$runnerXml.Replace('RUNNER_USER_SID',$runnerUser)
-Register-RunnerTask $runnerXml
+Register-GuestTask 'bivouac-guest-runner' $runnerXml
 
 $step=70
 . (Join-Path $base 'hcs-runner-check.ps1')

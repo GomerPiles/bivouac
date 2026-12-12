@@ -158,7 +158,7 @@ func inspectInstallation(ctx context.Context, dial guestagent.Dialer, m *Manifes
 		b, _ := json.Marshal(f)
 		return fmt.Errorf("image installation facts invalid %s", b)
 	}
-	m.AgentTask = guestagent.TaskFacts{TaskUser: f.TaskUser, TaskHighest: f.TaskHighest, TaskInteractive: f.TaskInteractive, TaskAction: f.TaskAction, TaskPriority: f.TaskPriority}
+	m.AgentTask = f.AgentTask
 	m.RunnerTask = f.RunnerTask
 	m.AutologonAccountMatches = f.AutologonAccountMatches
 	return nil
