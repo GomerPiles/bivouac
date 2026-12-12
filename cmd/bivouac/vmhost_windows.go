@@ -47,6 +47,10 @@ func vmhostCmd(ctx context.Context, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		// The log lives in the root, so create or check the root before writing.
+		if err := vmhost.ProtectedRoot(cfg.Root); err != nil {
+			return err
+		}
 		log, closeLog, err := vmhostLog(cfg.Root)
 		if err != nil {
 			return err
