@@ -127,9 +127,11 @@ function Confirm-FactoryTools($Tools){
     Set-FactoryToolCheck 9 8
     [IO.File]::WriteAllText((Join-Path $work 'input.txt'),'archive check')
     New-Item -Path (Join-Path $work 'out') -ItemType Directory | Out-Null
-    $archive=Join-Path $work 'probe.tar.zst'
-    $null=Invoke-FactoryToolCheck $gitTar @('--force-local','--zstd','-cf',$archive,'-C',$work,'input.txt')
-    $null=Invoke-FactoryToolCheck $gitTar @('--force-local','--zstd','-xf',$archive,'-C',(Join-Path $work 'out'))
+    # GNU tar cannot open a backslashed Windows -C directory when extracting.
+    $posix=$work.Replace('\','/')
+    $archive=$posix+'/probe.tar.zst'
+    $null=Invoke-FactoryToolCheck $gitTar @('--force-local','--zstd','-cf',$archive,'-C',$posix,'input.txt')
+    $null=Invoke-FactoryToolCheck $gitTar @('--force-local','--zstd','-xf',$archive,'-C',($posix+'/out'))
     if([IO.File]::ReadAllText((Join-Path $work 'out\input.txt')) -cne 'archive check'){throw 'Git GNU tar zstd round trip'}
    }
   }
