@@ -38,6 +38,7 @@ type Config struct {
 	SetupAssets    []Asset    `json:"setup_assets"`
 	RenderProbe    PinnedFile `json:"render_probe"`
 	Drivers        []string   `json:"drivers"`
+	Tools          []string   `json:"tools,omitempty"`
 	ImageRoot      string     `json:"image_root"`
 	Defender       string     `json:"defender"`
 	TimeoutSeconds int        `json:"timeout_seconds"`
@@ -79,6 +80,9 @@ func DecodeConfig(r io.Reader) (Config, error) {
 		// HCS start and the setup phase budgets in setup_windows.go sum to
 		// 1680 s; the default keeps two minutes of margin.
 		c.TimeoutSeconds = 1800
+		for _, tool := range selectedTools(c.Tools) {
+			c.TimeoutSeconds += tool.InstallSeconds
+		}
 	}
 	if c.Defender == "" {
 		c.Defender = defenderTamper
@@ -132,8 +136,15 @@ func (c Config) Validate() error {
 	if c.Defender != defenderExclusions && c.Defender != defenderTamper {
 		return errors.New("defender must be exclusions or exclusions-tamper")
 	}
-	if c.CPU < 1 || c.CPU > 4 || c.MemoryMB < 1024 || c.MemoryMB > 8192 || c.TimeoutSeconds < 300 || c.TimeoutSeconds > 3600 {
-		return errors.New("image build requires 1-4 CPU, 1024-8192 MiB and a 300-3600 second timeout")
+	maxTimeout := 3600
+	if len(c.Tools) != 0 {
+		maxTimeout = 7200
+	}
+	if c.CPU < 1 || c.CPU > 4 || c.MemoryMB < 1024 || c.MemoryMB > 8192 || c.TimeoutSeconds < 300 || c.TimeoutSeconds > maxTimeout {
+		return errors.New("image build CPU, memory or timeout outside supported range")
+	}
+	if len(selectedTools(c.Tools)) != len(c.Tools) {
+		return errors.New("unknown or duplicate image tool")
 	}
 	validFile := func(f PinnedFile) bool { return localPath(f.Source) && !within(c.ImageRoot, f.Source) && pin(f.SHA256) }
 	if !validFile(c.RenderProbe) || len(c.SetupAssets) != 1 {
@@ -207,6 +218,7 @@ type Inspection struct {
 	GuestSetupStep            uint32                   `json:"guest_setup_step"`
 	GuestSetupFailed          bool                     `json:"guest_setup_failed"`
 	GuestSetupVideo           *SetupVideoStatus        `json:"guest_setup_video,omitempty"`
+	GuestSetupTools           []toolOutcome            `json:"guest_setup_tools,omitempty"`
 }
 
 // SetupVideoStatus contains only bounded numeric diagnostics, never device IDs.
@@ -287,6 +299,7 @@ type Manifest struct {
 	RunnerVersion                string               `json:"runner_version"`
 	SSHServerAbsent              bool                 `json:"ssh_server_absent"`
 	Drivers                      []Driver             `json:"drivers"`
+	Tools                        []ToolRecord         `json:"tools,omitempty"`
 	Revision                     string               `json:"vcs_revision"`
 	Started                      time.Time            `json:"started"`
 	Ended                        time.Time            `json:"ended"`

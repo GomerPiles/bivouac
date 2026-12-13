@@ -810,19 +810,31 @@ owner's live-validation approval.
    - `RUNNER.ZIP` (the only setup asset) and the render probe are required.
    - `drivers` names one to eight host FileRepository directories; rebuild
      after host driver changes.
+   - Optional `tools` lists catalog names. The factory installs selected tools
+     in this order: `zstd` (BSD-3-Clause or GPL-2.0-only), `git` (GPL-2.0-only
+     and bundled licenses), `powershell` (MIT), `vs-buildtools` (Microsoft
+     Visual Studio Build Tools terms). The protected `.tools` cache under
+     `image_root` persists across builds. VS acquisition requires host access
+     to Microsoft's layout endpoints. Keep `image_root` short enough for
+     the installer’s 150-character layout path limit.
    - `edition_id` defaults to `Professional`; `image_index` overrides it.
      Exactly one matching x64 Client image is required (N editions have their
      own EditionIDs).
    - `disk_gb` defaults to 127 (64–256); the ISO may be at most 32 GiB, and
-     the image's TOTALBYTES plus 4 GiB must fit the disk. `cpu` (default 4) and
-     `memory_mb` (8192) size the build guest. `timeout_seconds` (1800) bounds
-     HCS start and all guest setup phases; lowering it below the sum of the
-     phase deadlines can cut a phase short.
+     the image's TOTALBYTES plus 4 GiB and selected tools must fit the disk.
+     Admission reserves 24 GiB for Build Tools and 1 GiB per other tool.
+     `cpu` (default 4) and `memory_mb` (8192) size the build guest.
+     `timeout_seconds` bounds HCS start and all guest setup phases. Omit it
+     to use the base 1800 seconds plus the selected installer deadlines
+     (4020 seconds with all four tools).
    - `defender` is `exclusions-tamper` (default) or `exclusions`; see
      design.md's image factory section. The manifest records the offline
      write and live Tamper Protection state for comparing the two.
    - Keep `image_root` outside ISO and instance trees. Free space must cover
-     the ISO plus three times 125% of the image's TOTALBYTES plus 10 GiB.
+     the ISO plus three times 125% of the image's TOTALBYTES and tool
+     reserves plus 10 GiB. First-time VS layout acquisition requires another
+     34 GiB of free space at acquisition. Tools media adds a separate copy
+     of the selected payloads during the build.
    - The runtime host's Secure Boot template must trust Windows UEFI CA 2023
      for images that select the 2023 boot manager.
 2. Before a live build, compare `bcdedit /enum firmware` entry counts and

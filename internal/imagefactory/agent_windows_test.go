@@ -141,6 +141,7 @@ func TestFactoryAgentConversation(t *testing.T) {
 	first := setupCheckpoint{Phase: "firstlogon", Boot: fixtureFirstLogonBoot, SpecializeBoot: fixtureSpecializeBoot, Steps: map[string]int64{"specialize": 3, "firstlogon": 3}}
 	zero := uint32(0)
 	settled := setupCheckpoint{Phase: "settle-reboot", Boot: fixtureSettledBoot, SpecializeBoot: fixtureSpecializeBoot, RebootFrom: fixtureFirstLogonBoot, Reboots: 1, ServicingBefore: &zero, ServicingAfter: &zero}
+	var installed []toolOutcome
 	dial := fakeFactoryAgent(func(argv []string, input []byte) ([]byte, int) {
 		if slices.Equal(argv, []string{guestagent.WindowsPath, "version"}) {
 			stages = append(stages, "proof")
@@ -193,6 +194,25 @@ func TestFactoryAgentConversation(t *testing.T) {
 			case "firstlogon":
 				b, _ := json.Marshal(first)
 				return b, 0
+			case "install-tool":
+				plan, _ := payload.Data["tool"].(map[string]any)
+				name, _ := plan["name"].(string)
+				stages[len(stages)-1] += "/" + name
+				code := 0
+				if name == "powershell" {
+					code = 3010
+				}
+				installed = append(installed, toolOutcome{Name: name, ExitCode: code, RebootRequested: code == 3010})
+				cp := first
+				cp.Phase, cp.ToolResults = "policy", installed
+				b, _ := json.Marshal(cp)
+				return b, 0
+			case "tools":
+				cp := first
+				cp.Phase, cp.Steps, cp.ToolResults = "tools", map[string]int64{"tools": 1}, installed
+				settled.ToolResults = installed
+				b, _ := json.Marshal(cp)
+				return b, 0
 			case "reboot":
 				return []byte("settle-reboot-scheduled"), 0
 			case "boot":
@@ -236,6 +256,7 @@ func TestFactoryAgentConversation(t *testing.T) {
 	})
 	config := testConfig()
 	config.Defender = defenderTamper
+	config.Tools = []string{"powershell", "zstd"}
 	session := guestSetupSession{record: r, config: config, dial: dial, bootStart: time.Now(), save: func() error { return nil }}
 	if err := session.prepare(t.Context()); err != nil {
 		t.Fatal(err)
@@ -253,7 +274,7 @@ func TestFactoryAgentConversation(t *testing.T) {
 	if err := session.shutdown(t.Context(), wait("exit", shutdownExitBudget), wait("absence", shutdownAbsentBudget)); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(stages, []string{"proof", "firstlogon", "policy", "reboot", "boot", "settled", "quiescence", "installation", "validate", "runner", "validated", "installation", "sanitize", "shutdown", "exit", "absence"}) || r.Phase != "shutdown" || r.Manifest.Topology == nil || r.Manifest.RunnerVersion != "2.300.0" || !r.Manifest.AutologonAccountMatches {
+	if !slices.Equal(stages, []string{"proof", "firstlogon", "policy", "install-tool/zstd", "install-tool/powershell", "tools", "reboot", "boot", "settled", "quiescence", "installation", "validate", "runner", "validated", "installation", "sanitize", "shutdown", "exit", "absence"}) || r.Phase != "shutdown" || r.Manifest.Topology == nil || r.Manifest.RunnerVersion != "2.300.0" || !r.Manifest.AutologonAccountMatches {
 		t.Fatal("wrong factory conversation")
 	}
 	if _, ok := r.Manifest.PhaseMS["policy"]; !ok {

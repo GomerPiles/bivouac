@@ -11,11 +11,24 @@ public static class SpikeISO {
 }
 "@
  $image=New-Object -ComObject IMAPI2FS.MsftFileSystemImage
- $image.FileSystemsToCreate=3
- $image.VolumeName='HCSSETUP'
- $image.Root.AddTree($data.assets,$false)
- $stream=[SpikeISO]::Text($data.unattend)
- $image.Root.AddFile('Autounattend.xml',$stream)
+ if($data.media_blocks){
+  $image.FileSystemsToCreate=4
+  $image.UDFRevision=0x201
+  $image.FreeMediaBlocks=[int]$data.media_blocks
+  $image.VolumeName='HCSTOOLS'
+  if($data.assets -and (Get-ChildItem -LiteralPath $data.assets | Select-Object -First 1)){
+   $image.Root.AddTree($data.assets,$false)
+  }
+  if($data.layout){
+   $image.Root.AddTree($data.layout,$true)
+  }
+ }else{
+  $image.FileSystemsToCreate=3
+  $image.VolumeName='HCSSETUP'
+  $image.Root.AddTree($data.assets,$false)
+  $stream=[SpikeISO]::Text($data.unattend)
+  $image.Root.AddFile('Autounattend.xml',$stream)
+ }
  $result=$image.CreateResultImage()
  [SpikeISO]::Save($result.ImageStream,$data.destination)
  exit 0

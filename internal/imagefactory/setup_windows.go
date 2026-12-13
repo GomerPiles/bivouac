@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -48,17 +49,28 @@ type setupCheckpoint struct {
 	ServicingBefore *uint32          `json:"servicing_before,omitempty"`
 	ServicingAfter  *uint32          `json:"servicing_after,omitempty"`
 	Steps           map[string]int64 `json:"steps"`
+	ToolResults     []toolOutcome    `json:"tool_results,omitempty"`
+}
+
+type toolRequest struct {
+	Name      string `json:"name"`
+	File      string `json:"file"`
+	SHA256    string `json:"sha256"`
+	INFSHA256 string `json:"inf_sha256,omitempty"`
+	guestTool
 }
 
 type setupControlRequest struct {
-	Action               string `json:"action"`
-	Name                 string `json:"name"`
-	User                 string `json:"user"`
-	AutologonSHA256      string `json:"autologon_sha256"`
-	Boot                 string `json:"boot"`
-	ElapsedMS            int64  `json:"elapsed_ms"`
-	Defender             string `json:"defender,omitempty"`
-	OfflineTamperWritten bool   `json:"offline_tamper_written,omitempty"`
+	Action               string        `json:"action"`
+	Name                 string        `json:"name"`
+	User                 string        `json:"user"`
+	AutologonSHA256      string        `json:"autologon_sha256"`
+	Boot                 string        `json:"boot"`
+	ElapsedMS            int64         `json:"elapsed_ms"`
+	Defender             string        `json:"defender,omitempty"`
+	OfflineTamperWritten bool          `json:"offline_tamper_written,omitempty"`
+	Tool                 *toolRequest  `json:"tool,omitempty"`
+	Tools                []toolRequest `json:"tools,omitempty"`
 }
 
 type guestSetupSession struct {
@@ -180,8 +192,9 @@ func (o *policyObservation) verify(quiescence bool) error {
 	return nil
 }
 
-func (s guestSetupSession) observePolicy(ctx context.Context, prior setupCheckpoint, phase, script string, budget time.Duration, target **policyObservation) error {
-	return s.phase(ctx, phase, "started", budget, func(ctx context.Context) error {
+func (s guestSetupSession) observePolicy(ctx context.Context, prior setupCheckpoint, phase, script string, budget time.Duration, target **policyObservation) (setupCheckpoint, error) {
+	var next setupCheckpoint
+	err := s.phase(ctx, phase, "started", budget, func(ctx context.Context) error {
 		request := s.request(phase, prior.Boot, 0)
 		request.Defender = s.config.Defender
 		request.OfflineTamperWritten = s.record.Manifest.OfflineTamperWritten
@@ -216,8 +229,73 @@ func (s guestSetupSession) observePolicy(ctx context.Context, prior setupCheckpo
 		if !cp.valid(phase) || !cp.sameBoot(prior) || !found || ms < 0 || ms > budget.Milliseconds() {
 			return errors.New("policy phase checkpoint invalid")
 		}
+		next = cp
 		return nil
 	})
+	return next, err
+}
+
+func (s guestSetupSession) installTools(ctx context.Context, policy setupCheckpoint, tools []tool, plan []toolRequest) (setupCheckpoint, error) {
+	if !policy.valid("policy") || len(policy.ToolResults) != 0 {
+		return setupCheckpoint{}, errors.New("tools require a clean policy checkpoint")
+	}
+	budget := 15 * time.Second
+	for _, t := range tools {
+		budget += time.Duration(t.InstallSeconds) * time.Second
+	}
+	var completed setupCheckpoint
+	err := s.phase(ctx, "tools", "started", budget, func(ctx context.Context) error {
+		started := time.Now()
+		var results []toolOutcome
+		for i, t := range tools {
+			request := s.request("install-tool", policy.Boot, 0)
+			request.Tool = &plan[i]
+			installCtx, cancel := context.WithTimeout(ctx, time.Duration(t.InstallSeconds)*time.Second)
+			next, err := s.checkpoint(installCtx, request, "policy")
+			err = errors.Join(err, installCtx.Err())
+			cancel()
+			if err != nil {
+				return fmt.Errorf("install %s: %w", t.Name, err)
+			}
+			if !next.sameBoot(policy) || len(next.ToolResults) != i+1 || !slices.Equal(results, next.ToolResults[:i]) {
+				return errors.New("unexpected tool install checkpoint")
+			}
+			got := next.ToolResults[i]
+			if got.Name != t.Name || !slices.Contains(t.ExitCodes, got.ExitCode) || got.RebootRequested != (got.ExitCode == 3010) {
+				return errors.New("invalid tool install outcome")
+			}
+			results = next.ToolResults
+			s.record.GuestSetupTools = results
+		}
+		request := s.request("tools", policy.Boot, time.Since(started).Milliseconds())
+		request.Tools = plan
+		next, err := s.checkpoint(ctx, request, "tools")
+		if err != nil {
+			return err
+		}
+		ms, found := next.Steps["tools"]
+		if !next.sameBoot(policy) || !slices.Equal(results, next.ToolResults) || !found || ms < 0 || ms > budget.Milliseconds() {
+			return errors.New("tools checkpoint invalid")
+		}
+		completed = next
+		return nil
+	})
+	return completed, err
+}
+
+func guestToolsPlan(tools []tool) []toolRequest {
+	var plan []toolRequest
+	for _, t := range tools {
+		request := toolRequest{Name: t.Name, File: t.File, SHA256: t.PayloadSHA256, guestTool: t.guestTool}
+		if t.Kind == "vs-layout" {
+			request.File = `VS\` + request.File
+		}
+		if t.Name == "git" {
+			request.INFSHA256 = hashBytes([]byte(gitINF))
+		}
+		plan = append(plan, request)
+	}
+	return plan
 }
 
 func (s guestSetupSession) firstLogon(ctx context.Context) (setupCheckpoint, error) {
@@ -264,6 +342,9 @@ func (s guestSetupSession) firstLogon(ctx context.Context) (setupCheckpoint, err
 }
 
 func (s guestSetupSession) settle(ctx context.Context, previous setupCheckpoint) (setupCheckpoint, error) {
+	if !previous.valid("tools") {
+		return setupCheckpoint{}, errors.New("settle reboot requires a tools checkpoint")
+	}
 	if previous.Reboots >= maxSettleReboots {
 		return setupCheckpoint{}, errors.New("planned guest reboot bound exceeded")
 	}
@@ -289,7 +370,7 @@ func (s guestSetupSession) settle(ctx context.Context, previous setupCheckpoint)
 	if after.Reboots > maxSettleReboots {
 		return after, errors.New("planned guest reboot bound exceeded")
 	}
-	if after.Reboots != previous.Reboots+1 || after.RebootFrom != previous.Boot || after.Boot != boot || after.SpecializeBoot != previous.SpecializeBoot {
+	if after.Reboots != previous.Reboots+1 || after.RebootFrom != previous.Boot || after.Boot != boot || after.SpecializeBoot != previous.SpecializeBoot || !slices.Equal(previous.ToolResults, after.ToolResults) {
 		return after, errors.New("settle reboot did not prove a new boot")
 	}
 	if after.ServicingBefore == nil || *after.ServicingBefore > 3 || after.ServicingAfter == nil || *after.ServicingAfter > 3 {
@@ -340,18 +421,25 @@ func (s guestSetupSession) prepare(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := s.observePolicy(ctx, first, "policy", setupPolicyEntry, policyBudget, &s.record.Manifest.Policy); err != nil {
+	policy, err := s.observePolicy(ctx, first, "policy", setupPolicyEntry, policyBudget, &s.record.Manifest.Policy)
+	if err != nil {
+		return err
+	}
+	tools := selectedTools(s.config.Tools)
+	plan := guestToolsPlan(tools)
+	installed, err := s.installTools(ctx, policy, tools, plan)
+	if err != nil {
 		return err
 	}
 	var settled setupCheckpoint
 	if err := s.phase(ctx, "settle-reboot", "reboot-requested", settleBudget, func(ctx context.Context) error {
 		var err error
-		settled, err = s.settle(ctx, first)
+		settled, err = s.settle(ctx, installed)
 		return err
 	}); err != nil {
 		return err
 	}
-	if err := s.observePolicy(ctx, settled, "quiescence", setupQuiescenceEntry, quiescenceBudget, &s.record.Manifest.Quiescence); err != nil {
+	if _, err := s.observePolicy(ctx, settled, "quiescence", setupQuiescenceEntry, quiescenceBudget, &s.record.Manifest.Quiescence); err != nil {
 		return err
 	}
 	if err := s.phase(ctx, "validate", "started", validateBudget, func(ctx context.Context) error {
@@ -359,11 +447,13 @@ func (s guestSetupSession) prepare(ctx context.Context) error {
 		if err := validateGuest(ctx, s.config, s.record, s.dial); err != nil {
 			return err
 		}
-		next, err := s.checkpoint(ctx, s.request("validated", settled.Boot, time.Since(started).Milliseconds()), "validate")
+		request := s.request("validated", settled.Boot, time.Since(started).Milliseconds())
+		request.Tools = plan
+		next, err := s.checkpoint(ctx, request, "validate")
 		if err != nil {
 			return err
 		}
-		if !next.sameBoot(settled) {
+		if !next.sameBoot(settled) || !slices.Equal(settled.ToolResults, next.ToolResults) {
 			return errors.New("guest boot changed during validation")
 		}
 		return nil

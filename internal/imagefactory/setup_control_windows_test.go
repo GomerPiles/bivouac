@@ -54,7 +54,9 @@ try {
 func TestSetupControlActions(t *testing.T) {
 	const journalPath = `'C:\ProgramData\Bivouac\Image\setup-journal.json'`
 	base := setupCheckpoint{Phase: "firstlogon", Boot: fixtureFirstLogonBoot, SpecializeBoot: fixtureSpecializeBoot, Steps: map[string]int64{"specialize": 5, "firstlogon": 15}}
-	base.Phase = "policy"
+	base.Phase = "tools"
+	policy := base
+	policy.Phase = "policy"
 	pending := base
 	pending.RebootFrom, pending.Reboots = base.Boot, 1
 	before := uint32(3)
@@ -73,8 +75,13 @@ func TestSetupControlActions(t *testing.T) {
 		checkpoint                                    setupCheckpoint
 		mask                                          uint32
 		exit, calls                                   int
+		installerExit                                 int
 	}{
 		{name: "boot reads nonce without journal", action: "boot", boot: base.Boot, checkpoint: pending, ack: base.Boot},
+		{name: "reboot requires tools", action: "reboot", boot: base.Boot, requestedBoot: base.Boot, checkpoint: policy, exit: 18},
+		{name: "empty tools checkpoint", action: "tools", boot: base.Boot, requestedBoot: base.Boot, checkpoint: policy, phase: "tools"},
+		{name: "installer requests reboot", action: "install-tool", boot: base.Boot, requestedBoot: base.Boot, checkpoint: policy, installerExit: 3010, calls: 1},
+		{name: "installer initiated reboot fails", action: "install-tool", boot: base.Boot, requestedBoot: base.Boot, checkpoint: policy, installerExit: 1641, exit: 67, calls: 1},
 		{name: "unrequested reboot", action: "settled", boot: settled.Boot, requestedBoot: settled.Boot, checkpoint: base, exit: 45},
 		{name: "reboot intent and ack", action: "reboot", boot: base.Boot, requestedBoot: base.Boot, checkpoint: base, mask: 3, ack: "settle-reboot-scheduled", calls: 1},
 		{name: "reboot bound", action: "reboot", boot: base.Boot, requestedBoot: base.Boot, checkpoint: pending, exit: 42},
@@ -92,6 +99,11 @@ func TestSetupControlActions(t *testing.T) {
 			mocks := `
 function Get-SetupBoot {return $fixture.boot}
 function Require-FactoryAutologon($Data){}
+function Install-FactoryTool($Tool){
+ if($Tool.name -ne 'git'){throw 'unexpected installer'}
+ [IO.File]::AppendAllText($fixture.calls,'1')
+ return [int]$fixture.installer_exit
+}
 function Test-Path {
  param($LiteralPath)
  if($fixture.data.action -ceq 'boot' -and $LiteralPath -ceq $fixture.path){throw 'boot probe read the journal'}
@@ -114,10 +126,14 @@ function Invoke-ImageTool([string]$Path,[string[]]$Arguments){
 			if err := os.WriteFile(journal, initial, 0600); err != nil {
 				t.Fatal(err)
 			}
+			request := setupControlRequest{Action: tc.action, Boot: tc.requestedBoot, ElapsedMS: 40}
+			if tc.action == "install-tool" {
+				request.Tool = &guestToolsPlan(selectedTools([]string{"git"}))[0]
+			}
 			input, _ := json.Marshal(map[string]any{
 				"path": journal, "calls": calls,
-				"boot": tc.boot, "mask": tc.mask,
-				"data": setupControlRequest{Action: tc.action, Boot: tc.requestedBoot, ElapsedMS: 40},
+				"boot": tc.boot, "mask": tc.mask, "installer_exit": tc.installerExit,
+				"data": request,
 			})
 			script := `
 $ErrorActionPreference='Stop'
@@ -172,6 +188,10 @@ $data.user=$env:USERNAME
 			case "reboot intent and ack":
 				if cp.ServicingBefore == nil || *cp.ServicingBefore != 3 || cp.RebootFrom != tc.boot || cp.Reboots != 1 {
 					t.Fatal("reboot intent or servicing mask missing")
+				}
+			case "installer requests reboot", "installer initiated reboot fails":
+				if len(cp.ToolResults) != 1 || cp.ToolResults[0] != (toolOutcome{Name: "git", ExitCode: tc.installerExit, RebootRequested: true}) || int(cp.FailedStep) != tc.exit {
+					t.Fatal("installer outcome missing from journal")
 				}
 			case "boot reads nonce without journal":
 				if !bytes.Equal(body, initial) {
