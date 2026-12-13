@@ -115,6 +115,9 @@ func acquireTool(ctx context.Context, cache string, t tool, r *record) (string, 
 	return path, nil
 }
 
+// The staging script writes this file; the read-only guest probe uses it.
+const toolsMediaMarker, toolsMediaMarkerText = "bivouac-tools-media.txt", "HCSTOOLS"
+
 func (r *record) toolsDisk() string {
 	return filepath.Join(r.Workspace, "setup-private", "tools.vhdx")
 }
@@ -128,7 +131,7 @@ func toolsDiskCapacity(payload uint64) (uint64, error) {
 	return (payload + margin + alignment - 1) &^ (alignment - 1), nil
 }
 
-func stageToolsDisk(ctx context.Context, r *record, size uint64, layout string, save func() error, create func(string, uint64) error, run func(context.Context, string, any, bool) ([]byte, error)) error {
+func stageToolsDisk(ctx context.Context, r *record, size uint64, layout string, expected []layoutFile, save func() error, create func(string, uint64) error, run func(context.Context, string, any, bool) ([]byte, error)) error {
 	if err := r.intent("tools_create", save); err != nil {
 		return err
 	}
@@ -141,8 +144,12 @@ func stageToolsDisk(ctx context.Context, r *record, size uint64, layout string, 
 			return err
 		}
 	}
+	inventory, err := json.Marshal(expected)
+	if err != nil {
+		return err
+	}
 	data := r.scriptData()
-	data["layout"] = layout
+	data["layout"], data["expected"] = layout, string(inventory)
 	out, err := run(ctx, nativeTool+stageTools, data, true)
 	r.hostError("tools_stage", err)
 	if err != nil {
@@ -178,6 +185,8 @@ func prepareToolsMedia(ctx context.Context, c Config, r *record, tools []tool) e
 	var records []ToolRecord
 	var payloadBytes uint64
 	var layout string
+	// Every file the staged volume must hold, re-verified before it is detached.
+	expected := []layoutFile{{Path: toolsMediaMarker, Size: int64(len(toolsMediaMarkerText)), SHA256: hashBytes([]byte(toolsMediaMarkerText))}}
 	for _, t := range tools {
 		path, err := acquireTool(ctx, cache, t, r)
 		if err != nil {
@@ -185,16 +194,21 @@ func prepareToolsMedia(ctx context.Context, c Config, r *record, tools []tool) e
 		}
 		record := t.ToolRecord
 		if t.Kind == "vs-layout" {
-			layout, record, err = ensureLayout(ctx, cache, path, t, r)
+			var files []layoutFile
+			layout, record, files, err = ensureLayout(ctx, cache, path, t, r)
 			if err != nil {
 				return err
+			}
+			for _, f := range files {
+				expected = append(expected, layoutFile{Path: "VS/" + f.Path, Size: f.Size, SHA256: f.SHA256})
 			}
 			payloadBytes += record.LayoutBytes
 		} else {
-			n, _, err := copyPinned(ctx, path, filepath.Join(assets, t.File), t.PayloadSHA256, t.MaxBytes)
+			n, hash, err := copyPinned(ctx, path, filepath.Join(assets, t.File), t.PayloadSHA256, t.MaxBytes)
 			if err != nil {
 				return err
 			}
+			expected = append(expected, layoutFile{Path: t.File, Size: n, SHA256: hash})
 			payloadBytes += uint64(n) // #nosec G115 -- copyPinned returns a checked nonnegative length on success.
 		}
 		if t.Name == "git" {
@@ -202,6 +216,7 @@ func prepareToolsMedia(ctx context.Context, c Config, r *record, tools []tool) e
 				return err
 			}
 			payloadBytes += uint64(len(gitINF))
+			expected = append(expected, layoutFile{Path: "git.inf", Size: int64(len(gitINF)), SHA256: hashBytes([]byte(gitINF))})
 		}
 		records = append(records, record)
 	}
@@ -220,7 +235,7 @@ func prepareToolsMedia(ctx context.Context, c Config, r *record, tools []tool) e
 	}
 	stageCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
-	if err := stageToolsDisk(stageCtx, r, capacity, layout, r.save, createDynamicDisk, runHost); err != nil {
+	if err := stageToolsDisk(stageCtx, r, capacity, layout, expected, r.save, createDynamicDisk, runHost); err != nil {
 		return err
 	}
 	r.Manifest.Tools = records

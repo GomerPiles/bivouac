@@ -836,7 +836,7 @@ owner's live-validation approval.
      the ISO plus three times 125% of the image's TOTALBYTES and tool
      reserves plus 10 GiB. VS layout acquisition requires 16 GiB free at
      acquisition. Tools add a temporary read-only NTFS VHDX sized from
-     the payloads, with 512 MiB for filesystem overhead and copy slack.
+     the payloads, with 512 MiB for filesystem overhead and copy slack (at most 33 GiB).
    - The runtime host's Secure Boot template must trust Windows UEFI CA 2023
      for images that select the 2023 boot manager.
 2. Before a live build, compare `bcdedit /enum firmware` entry counts and

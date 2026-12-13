@@ -145,11 +145,19 @@ const storageFixturePS = `
   if($LiteralPath -match '\\System32\\(?:dism|bcdedit)\.exe$'){return [pscustomobject]@{VersionInfo=[pscustomobject]@{FileMajorPart=10;FileMinorPart=0;FileBuildPart=26300;FilePrivatePart=1}}}
   Microsoft.PowerShell.Management\Get-Item -Force -LiteralPath $LiteralPath
  }
+ function Set-Acl($LiteralPath,$AclObject){
+  if($LiteralPath -cne ((Join-Path $fixture.workspace 'setup-private\tools-mount')+'\') -or $AclObject.GetSecurityDescriptorSddlForm('All') -cnotmatch '^O:BAG:SYD:P\(A;OICI;FA;;;SY\)\(A;OICI;FA;;;BA\)\(A;OICI;0x1200a9;;;BU\)$'){throw 'tools volume protection'}
+  Trace 'protect_tools'
+ }
  function Invoke-ImageTool([string]$Path,[string[]]$Arguments){
   if($fixture.tools){
    $mount=Join-Path $fixture.workspace 'setup-private\tools-mount'
    if(!$Path.EndsWith('robocopy.exe') -or '/COPY:DAT' -notin $Arguments -or '/E' -notin $Arguments -or '/256' -in $Arguments){throw 'tools copy plan'}
-   if($Arguments[0] -ceq (Join-Path $fixture.workspace 'tool-assets') -and $Arguments[1] -ceq $mount){Trace 'copy_assets';return 1}
+   if($Arguments[0] -ceq (Join-Path $fixture.workspace 'tool-assets') -and $Arguments[1] -ceq $mount){
+    Trace 'copy_assets'
+    if($fixture.refuse -eq 'plant'){[IO.File]::WriteAllText((Join-Path $mount 'planted.cer'),'x')}
+    return 1
+   }
    if($Arguments[0] -ceq $fixture.layout -and $Arguments[1] -ceq (Join-Path $mount 'VS')){Trace 'copy_layout';return 1}
    throw 'tools copy targets'
   }

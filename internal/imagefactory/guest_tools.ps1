@@ -28,9 +28,17 @@ function Install-FactoryTool($Tool,[string]$DiskGuid){
   'msi' {return (Invoke-ImageTool (Join-Path $env:SystemRoot 'System32\msiexec.exe') $arguments $Tool.exit_codes)}
   'vs-layout' {
    $certs=Join-Path $media 'VS\Certificates'
-   foreach($name in @('manifestRootCertificate.cer','manifestCounterSignRootCertificate.cer','vs_installer_opc.RootCertificate.cer')){
-    Import-Certificate -FilePath (Join-Path $certs $name) -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
-   }
+   # Only Microsoft Root Certificate Authority 2010 or 2011 may enter the root store.
+   $roots=@('3B1EFD3A66EA28B16697394703A72CA340A05BD5','8F43288AD272F3103B6FB1428485EA3014C0BCFE')
+   $store=[Security.Cryptography.X509Certificates.X509Store]::new('Root','LocalMachine')
+   try{
+    $store.Open('ReadWrite')
+    foreach($name in @('manifestRootCertificate.cer','manifestCounterSignRootCertificate.cer','vs_installer_opc.RootCertificate.cer')){
+     $cert=[Security.Cryptography.X509Certificates.X509Certificate2]::new((Join-Path $certs $name))
+     if($cert.Thumbprint -notin $roots){throw 'VS layout root certificate'}
+     $store.Add($cert)
+    }
+   }finally{$store.Dispose()}
    Add-FactoryIntermediate
    Set-SetupDword 'HKLM:\SOFTWARE\Policies\Microsoft\VisualStudio\Setup' 'BackgroundDownloadDisabled' 1
    Set-SetupDword 'HKLM:\SOFTWARE\Policies\Microsoft\VisualStudio\SQM' 'OptIn' 0
@@ -83,7 +91,7 @@ function Invoke-FactoryToolCheck([string]$Path,[string[]]$Arguments){
  $ErrorActionPreference='Continue'
  $global:LASTEXITCODE=$null
  $output=& $Path @Arguments 2>$null
- if($script:toolCheck -and $null -ne $LASTEXITCODE){$script:toolCheck.exit=[Math]::Min([Math]::Max([int]$LASTEXITCODE,0),999)}
+ if($script:toolCheck -and $null -ne $LASTEXITCODE){$code=[int]$LASTEXITCODE;$script:toolCheck.exit=if($code -lt 0 -or $code -gt 999){999}else{$code}}
  if($null -eq $LASTEXITCODE -or $LASTEXITCODE -ne 0){throw 'tool verification exit'}
  return ($output -join "`n").Trim()
 }

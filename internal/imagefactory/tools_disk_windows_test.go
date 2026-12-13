@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,7 +51,7 @@ func TestToolsDiskStorageIntents(t *testing.T) {
 			r := &record{Workspace: t.TempDir()}
 			saved := map[string]bool{}
 			var created, staged bool
-			err := stageToolsDisk(t.Context(), r, 3<<30, "fixture-layout", func() error {
+			err := stageToolsDisk(t.Context(), r, 3<<30, "fixture-layout", []layoutFile{{Path: "VS/a", Size: 1, SHA256: "aa"}}, func() error {
 				for k := range r.StorageIntents {
 					if k == fail {
 						return errors.New("fixture save failure")
@@ -68,7 +69,7 @@ func TestToolsDiskStorageIntents(t *testing.T) {
 				data := input.(map[string]string)
 				var intents map[string]bool
 				if !created || !saved["tools_attach"] || !saved["tools_access"] || json.Unmarshal([]byte(data["storage_intents"]), &intents) != nil ||
-					!intents["tools_create"] || !intents["tools_attach"] || !intents["tools_access"] || data["layout"] != "fixture-layout" ||
+					!intents["tools_create"] || !intents["tools_attach"] || !intents["tools_access"] || data["layout"] != "fixture-layout" || data["expected"] != `[{"path":"VS/a","size":1,"sha256":"aa"}]` ||
 					script != nativeTool+stageTools || !output {
 					t.Fatal("unrecorded tools staging")
 				}
@@ -90,14 +91,17 @@ func TestToolsDiskStorageIntents(t *testing.T) {
 }
 
 func TestStageAndDetachToolsDisk(t *testing.T) {
-	for _, failure := range []string{"", "mount_tools", "access_tools", "copy_layout"} {
+	for _, failure := range []string{"", "mount_tools", "access_tools", "copy_layout", "plant"} {
 		t.Run(failure, func(t *testing.T) {
 			t.Parallel()
 			f := newStorageFixture(t, "layout")
 			f.options["tools"], f.options["layout"] = true, "fixture-layout"
 			f.options["fail_after"] = failure
-			if failure == "copy_layout" {
+			switch failure {
+			case "copy_layout":
 				f.options["fail"] = failure
+			case "plant":
+				f.options["refuse"] = failure
 			}
 			f.state["tools_attached"], f.state["tools_access"] = false, false
 			writeFixtureJSON(t, f.statePath, f.state)
@@ -113,16 +117,17 @@ func TestStageAndDetachToolsDisk(t *testing.T) {
 			r := &record{BuildID: f.id, Workspace: f.workspace, StorageIntents: map[string]bool{"tools_create": true, "tools_attach": true, "tools_access": true}}
 			data := r.scriptData()
 			data["layout"] = "fixture-layout"
+			data["expected"] = fmt.Sprintf(`[{"path":%q,"size":%d,"sha256":%q}]`, toolsMediaMarker, len(toolsMediaMarkerText), hashBytes([]byte(toolsMediaMarkerText)))
 			out, err := f.run(stageTools, data)
 			if failure == "" {
 				var result map[string]string
-				if err != nil || json.Unmarshal(out, &result) != nil || result["disk_guid"] != fixtureToolsGUID {
+				if err != nil || json.Unmarshal(out, &result) != nil || result["disk_guid"] != fixtureToolsGUID || !slices.Contains(f.trace(), "protect_tools") {
 					t.Fatal("staging proof missing", err)
 				}
 			} else if err == nil {
 				t.Fatal("lost injected staging error")
 			}
-			f.options["fail_after"], f.options["fail"] = "", ""
+			f.options["fail_after"], f.options["fail"], f.options["refuse"] = "", "", ""
 			if failure == "access_tools" {
 				before := f.trace()
 				f.options["refuse"] = "backing"
