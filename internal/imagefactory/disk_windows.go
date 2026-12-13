@@ -14,6 +14,14 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func createDynamicDisk(path string, size uint64) error {
+	h, err := vhd.CreateVirtualDisk(path, vhd.VirtualDiskAccessNone, vhd.CreateVirtualDiskFlagNone, &vhd.CreateVirtualDiskParameters{Version: 2, Version2: vhd.CreateVersion2{MaximumSize: size, SectorSizeInBytes: 512, PhysicalSectorSizeInByte: 512}})
+	if err != nil {
+		return err
+	}
+	return windows.CloseHandle(windows.Handle(h))
+}
+
 func openReadOnlyPinned(path string) (*os.File, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {

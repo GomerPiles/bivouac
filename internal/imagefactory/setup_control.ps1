@@ -42,7 +42,7 @@ try{
    Require-SetupPhase $journal 'firstlogon'
    if($journal.boot -ne $boot -or $data.boot -ne $boot -or $journal.reboots -ne 0){exit 40}
    Require-FactoryAutologon $data
-   $facts=Read-FactoryPolicy $data.defender $true ($data.offline_tamper_written -eq $true)
+   $facts=Read-FactoryPolicy $data.defender $true ($data.offline_tamper_written -eq $true) $data.tools_disk_guid
    if(@($facts.defender.exclusions | Where-Object {!$_.root_listed -or $_.check_exit -ne 0 -or !$_.excluded}).Count){
     Save-SetupFailure $journal 60
     Write-SetupResult @{facts=$facts}
@@ -62,7 +62,7 @@ try{
    Require-FactoryAutologon $data
    if($data.tool.name -in $journal.tool_results.name){exit 67}
    $code=-1
-   try{$code=Install-FactoryTool $data.tool}catch{}
+   try{$code=Install-FactoryTool $data.tool $data.tools_disk_guid}catch{}
    $outcome=@{name=$data.tool.name;exit_code=$code;reboot_requested=($code -in @(3010,1641))}
    $results=@()
    if($journal.tool_results){$results+=@($journal.tool_results)}
@@ -121,7 +121,7 @@ try{
    Require-SetupPhase $journal 'settle-reboot'
    if($journal.boot -ne $boot -or $data.boot -ne $boot){exit 40}
    Require-FactoryAutologon $data
-   $facts=Read-FactoryPolicy $data.defender $false ($data.offline_tamper_written -eq $true)
+   $facts=Read-FactoryPolicy $data.defender $false ($data.offline_tamper_written -eq $true) $data.tools_disk_guid
    if(@($facts.defender.exclusions | Where-Object {!$_.root_listed -or $_.check_exit -ne 0 -or !$_.excluded}).Count){
     Save-SetupFailure $journal 60
     Write-SetupResult @{facts=$facts}

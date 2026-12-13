@@ -624,7 +624,8 @@ after a host driver update. Time zone and execution policy come from the media.
   host’s VHD path, so offreg writes and verifies plain GPT devices and marks
   the hive as a system store for specialize.
 - **Tool catalog.** Opt-in, source-pinned tools are fetched and verified on
-  the host, installed from read-only build media and verified after reboot.
+  the host, installed from a read-only NTFS VHDX attached during the build,
+  and verified after reboot.
   Enabling a tool accepts its license. Visual Studio Build Tools entitlement
   belongs to the operator.
 - **Build and publication.** Start from generalized OOBE with no runner,

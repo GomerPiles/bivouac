@@ -10,16 +10,14 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Microsoft/go-winio/vhd"
 	"golang.org/x/sys/windows"
 )
 
 func createBase(path string, gb uint32) error {
-	h, err := vhd.CreateVirtualDisk(path, vhd.VirtualDiskAccessNone, vhd.CreateVirtualDiskFlagNone, &vhd.CreateVirtualDiskParameters{Version: 2, Version2: vhd.CreateVersion2{MaximumSize: uint64(gb) << 30, SectorSizeInBytes: 512, PhysicalSectorSizeInByte: 512}})
-	if err != nil {
+	if err := createDynamicDisk(path, uint64(gb)<<30); err != nil {
 		return errors.New("owned base VHDX creation failed")
 	}
-	return windows.CloseHandle(windows.Handle(h))
+	return nil
 }
 
 func prepareBase(ctx context.Context, c Config, r *record) error {

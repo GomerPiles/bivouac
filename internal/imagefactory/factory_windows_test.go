@@ -152,6 +152,7 @@ func TestPowerShellSyntax(t *testing.T) {
 	script := `$ErrorActionPreference='Stop';$data=[Console]::In.ReadToEnd()|ConvertFrom-Json;foreach($text in $data){$tokens=$null;$errors=$null;[void][Management.Automation.Language.Parser]::ParseInput($text,[ref]$tokens,[ref]$errors);if($errors.Count){exit 1}};[Console]::Out.Write('parsed')`
 	texts := []string{embeddedSignatures, offlineEncryption, nativeTool + embeddedSignatures + bootHelpers + baseDisk, offlineEncryption + offlinePayload + stageSetup, bootHelpers, baseDisk, bootHelpers + baseDisk, makeISO, runnerExtract, guestVideo, nativeTool, setupJournal, answerCleanup, setupEntry, sanitizeEntry, setupJournal + nativeTool + guestVideo + guestSetup, guestSetup, stageSetup, guestSpecialize, guestValidate, imageSanitize, autologonSecret, inspectDisk, detachDisk, runnerCheck, offlineFiles, offlinePayload, guestBootstrap}
 	texts = append(texts, setupJournal+guestSpecialize, setupPolicyEntry, setupQuiescenceEntry)
+	texts = append(texts, nativeTool+stageTools)
 	b, _ := json.Marshal(texts)
 	if got := runTestPS(t, script, b); got != "parsed" {
 		t.Fatal("scripts did not parse")

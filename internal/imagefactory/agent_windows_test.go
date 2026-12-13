@@ -137,7 +137,7 @@ func answerInstallation(respond func([]string, []byte) ([]byte, int)) func([]str
 
 func TestFactoryAgentConversation(t *testing.T) {
 	var stages []string
-	r := &record{Name: "bivouac-aaaaaaa", Manifest: Manifest{ProbeSHA256: strings.Repeat("a", 64), ValidationSHA256: strings.Repeat("b", 64), AutologonSHA256: strings.Repeat("c", 64), Defender: defenderTamper, OfflineTamperWritten: true}}
+	r := &record{Name: "bivouac-aaaaaaa", ToolsDiskGUID: "{11111111-1111-1111-1111-111111111111}", Manifest: Manifest{ProbeSHA256: strings.Repeat("a", 64), ValidationSHA256: strings.Repeat("b", 64), AutologonSHA256: strings.Repeat("c", 64), Defender: defenderTamper, OfflineTamperWritten: true}}
 	first := setupCheckpoint{Phase: "firstlogon", Boot: fixtureFirstLogonBoot, SpecializeBoot: fixtureSpecializeBoot, Steps: map[string]int64{"specialize": 3, "firstlogon": 3}}
 	zero := uint32(0)
 	settled := setupCheckpoint{Phase: "settle-reboot", Boot: fixtureSettledBoot, SpecializeBoot: fixtureSpecializeBoot, RebootFrom: fixtureFirstLogonBoot, Reboots: 1, ServicingBefore: &zero, ServicingAfter: &zero}
@@ -181,7 +181,7 @@ func TestFactoryAgentConversation(t *testing.T) {
 				protected, live = true, 5
 			}
 			facts.Defender.TamperProtected, facts.Defender.TamperDWORD = &protected, &live
-			if payload.Data["boot"] != cp.Boot || payload.Data["defender"] != defenderTamper || payload.Data["offline_tamper_written"] != true {
+			if payload.Data["boot"] != cp.Boot || payload.Data["defender"] != defenderTamper || payload.Data["offline_tamper_written"] != true || payload.Data["tools_disk_guid"] != r.ToolsDiskGUID {
 				return nil, 40
 			}
 			cp.Phase, cp.Steps = action, map[string]int64{action: 1}
@@ -195,6 +195,9 @@ func TestFactoryAgentConversation(t *testing.T) {
 				b, _ := json.Marshal(first)
 				return b, 0
 			case "install-tool":
+				if payload.Data["tools_disk_guid"] != r.ToolsDiskGUID {
+					return nil, 67
+				}
 				plan, _ := payload.Data["tool"].(map[string]any)
 				name, _ := plan["name"].(string)
 				stages[len(stages)-1] += "/" + name

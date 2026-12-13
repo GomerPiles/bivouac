@@ -1,7 +1,5 @@
-function Install-FactoryTool($Tool){
- $volumes=@(Get-Volume | Where-Object FileSystemLabel -CEQ 'HCSTOOLS')
- if($volumes.Count -ne 1 -or !$volumes[0].DriveLetter -or [int]$volumes[0].CimInstanceProperties["DriveType"].Value -ne 5){throw 'tools media'}
- $media=$volumes[0].DriveLetter+':\'
+function Install-FactoryTool($Tool,[string]$DiskGuid){
+ $media=Get-FactoryToolsRoot $DiskGuid
  $payload=Join-Path $media $Tool.file
  if((Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash -ine $Tool.sha256){throw 'tools payload hash'}
  $arguments=@($Tool.install_args | ForEach-Object {$_.Replace('{payload}',$payload).Replace('{media}',$media)})

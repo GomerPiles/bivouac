@@ -30,6 +30,7 @@ type record struct {
 	ServicingAfter   *uint32           `json:"servicing_after,omitempty"`
 	GuestSetupPhase  string            `json:"guest_setup_phase,omitempty"`
 	StorageIntents   map[string]bool   `json:"storage_intents,omitempty"`
+	ToolsDiskGUID    string            `json:"tools_disk_guid,omitempty"`
 	BuildID          string            `json:"build_id"`
 	Workspace        string            `json:"workspace"`
 	Name             string            `json:"name"`

@@ -71,6 +71,7 @@ type setupControlRequest struct {
 	OfflineTamperWritten bool          `json:"offline_tamper_written,omitempty"`
 	Tool                 *toolRequest  `json:"tool,omitempty"`
 	Tools                []toolRequest `json:"tools,omitempty"`
+	ToolsDiskGUID        string        `json:"tools_disk_guid,omitempty"`
 }
 
 type guestSetupSession struct {
@@ -115,7 +116,7 @@ func (s guestSetupSession) phase(ctx context.Context, name, startState string, b
 func (s guestSetupSession) request(action, boot string, elapsedMS int64) setupControlRequest {
 	return setupControlRequest{
 		Action: action, Name: s.record.Name, User: s.config.GuestUser, AutologonSHA256: s.record.Manifest.AutologonSHA256,
-		Boot: boot, ElapsedMS: elapsedMS,
+		Boot: boot, ElapsedMS: elapsedMS, ToolsDiskGUID: s.record.ToolsDiskGUID,
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -114,8 +115,47 @@ func acquireTool(ctx context.Context, cache string, t tool, r *record) (string, 
 	return path, nil
 }
 
-func (r *record) toolsISO() string {
-	return filepath.Join(r.Workspace, "setup-private", "tools.iso")
+func (r *record) toolsDisk() string {
+	return filepath.Join(r.Workspace, "setup-private", "tools.vhdx")
+}
+
+func toolsDiskCapacity(payload uint64) (uint64, error) {
+	// Allow 512 MiB for GPT, NTFS metadata and copy slack, rounded to 32 MiB.
+	const margin, alignment, limit = 512 << 20, 32 << 20, 33 << 30
+	if payload == 0 || payload > limit-margin {
+		return 0, errors.New("tools payload exceeds VHDX capacity bound")
+	}
+	return (payload + margin + alignment - 1) &^ (alignment - 1), nil
+}
+
+func stageToolsDisk(ctx context.Context, r *record, size uint64, layout string, save func() error, create func(string, uint64) error, run func(context.Context, string, any, bool) ([]byte, error)) error {
+	if err := r.intent("tools_create", save); err != nil {
+		return err
+	}
+	if err := create(r.toolsDisk(), size); err != nil {
+		return errors.New("owned tools VHDX creation failed")
+	}
+	// Both recovery targets must be durable before the staging helper starts.
+	for _, intent := range []string{"tools_attach", "tools_access"} {
+		if err := r.intent(intent, save); err != nil {
+			return err
+		}
+	}
+	data := r.scriptData()
+	data["layout"] = layout
+	out, err := run(ctx, nativeTool+stageTools, data, true)
+	r.hostError("tools_stage", err)
+	if err != nil {
+		return fmt.Errorf("protected tools VHDX staging failed: %w", err)
+	}
+	var result struct {
+		GUID string `json:"disk_guid"`
+	}
+	if json.Unmarshal(out, &result) != nil || !validGUID(result.GUID) {
+		return errors.New("invalid tools GPT disk identity")
+	}
+	r.ToolsDiskGUID = result.GUID
+	return nil
 }
 
 func prepareToolsMedia(ctx context.Context, c Config, r *record, tools []tool) error {
@@ -161,24 +201,27 @@ func prepareToolsMedia(ctx context.Context, c Config, r *record, tools []tool) e
 			if err := os.WriteFile(filepath.Join(assets, "git.inf"), []byte(gitINF), 0600); err != nil {
 				return err
 			}
+			payloadBytes += uint64(len(gitINF))
 		}
 		records = append(records, record)
 	}
-	// Two expanded disk copies remain (child growth and final flatten).
-	mediaLimit := payloadBytes + (512 << 20)
-	required := mediaLimit + 2*(r.Manifest.Media.Image.TotalBytes+toolDiskBytes(tools)) + (5 << 30)
-	space, err := admitRequiredSpace(c.ImageRoot, "tools_iso", mediaLimit, 0, required)
+	// IMAPI truncates UDF names to 127 characters, so stage the layout on NTFS.
+	capacity, err := toolsDiskCapacity(payloadBytes)
+	if err != nil {
+		return err
+	}
+	// Reserve the media capacity, VHDX overhead, and the remaining child and flatten copies.
+	mediaReserve := capacity + (64 << 20)
+	required := mediaReserve + 2*(r.Manifest.Media.Image.TotalBytes+toolDiskBytes(tools)) + (5 << 30)
+	space, err := admitRequiredSpace(c.ImageRoot, "tools_vhdx", mediaReserve, 0, required)
 	r.SpaceChecks = append(r.SpaceChecks, space)
 	if err != nil {
 		return err
 	}
-	data := r.scriptData()
-	data["assets"], data["layout"], data["destination"] = assets, layout, r.toolsISO()
-	data["media_blocks"] = fmt.Sprint(mediaLimit >> 11)
-	isoCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	stageCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
-	if _, err := runHost(isoCtx, makeISO, data, false); err != nil {
-		return fmt.Errorf("protected tools UDF ISO creation failed: %w", err)
+	if err := stageToolsDisk(stageCtx, r, capacity, layout, r.save, createDynamicDisk, runHost); err != nil {
+		return err
 	}
 	r.Manifest.Tools = records
 	return nil

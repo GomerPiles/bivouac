@@ -269,7 +269,7 @@ func runFactory(ctx context.Context, c Config, log *slog.Logger) (result Manifes
 		// VM's payloads need grants; all are checked before any ACL changes.
 		paths := []string{r.disk(), filepath.Join(workspace, "base.vhdx"), filepath.Join(workspace, "vm.vmgs"), filepath.Join(workspace, "vm.vmrs"), filepath.Join(workspace, "setup-private"), filepath.Join(workspace, "setup-private", "setup.iso")}
 		if len(tools) != 0 {
-			paths = append(paths, r.toolsISO())
+			paths = append(paths, r.toolsDisk())
 		}
 		for _, path := range paths {
 			if e = winhost.CheckProtected(path); e != nil {
@@ -636,7 +636,7 @@ func document(c Config, r *record) hcs.ComputeSystem {
 		"1": {Type: hcs.AttachmentISO, Path: filepath.Join(r.Workspace, "setup-private", "setup.iso"), ReadOnly: true},
 	}
 	if len(r.Manifest.Tools) != 0 {
-		attachments["2"] = hcs.Attachment{Type: hcs.AttachmentISO, Path: r.toolsISO(), ReadOnly: true}
+		attachments["2"] = hcs.Attachment{Type: hcs.AttachmentVirtualDisk, Path: r.toolsDisk(), ReadOnly: true}
 	}
 	return hcs.ComputeSystem{Owner: r.Owner, SchemaVersion: hcs.Schema21(), TerminateOnLastHandleClosed: true, VirtualMachine: &hcs.VirtualMachine{
 		Chipset:          hcs.Chipset{Uefi: &hcs.Uefi{Console: "Default", ApplySecureBootTemplate: "Apply", SecureBootTemplateID: hcs.SecureBootMicrosoftWindows}},
