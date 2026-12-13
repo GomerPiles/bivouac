@@ -815,8 +815,10 @@ owner's live-validation approval.
      and bundled licenses), `powershell` (MIT), `vs-buildtools` (Microsoft
      Visual Studio Build Tools terms). The protected `.tools` cache under
      `image_root` persists across builds. VS acquisition requires host access
-     to Microsoft's layout endpoints. Keep `image_root` short enough for
-     the installer’s 150-character layout path limit.
+     to Microsoft's layout endpoints. Keep `image_root` under about 50
+     characters: the layout path must stay under the installer’s 80-character
+     limit. With tools, `timeout_seconds` must cover 1800 s plus each tool’s
+     install budget (the default does).
    - `edition_id` defaults to `Professional`; `image_index` overrides it.
      Exactly one matching x64 Client image is required (N editions have their
      own EditionIDs).

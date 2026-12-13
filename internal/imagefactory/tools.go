@@ -83,7 +83,7 @@ func toolCatalog() []tool {
 				"--installPath", `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools`}, vsComponentArgs()...), ExitCodes: []int{0, 3010},
 				VerifyFile:    `C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe`,
 				VerifyArgs:    []string{"-products", "Microsoft.VisualStudio.Product.BuildTools", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-format", "json"},
-				VerifyVersion: "17.14.37930.15", InstallSeconds: 1800},
+				VerifyVersion: "17.14.46", InstallSeconds: 1800},
 		},
 	}
 }

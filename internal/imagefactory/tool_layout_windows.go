@@ -23,6 +23,9 @@ const (
 	maxLayoutBytes     = 32 << 30
 	maxLayoutEntries   = 32768
 	maxLayoutLockBytes = 16 << 20
+	// Free space required before (re)creating a layout; the VCTools subset is a
+	// few GB, and the inventory bound above still caps what is accepted.
+	layoutAdmitBytes = 16 << 30
 )
 
 type layoutFile struct {
@@ -122,9 +125,10 @@ func ensureLayout(ctx context.Context, cache, bootstrapper string, t tool, r *re
 	// its destination slot before resolving that slot to the owned directory.
 	args, _ := json.Marshal(layoutArgs("{layout}"))
 	key := hashBytes(append([]byte(t.PayloadSHA256), args...))
-	slot := filepath.Join(cache, key[:32])
+	slot := filepath.Join(cache, key[:16])
 	layout := filepath.Join(slot, "VS")
-	if len(layout) > 150 {
+	// Microsoft requires layout paths under 80 characters.
+	if len(layout) >= 80 {
 		return "", ToolRecord{}, errors.New("VS layout requires an image root with a shorter path")
 	}
 	if err := ensureToolDirectory(slot); err != nil {
@@ -184,7 +188,7 @@ func ensureLayout(ctx context.Context, cache, bootstrapper string, t tool, r *re
 	if err := os.Remove(lockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", ToolRecord{}, err
 	}
-	space, err := admitRequiredSpace(cache, "vs_layout", 0, 0, maxLayoutBytes+(2<<30))
+	space, err := admitRequiredSpace(cache, "vs_layout", 0, 0, layoutAdmitBytes)
 	r.SpaceChecks = append(r.SpaceChecks, space)
 	if err != nil {
 		return "", ToolRecord{}, err
@@ -192,18 +196,22 @@ func ensureLayout(ctx context.Context, cache, bootstrapper string, t tool, r *re
 	if err := newProtectedDirectory(layout); err != nil {
 		return "", ToolRecord{}, err
 	}
-	localBootstrapper := filepath.Join(layout, t.File)
-	if _, _, err := copyPinned(ctx, bootstrapper, localBootstrapper, t.PayloadSHA256, t.MaxBytes); err != nil {
-		return "", ToolRecord{}, err
-	}
 	layoutCtx, cancel := context.WithTimeout(ctx, time.Hour)
 	defer cancel()
-	code, err := runHostProcess(layoutCtx, append([]string{localBootstrapper}, layoutArgs(layout)...), os.Environ(), nil, io.Discard, job)
+	code, err := runHostProcess(layoutCtx, append([]string{bootstrapper}, layoutArgs(layout)...), os.Environ(), nil, io.Discard, job)
 	if err != nil {
 		return "", ToolRecord{}, fmt.Errorf("VS layout acquisition failed (exit=%d): %w", code, errors.Join(err, layoutCtx.Err()))
 	}
 	if code != 0 {
 		return "", ToolRecord{}, fmt.Errorf("VS layout acquisition failed (exit=%d)", code)
+	}
+	// The bootstrapper runs from the cache, not from inside the layout it
+	// writes; the guest installs from the layout's copy, so add it if absent.
+	localBootstrapper := filepath.Join(layout, t.File)
+	if _, err := os.Lstat(localBootstrapper); errors.Is(err, os.ErrNotExist) {
+		if _, _, err := copyPinned(ctx, bootstrapper, localBootstrapper, t.PayloadSHA256, t.MaxBytes); err != nil {
+			return "", ToolRecord{}, err
+		}
 	}
 	files, total, err := inventoryLayout(ctx, layout)
 	if err != nil || !completeLayout(files, t) {

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -145,6 +146,15 @@ func (c Config) Validate() error {
 	}
 	if len(selectedTools(c.Tools)) != len(c.Tools) {
 		return errors.New("unknown or duplicate image tool")
+	}
+	if len(c.Tools) != 0 {
+		minimum := 1800
+		for _, tool := range selectedTools(c.Tools) {
+			minimum += tool.InstallSeconds
+		}
+		if c.TimeoutSeconds < minimum {
+			return fmt.Errorf("timeout_seconds must be at least %d with the selected tools", minimum)
+		}
 	}
 	validFile := func(f PinnedFile) bool { return localPath(f.Source) && !within(c.ImageRoot, f.Source) && pin(f.SHA256) }
 	if !validFile(c.RenderProbe) || len(c.SetupAssets) != 1 {

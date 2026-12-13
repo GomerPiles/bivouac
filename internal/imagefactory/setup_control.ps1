@@ -58,7 +58,7 @@ try{
   }
   'install-tool' {
    Require-SetupPhase $journal 'policy'
-   if($journal.boot -ne $boot -or $data.boot -ne $boot){exit 40}
+   if($journal.reboots -ne 0 -or $journal.boot -ne $boot -or $data.boot -ne $boot){exit 40}
    Require-FactoryAutologon $data
    if($data.tool.name -in $journal.tool_results.name){exit 67}
    $code=-1

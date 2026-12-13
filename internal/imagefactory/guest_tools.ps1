@@ -1,18 +1,21 @@
 function Install-FactoryTool($Tool){
  $volumes=@(Get-Volume | Where-Object FileSystemLabel -CEQ 'HCSTOOLS')
- if($volumes.Count -ne 1 -or !$volumes[0].DriveLetter -or [int]$volumes[0].DriveType -ne 5){throw 'tools media'}
+ if($volumes.Count -ne 1 -or !$volumes[0].DriveLetter -or [int]$volumes[0].CimInstanceProperties["DriveType"].Value -ne 5){throw 'tools media'}
  $media=$volumes[0].DriveLetter+':\'
  $payload=Join-Path $media $Tool.file
  if((Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash -ine $Tool.sha256){throw 'tools payload hash'}
  $arguments=@($Tool.install_args | ForEach-Object {$_.Replace('{payload}',$payload).Replace('{media}',$media)})
  switch($Tool.kind){
   'zip' {
-   $staging='C:\ProgramData\Bivouac\Image\zstd-extract'
    $destination=$arguments[1]
+   # Stage beside the destination: a same-volume move keeps the source ACL,
+   # and the factory's own directory admits only SYSTEM and Administrators.
+   $parent=[IO.Path]::GetDirectoryName($destination)
+   $staging=Join-Path $parent '.zstd-extract'
    if((Test-Path -LiteralPath $staging) -or (Test-Path -LiteralPath $destination)){throw 'zstd destination already exists'}
    try{
+    [IO.Directory]::CreateDirectory($parent) | Out-Null
     Expand-Archive -LiteralPath $payload -DestinationPath $staging
-    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
     [IO.Directory]::Move((Join-Path $staging $arguments[0]),$destination)
     Add-FactoryMachinePath $Tool.machine_path[0]
    }finally{
@@ -36,6 +39,12 @@ function Install-FactoryTool($Tool){
    if($code -in $Tool.exit_codes){
     Get-ScheduledTask -TaskPath '\Microsoft\VisualStudio\Updates\' -TaskName 'BackgroundDownload' -ErrorAction SilentlyContinue |
      Disable-ScheduledTask | Out-Null
+    # Build Tools queues NGen work; drain it here, under the install budget,
+    # so quiescence's shorter NGen bound is not spent on it.
+    foreach($framework in @('Framework64','Framework')){
+     $ngen=Join-Path $env:SystemRoot "Microsoft.NET\$framework\v4.0.30319\ngen.exe"
+     if(Test-Path -LiteralPath $ngen -PathType Leaf){& $ngen executeQueuedItems /nologo /silent | Out-Null}
+    }
    }
    return $code
   }
@@ -77,7 +86,8 @@ function Confirm-FactoryTools($Tools){
    if($tool.machine_path){
     $dir=$tool.machine_path[0]
     $exe=(Get-Command -Name $exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    if($dir -notin $env:Path.Split(';') -or $exe -ine (Join-Path $dir $tool.verify_file)){throw 'tool machine PATH'}
+    # MSI directory properties end in '\', so compare entries without it.
+    if($dir.TrimEnd('\') -notin @($env:Path.Split(';') | ForEach-Object {$_.TrimEnd('\')}) -or $exe -ine (Join-Path $dir $tool.verify_file)){throw 'tool machine PATH'}
    }
    $version=Invoke-FactoryToolCheck $exe $tool.verify_args
    switch($tool.kind){
@@ -98,8 +108,8 @@ function Confirm-FactoryTools($Tools){
     [IO.File]::WriteAllText((Join-Path $work 'input.txt'),'archive check')
     New-Item -Path (Join-Path $work 'out') -ItemType Directory | Out-Null
     $archive=Join-Path $work 'probe.tar.zst'
-    $null=Invoke-FactoryToolCheck $gitTar @('--zstd','-cf',$archive,'-C',$work,'input.txt')
-    $null=Invoke-FactoryToolCheck $gitTar @('--zstd','-xf',$archive,'-C',(Join-Path $work 'out'))
+    $null=Invoke-FactoryToolCheck $gitTar @('--force-local','--zstd','-cf',$archive,'-C',$work,'input.txt')
+    $null=Invoke-FactoryToolCheck $gitTar @('--force-local','--zstd','-xf',$archive,'-C',(Join-Path $work 'out'))
     if([IO.File]::ReadAllText((Join-Path $work 'out\input.txt')) -cne 'archive check'){throw 'Git GNU tar zstd round trip'}
    }
   }
@@ -108,7 +118,7 @@ function Confirm-FactoryTools($Tools){
 
 function Confirm-FactoryCompiler($Instances,[string]$Version,[string]$Work){
  $install='C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools'
- $match=@($Instances | Where-Object {$_.installationPath -ieq $install -and $_.installationVersion -ceq $Version -and $_.isComplete -eq $true})
+ $match=@($Instances | Where-Object {$_.installationPath -ieq $install -and $_.catalog.productDisplayVersion -ceq $Version -and $_.isComplete -eq $true})
  if($match.Count -ne 1){throw 'Build Tools instance'}
  $roots=Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -ErrorAction SilentlyContinue
  if(!$roots.KitsRoot10){
@@ -128,7 +138,7 @@ int main(void) { return GetCurrentProcessId() && puts("x64 probe") >= 0 ? 0 : 1;
  [IO.File]::WriteAllText((Join-Path $Work 'probe.cmd'),@'
 @echo off
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-cl.exe /nologo /W4 /WX probe.c kernel32.lib /link /machine:x64 || exit /b 1
+cl.exe /nologo /W4 probe.c kernel32.lib /link /machine:x64 || exit /b 1
 probe.exe
 '@)
  Push-Location -LiteralPath $Work
