@@ -141,6 +141,7 @@ func TestSetupRebootTransitions(t *testing.T) {
 			}}
 			checkpoint, err := s.firstLogon(t.Context())
 			if err == nil {
+				checkpoint.Phase = "tools"
 				err = s.phase(t.Context(), "settle-reboot", "reboot-requested", settleBudget, func(ctx context.Context) error {
 					_, err := s.settle(ctx, checkpoint)
 					return err

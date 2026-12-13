@@ -91,9 +91,10 @@ function Read-BackgroundPolicy([bool]$Apply) {
  }
 }
 
-function Read-FactoryPolicy([string]$Mode,[bool]$Apply,[bool]$OfflineTamperWritten) {
+function Read-FactoryPolicy([string]$Mode,[bool]$Apply,[bool]$OfflineTamperWritten,[string]$ToolsDiskGuid) {
+ $toolsRoot=if($ToolsDiskGuid){Get-FactoryToolsRoot $ToolsDiskGuid}
  $background=Read-BackgroundPolicy $Apply
- $defender=Read-DefenderPolicy $Mode $Apply $OfflineTamperWritten
+ $defender=Read-DefenderPolicy $Mode $Apply $OfflineTamperWritten $toolsRoot
  $prefs=$defender.requested
  $background.signature_timing_readback=($prefs.signature_day -eq 0 -and $prefs.signature_interval_hours -eq 0 -and $prefs.signature_minute_utc -eq 180 -and $prefs.signature_catchup_days -eq 0)
  $background.platform_timing_readback=($prefs.platform_channel -eq 6)

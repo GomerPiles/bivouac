@@ -623,12 +623,18 @@ after a host driver update. Time zone and execution policy come from the media.
   BCDEdit store in the owned ESP. BCDEdit device elements would encode the
   host’s VHD path, so offreg writes and verifies plain GPT devices and marks
   the hive as a system store for specialize.
+- **Tool catalog.** Opt-in, source-pinned tools are fetched and verified on
+  the host, staged on an administrator-only NTFS VHDX that is re-verified
+  against the host's inventory, attached read-only during the build, and
+  verified after reboot. Layout root certificates are pinned.
+  Enabling a tool accepts its license. Visual Studio Build Tools entitlement
+  belongs to the operator.
 - **Build and publication.** Start from generalized OOBE with no runner,
   agent, tasks or job residue. Stage the protected agent and pinned drivers.
   Boot with GPU-PV and the agent service only, without networking or shares.
   Require D3D11 rendering, presentation and pixel readback, graceful shutdown
   and a flattened disk. GL, Vulkan and vendor runtimes are outside the gate.
-  Specialize, OOBE, FirstLogon, CI policy, one settle reboot, quiescence,
+  Specialize, OOBE, FirstLogon, CI policy, tools, one settle reboot, quiescence,
   validation, sanitation and shutdown run in order, each under a host
   deadline within `timeout_seconds`. A failed phase ends the build; builds
   never resume.

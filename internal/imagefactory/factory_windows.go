@@ -182,6 +182,8 @@ func runFactory(ctx context.Context, c Config, log *slog.Logger) (result Manifes
 		return Manifest{}, err
 	}
 	buildCtx := ctx
+	tools := selectedTools(c.Tools)
+	toolBytes := toolDiskBytes(tools)
 	phase := func(label string, run func() error) error {
 		r.Phase = label
 		if e := r.save(); e != nil {
@@ -213,10 +215,10 @@ func runFactory(ctx context.Context, c Config, log *slog.Logger) (result Manifes
 		}
 		r.Manifest.Media.Kind = inventory.Kind
 		r.Manifest.Media.Image = inventory.Selected
-		if inventory.Selected.TotalBytes+(4<<30) > uint64(c.DiskGB)<<30 {
+		if inventory.Selected.TotalBytes+(4<<30)+toolBytes > uint64(c.DiskGB)<<30 {
 			return errors.New("selected install image does not fit configured disk")
 		}
-		space, e = admitSpace(c.ImageRoot, "base_disk", size, inventory.Selected.TotalBytes, false)
+		space, e = admitSpace(c.ImageRoot, "base_disk", size, inventory.Selected.TotalBytes+toolBytes, false)
 		r.SpaceChecks = append(r.SpaceChecks, space)
 		return e
 	}); err != nil {
@@ -257,12 +259,18 @@ func runFactory(ctx context.Context, c Config, log *slog.Logger) (result Manifes
 		if e := prepareMedia(buildCtx, c, r); e != nil {
 			return e
 		}
+		if e := prepareToolsMedia(buildCtx, c, r, tools); e != nil {
+			return e
+		}
 		if e = api.CreateGuestStateFiles(filepath.Join(workspace, "vm.vmgs"), filepath.Join(workspace, "vm.vmrs")); e != nil {
 			return e
 		}
 		// Keep ownership records and the workspace directory private. Only the
 		// VM's payloads need grants; all are checked before any ACL changes.
 		paths := []string{r.disk(), filepath.Join(workspace, "base.vhdx"), filepath.Join(workspace, "vm.vmgs"), filepath.Join(workspace, "vm.vmrs"), filepath.Join(workspace, "setup-private"), filepath.Join(workspace, "setup-private", "setup.iso")}
+		if len(tools) != 0 {
+			paths = append(paths, r.toolsDisk())
+		}
 		for _, path := range paths {
 			if e = winhost.CheckProtected(path); e != nil {
 				return e
@@ -623,10 +631,17 @@ func watchResources(ctx context.Context, c Config, cancel context.CancelCauseFun
 
 func document(c Config, r *record) hcs.ComputeSystem {
 	services := map[string]hcs.HvSocketService{guestagent.ServiceID: {BindSecurityDescriptor: "D:P(A;;FA;;;SY)(A;;FA;;;BA)", ConnectSecurityDescriptor: "D:P(A;;FA;;;SY)(A;;FA;;;BA)"}}
+	attachments := map[string]hcs.Attachment{
+		"0": {Type: hcs.AttachmentVirtualDisk, Path: r.disk()},
+		"1": {Type: hcs.AttachmentISO, Path: filepath.Join(r.Workspace, "setup-private", "setup.iso"), ReadOnly: true},
+	}
+	if len(r.Manifest.Tools) != 0 {
+		attachments["2"] = hcs.Attachment{Type: hcs.AttachmentVirtualDisk, Path: r.toolsDisk(), ReadOnly: true}
+	}
 	return hcs.ComputeSystem{Owner: r.Owner, SchemaVersion: hcs.Schema21(), TerminateOnLastHandleClosed: true, VirtualMachine: &hcs.VirtualMachine{
 		Chipset:          hcs.Chipset{Uefi: &hcs.Uefi{Console: "Default", ApplySecureBootTemplate: "Apply", SecureBootTemplateID: hcs.SecureBootMicrosoftWindows}},
 		ComputeTopology:  hcs.Topology{Memory: hcs.Memory{SizeInMB: c.MemoryMB}, Processor: hcs.Processor{Count: c.CPU}},
-		Devices:          hcs.Devices{Scsi: map[string]hcs.Scsi{"Primary": {Attachments: map[string]hcs.Attachment{"0": {Type: hcs.AttachmentVirtualDisk, Path: r.disk()}, "1": {Type: hcs.AttachmentISO, Path: filepath.Join(r.Workspace, "setup-private", "setup.iso"), ReadOnly: true}}}}, VideoMonitor: &hcs.VideoMonitor{HorizontalResolution: 1024, VerticalResolution: 768}, Keyboard: &hcs.Keyboard{}, Mouse: &hcs.Mouse{}, HvSocket: &hcs.HvSocket{HvSocketConfig: hcs.HvSocketConfig{ServiceTable: services}}},
+		Devices:          hcs.Devices{Scsi: map[string]hcs.Scsi{"Primary": {Attachments: attachments}}, VideoMonitor: &hcs.VideoMonitor{HorizontalResolution: 1024, VerticalResolution: 768}, Keyboard: &hcs.Keyboard{}, Mouse: &hcs.Mouse{}, HvSocket: &hcs.HvSocket{HvSocketConfig: hcs.HvSocketConfig{ServiceTable: services}}},
 		SecuritySettings: &hcs.SecuritySettings{EnableTpm: true, Isolation: &hcs.Isolation{IsolationType: hcs.IsolationGuestStateOnly}}, GuestState: &hcs.GuestState{GuestStateFilePath: filepath.Join(r.Workspace, "vm.vmgs"), RuntimeStateFilePath: filepath.Join(r.Workspace, "vm.vmrs")},
 	}}
 }

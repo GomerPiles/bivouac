@@ -22,6 +22,14 @@ const storageFixturePS = `
  function Save-Fixture {$state|ConvertTo-Json -Depth 8 -Compress|Set-Content -LiteralPath $fixture.state;if($fixture.fail_after -and $fixture.fail_after -eq $script:lastCall){throw 'injected lost creation response'}}
  function Trace([string]$Name){$script:lastCall=$Name;[IO.File]::AppendAllText($fixture.trace,($Name+[Environment]::NewLine));if($fixture.fail -eq $Name){throw 'injected operation failure'}}
  function Get-FixtureParts {
+  if($fixture.tools){
+   if($state.parts){
+    $access=@('Q:\')
+    if($state.tools_access){$access+=((Join-Path $fixture.workspace 'setup-private\tools-mount')+'\')}
+    [pscustomobject]@{PartitionNumber=1;GptType='{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}';AccessPaths=$access}
+   }
+   return
+  }
   $types=@('{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}','{e3c9e316-0b5c-4db8-817d-f92df00215ae}','{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}')
   $sizes=@(200MB,16MB,1GB);$offsets=@(1MB,201MB,217MB)
   for($i=0;$i -lt $state.parts;$i++){
@@ -33,13 +41,18 @@ const storageFixturePS = `
  }
  function Get-DiskImage {param($ImagePath,$DevicePath)
   $source=Join-Path $fixture.workspace 'base.vhdx'
+  if($fixture.tools){$source=Join-Path $fixture.workspace 'setup-private\tools.vhdx'}
   if($DevicePath){if($fixture.refuse -eq 'backing'){$source=Join-Path $fixture.workspace 'foreign.vhdx'};return [pscustomobject]@{ImagePath=$source}}
   $attached=$state.base_attached;if($ImagePath.EndsWith('install.iso')){$attached=$state.iso_attached};if($ImagePath.EndsWith('disk.vhdx')){$attached=$state.child_attached}
+  if($ImagePath.EndsWith('tools.vhdx')){$attached=$state.tools_attached}
   $device='\\.\PhysicalDrive123';if($fixture.refuse -eq 'device'){$device='\\.\PhysicalDrive124'}
   [pscustomobject]@{Attached=$attached;DevicePath=$device}
  }
  function Mount-DiskImage {param($ImagePath,$Access,[switch]$NoDriveLetter,[switch]$PassThru)
   if(!$NoDriveLetter){throw 'persistent letter in mount plan'}
+  if($ImagePath.EndsWith('tools.vhdx')){
+   Trace 'mount_tools';if($Access -ne 'ReadWrite'){throw 'tools access'};$state.tools_attached=$true;Save-Fixture;return
+  }
   if($ImagePath.EndsWith('install.iso')){Trace 'mount_iso';if($Access -ne 'ReadOnly'){throw 'ISO access'};$state.iso_attached=$true}else{Trace 'mount_base';if($Access -ne 'ReadWrite'){throw 'base access'};$state.base_attached=$true}
   Save-Fixture
  }
@@ -50,7 +63,7 @@ const storageFixturePS = `
   $guid=$fixture.disk_guid;if($fixture.refuse -eq 'disk_guid'){$guid='{ffffffff-ffff-ffff-ffff-ffffffffffff}'}
   [pscustomobject]@{Number=123;Path=$path;PartitionStyle=$style;LogicalSectorSize=$sector;IsOffline=$state.offline;Guid=$guid;NumberOfPartitions=$state.parts}
  }
- function Get-Partition {[CmdletBinding()]param($DiskNumber)
+ function Get-Partition {[CmdletBinding()]param($DiskNumber,$PartitionNumber)
   if($state.parts -eq 0 -and $state.auto){$type='{e3c9e316-0b5c-4db8-817d-f92df00215ae}';if($state.auto -eq 'basic'){$type='{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'};return [pscustomobject]@{PartitionNumber=1;Guid='{eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee}';GptType=$type;Size=16MB;Offset=1MB;AccessPaths=@()}}
   if($state.parts -eq 0){Write-Error -Message 'no matching partitions' -Category ObjectNotFound -ErrorId CmdletizationQuery_NotFound_DiskNumber;return}
   $parts=@(Get-FixtureParts)
@@ -70,6 +83,11 @@ const storageFixturePS = `
  function Initialize-Disk {param($Number,$PartitionStyle) Trace 'initialize';if($Number -ne 123 -or $PartitionStyle -ne 'GPT'){throw 'initialize plan'};$state.style='GPT';$state.auto=$fixture.auto;Save-Fixture}
  function Remove-Partition {param($DiskNumber,$PartitionNumber,$Confirm) Trace 'remove_auto';if($DiskNumber -ne 123 -or $PartitionNumber -ne 1 -or $state.parts -ne 0 -or $state.auto -ne 'msr'){throw 'foreign partition removal'};$state.auto='';Save-Fixture}
  function New-Partition {param($DiskNumber,$Size,$GptType,[switch]$UseMaximumSize)
+  if($fixture.tools){
+   Trace 'partition_tools'
+   if($DiskNumber -ne 123 -or !$UseMaximumSize -or $state.parts -ne 0 -or $GptType -ine '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'){throw 'tools partition plan'}
+   $state.parts++;Save-Fixture;Get-FixtureParts;return
+  }
   $names=@('esp','msr','windows');Trace $names[$state.parts]
   if($DiskNumber -ne 123){throw 'disk number'}
   if($state.parts -eq 0 -and ($Size -ne 200MB -or $GptType -ine '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}')){throw 'ESP plan'}
@@ -77,12 +95,16 @@ const storageFixturePS = `
   if($state.parts -eq 2 -and (!$UseMaximumSize -or $GptType -ine '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}')){throw 'Windows plan'}
   $state.parts++;Save-Fixture;@(Get-FixtureParts)[-1]
  }
- function Format-Volume {param($Partition,$FileSystem,$Confirm)
+ function Format-Volume {param($Partition,$FileSystem,$NewFileSystemLabel,$Confirm)
+  if($fixture.tools){
+   Trace 'format_tools';if($Partition.PartitionNumber -ne 1 -or $FileSystem -ne 'NTFS' -or $NewFileSystemLabel -ne 'HCSTOOLS'){throw 'tools format plan'};return
+  }
   if($Partition.PartitionNumber -eq 1){Trace 'format_esp';if($FileSystem -ne 'FAT32'){throw 'ESP format'}}else{Trace 'format_windows';if($FileSystem -ne 'NTFS'){throw 'Windows format'}}
  }
  function Add-PartitionAccessPath {param($DiskNumber,$PartitionNumber,$AccessPath)
   if($DiskNumber -ne 123){throw 'disk number'}
   if($AccessPath -eq ((Join-Path $fixture.workspace 'base-windows')+'\')){Trace 'access_windows';$state.windows_access=$true}
+  elseif($AccessPath -eq ((Join-Path $fixture.workspace 'setup-private\tools-mount')+'\')){Trace 'access_tools';$state.tools_access=$true}
   elseif($AccessPath -eq ((Join-Path $fixture.workspace 'base-esp')+'\')){Trace 'access_esp';$state.esp_access=$true}
   else{throw 'foreign access path'};Save-Fixture
  }
@@ -98,15 +120,18 @@ const storageFixturePS = `
    ((Join-Path $fixture.workspace 'base-esp')+'\') {Trace 'remove_esp';$state.esp_access=$false}
    ((Join-Path $fixture.workspace 'inspect-mount')+'\') {Trace 'remove_inspection';$state.inspection_access=$false}
    ((Join-Path $fixture.workspace 'setup-private\mount')+'\') {Trace 'remove_staging';$state.staging_access=$false}
+   ((Join-Path $fixture.workspace 'setup-private\tools-mount')+'\') {Trace 'remove_tools';$state.tools_access=$false}
    default {throw 'foreign access path removal'}
   };Save-Fixture
  }
  function Dismount-DiskImage {param($ImagePath)
   if($ImagePath.EndsWith('install.iso')){Trace 'detach_iso';$state.iso_attached=$false}
   elseif($ImagePath.EndsWith('base.vhdx')){Trace 'detach_base';$state.base_attached=$false}
+  elseif($ImagePath.EndsWith('tools.vhdx')){Trace 'detach_tools';$state.tools_attached=$false}
   else{Trace 'detach_child';$state.child_attached=$false};Save-Fixture
  }
  function Get-Volume {param($Partition)
+  if($fixture.tools){return [pscustomobject]@{DriveLetter='';FileSystem='NTFS';FileSystemLabel='HCSTOOLS'}}
   if($Partition){$letter='';if(($Partition.PartitionNumber -eq 1 -and $fixture.refuse -eq 'esp_letter') -or ($Partition.PartitionNumber -eq 3 -and $fixture.refuse -eq 'windows_letter')){$letter='Q'};return [pscustomobject]@{DriveLetter=$letter}}
   $path=$fixture.volume;if($fixture.refuse -eq 'media_changed'){$path='\\?\Volume{ffffffff-ffff-ffff-ffff-ffffffffffff}\'}
   $letter=''
@@ -120,7 +145,22 @@ const storageFixturePS = `
   if($LiteralPath -match '\\System32\\(?:dism|bcdedit)\.exe$'){return [pscustomobject]@{VersionInfo=[pscustomobject]@{FileMajorPart=10;FileMinorPart=0;FileBuildPart=26300;FilePrivatePart=1}}}
   Microsoft.PowerShell.Management\Get-Item -Force -LiteralPath $LiteralPath
  }
+ function Set-Acl($LiteralPath,$AclObject){
+  if($LiteralPath -cne ((Join-Path $fixture.workspace 'setup-private\tools-mount')+'\') -or $AclObject.GetSecurityDescriptorSddlForm('All') -cnotmatch '^O:BAG:SYD:P\(A;OICI;FA;;;SY\)\(A;OICI;FA;;;BA\)\(A;OICI;0x1200a9;;;BU\)$'){throw 'tools volume protection'}
+  Trace 'protect_tools'
+ }
  function Invoke-ImageTool([string]$Path,[string[]]$Arguments){
+  if($fixture.tools){
+   $mount=Join-Path $fixture.workspace 'setup-private\tools-mount'
+   if(!$Path.EndsWith('robocopy.exe') -or '/COPY:DAT' -notin $Arguments -or '/E' -notin $Arguments -or '/256' -in $Arguments){throw 'tools copy plan'}
+   if($Arguments[0] -ceq (Join-Path $fixture.workspace 'tool-assets') -and $Arguments[1] -ceq $mount){
+    Trace 'copy_assets'
+    if($fixture.refuse -eq 'plant'){[IO.File]::WriteAllText((Join-Path $mount 'planted.cer'),'x')}
+    return 1
+   }
+   if($Arguments[0] -ceq $fixture.layout -and $Arguments[1] -ceq (Join-Path $mount 'VS')){Trace 'copy_layout';return 1}
+   throw 'tools copy targets'
+  }
   $tool='dism';if($Path.EndsWith('bcdedit.exe')){$tool='bcdedit'}
   $state.tool_args=$Arguments;$state.tool_calls+=,@($Arguments);Save-Fixture;Trace ('tool_'+$tool)
   if($tool -eq 'bcdedit' -and $fixture.bcd_fail -eq $state.tool_calls.Count){return 17}

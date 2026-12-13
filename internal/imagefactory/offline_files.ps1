@@ -106,10 +106,17 @@ function Read-SetupStep([string]$Root,$Facts){
  if($item.PSIsContainer -or $item.Length -gt 8192 -or !(Test-OrdinaryFilePath $path)){throw 'setup status path or bound'}
  $status=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
  if($status.failed_step -isnot [int] -or $status.failed_step -lt 0 -or $status.failed_step -gt 100){throw 'setup status'}
- if($status.phase -notin @('','specialize','oobe','firstlogon','settle-reboot','validate','sanitize','shutdown')){throw 'setup phase'}
+ if($status.phase -notin @('','specialize','oobe','firstlogon','policy','tools','settle-reboot','quiescence','validate','sanitize','shutdown')){throw 'setup phase'}
  $Facts.guest_setup_phase=$status.phase
  $Facts.guest_setup_step=$status.failed_step
  $Facts.guest_setup_failed=($status.failed_step -ne 0)
+ if($status.tool_results){
+  if(@($status.tool_results).Count -gt 4){throw 'setup tool results'}
+  $Facts.guest_setup_tools=@($status.tool_results | ForEach-Object {
+   if($_.name -cnotin @('zstd','git','powershell','vs-buildtools') -or $_.exit_code -isnot [int] -or $_.reboot_requested -isnot [bool]){throw 'setup tool result'}
+   @{name=$_.name;exit_code=$_.exit_code;reboot_requested=$_.reboot_requested}
+  })
+ }
  if($null -ne $status.video){
   if($status.video.node_count -isnot [int] -or $status.video.node_count -lt 0 -or $status.video.node_count -gt 32 -or $status.video.problem_code -isnot [int] -or $status.video.problem_code -lt 0 -or $status.video.started -isnot [bool]){throw 'setup video status'}
   $Facts.guest_setup_video=@{node_count=$status.video.node_count;problem_code=$status.video.problem_code;started=$status.video.started}

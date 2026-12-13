@@ -36,11 +36,13 @@ function Invoke-ExclusionCheck([string]$Tool,[string]$Path) {
  return @{exit=$code;lines=$lines}
 }
 
-function Test-DefenderExclusion([string]$Tool,[string]$Root) {
+function Test-DefenderExclusion([string]$Tool,[string]$Root,[string]$ReadOnlyRoot) {
  # Only the exit code and a fixed-pattern verdict leave this function.
- $path=New-ExclusionProbe $Root
+ # Use the pre-staged descendant on read-only tools media.
+ $readOnly=$ReadOnlyRoot -and $ReadOnlyRoot -ieq $Root
+ $path=if($readOnly){Join-Path $Root 'bivouac-tools-media.txt'}else{New-ExclusionProbe $Root}
  try{$result=Invoke-ExclusionCheck $Tool $path}
- finally{Remove-Item -Force -LiteralPath $path -ErrorAction SilentlyContinue}
+ finally{if(!$readOnly){Remove-Item -Force -LiteralPath $path -ErrorAction SilentlyContinue}}
  $excluded=$result.exit -eq 0 -and @($result.lines | Where-Object {$_ -match '\bis excluded\b'}).Count -gt 0 -and
   @($result.lines | Where-Object {$_ -match '\bis not excluded\b'}).Count -eq 0
  return @{exit=$result.exit;excluded=$excluded}
@@ -115,7 +117,7 @@ function Set-DefenderTiming {
  }
 }
 
-function Read-DefenderPolicy([string]$Mode,[bool]$Apply,[bool]$OfflineTamperWritten) {
+function Read-DefenderPolicy([string]$Mode,[bool]$Apply,[bool]$OfflineTamperWritten,[string]$ToolsRoot) {
  $status=Get-MpComputerStatus
  $roots=@(Get-FixedRoots | Sort-Object -Unique)
  if($roots.Count -lt 1 -or $roots.Count -gt 64){throw 'fixed volume count out of bounds'}
@@ -154,7 +156,7 @@ function Read-DefenderPolicy([string]$Mode,[bool]$Apply,[bool]$OfflineTamperWrit
   # A descendant file avoids accepting an exclusion for only the root itself.
   # The engine applies a new exclusion asynchronously; allow it to settle.
   for($try=0;$try -lt 10;$try++){
-   $check=Test-DefenderExclusion $tool $root
+   $check=Test-DefenderExclusion $tool $root $ToolsRoot
    if($check.excluded -or !$Apply){break}
    Start-Sleep -Seconds 3
   }
