@@ -33,6 +33,7 @@ function Install-FactoryTool($Tool){
    foreach($name in @('manifestRootCertificate.cer','manifestCounterSignRootCertificate.cer','vs_installer_opc.RootCertificate.cer')){
     Import-Certificate -FilePath (Join-Path $certs $name) -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
    }
+   Add-FactoryIntermediate
    Set-SetupDword 'HKLM:\SOFTWARE\Policies\Microsoft\VisualStudio\Setup' 'BackgroundDownloadDisabled' 1
    Set-SetupDword 'HKLM:\SOFTWARE\Policies\Microsoft\VisualStudio\SQM' 'OptIn' 0
    $code=Invoke-ImageTool $payload $arguments $Tool.exit_codes
@@ -50,6 +51,16 @@ function Install-FactoryTool($Tool){
   }
   default {throw 'unknown tool kind'}
  }
+}
+
+# vs_installer.opc's signature embeds only its leaf, issued by Microsoft Windows
+# Code Signing PCA 2024. An offline guest cannot fetch that intermediate, so the
+# bootstrapper fails chain building (exit 5003); the layout ships only roots.
+function Add-FactoryIntermediate {
+ $cert=[Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String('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'))
+ if($cert.Thumbprint -cne 'D30F05F637E605239C0070D1EA9860D434AC2A94'){throw 'VS intermediate certificate'}
+ $store=[Security.Cryptography.X509Certificates.X509Store]::new('CA','LocalMachine')
+ try{$store.Open('ReadWrite');$store.Add($cert)}finally{$store.Dispose()}
 }
 
 function Add-FactoryMachinePath([string]$Path){
