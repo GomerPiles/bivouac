@@ -148,6 +148,7 @@ try{
    $elapsed=$data.elapsed_ms
    if($data.tools){
     try{Confirm-FactoryTools $data.tools}catch{
+     if($script:toolCheck){$script:nativeFailure=@{exit_code=10000*$script:toolCheck.tool+1000*$script:toolCheck.check+$script:toolCheck.exit;excerpt=''}}
      Save-SetupFailure $journal 68
      exit 68
     }

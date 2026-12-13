@@ -76,10 +76,14 @@ function Read-FactoryMachinePath {
  try{return [string]$key.GetValue('Path')}finally{$key.Dispose()}
 }
 
+# Validation reports only numbers: tool position, check and native exit.
+function Set-FactoryToolCheck([int]$Tool,[int]$Check){$script:toolCheck=@{tool=$Tool;check=$Check;exit=0}}
+
 function Invoke-FactoryToolCheck([string]$Path,[string[]]$Arguments){
  $ErrorActionPreference='Continue'
  $global:LASTEXITCODE=$null
  $output=& $Path @Arguments 2>$null
+ if($script:toolCheck -and $null -ne $LASTEXITCODE){$script:toolCheck.exit=[Math]::Min([Math]::Max([int]$LASTEXITCODE,0),999)}
  if($null -eq $LASTEXITCODE -or $LASTEXITCODE -ne 0){throw 'tool verification exit'}
  return ($output -join "`n").Trim()
 }
@@ -90,7 +94,10 @@ function Confirm-FactoryTools($Tools){
  $work='C:\ProgramData\Bivouac\Image\tool-check'
  New-Item -Path $work -ItemType Directory | Out-Null
  try{
+  $position=0
   foreach($tool in $Tools){
+   $position++
+   Set-FactoryToolCheck $position 1
    $exe=$tool.verify_file
    if($tool.machine_path){
     $dir=$tool.machine_path[0]
@@ -98,7 +105,9 @@ function Confirm-FactoryTools($Tools){
     # MSI directory properties end in '\', so compare entries without it.
     if($dir.TrimEnd('\') -notin @($env:Path.Split(';') | ForEach-Object {$_.TrimEnd('\')}) -or $exe -ine (Join-Path $dir $tool.verify_file)){throw 'tool machine PATH'}
    }
+   Set-FactoryToolCheck $position 2
    $version=Invoke-FactoryToolCheck $exe $tool.verify_args
+   Set-FactoryToolCheck $position 3
    switch($tool.kind){
     'zip' {
      if($version -cnotmatch ('\bv'+[regex]::Escape($tool.verify_version.TrimStart('v'))+'\b')){throw 'zstd version'}
@@ -112,8 +121,10 @@ function Confirm-FactoryTools($Tools){
    }
   }
   if('git' -in $Tools.name){
+   Set-FactoryToolCheck 9 7
    if((Invoke-FactoryToolCheck $gitTar @('--version')) -notmatch '^tar \(GNU tar\)'){throw 'Git GNU tar'}
    if('zstd' -in $Tools.name){
+    Set-FactoryToolCheck 9 8
     [IO.File]::WriteAllText((Join-Path $work 'input.txt'),'archive check')
     New-Item -Path (Join-Path $work 'out') -ItemType Directory | Out-Null
     $archive=Join-Path $work 'probe.tar.zst'
@@ -127,8 +138,10 @@ function Confirm-FactoryTools($Tools){
 
 function Confirm-FactoryCompiler($Instances,[string]$Version,[string]$Work){
  $install='C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools'
+ Set-FactoryToolCheck $script:toolCheck.tool 4
  $match=@($Instances | Where-Object {$_.installationPath -ieq $install -and $_.catalog.productDisplayVersion -ceq $Version -and $_.isComplete -eq $true})
  if($match.Count -ne 1){throw 'Build Tools instance'}
+ Set-FactoryToolCheck $script:toolCheck.tool 5
  $roots=Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -ErrorAction SilentlyContinue
  if(!$roots.KitsRoot10){
   $roots=Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows Kits\Installed Roots'
@@ -146,10 +159,11 @@ int main(void) { return GetCurrentProcessId() && puts("x64 probe") >= 0 ? 0 : 1;
 '@)
  [IO.File]::WriteAllText((Join-Path $Work 'probe.cmd'),@'
 @echo off
-call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-cl.exe /nologo /W4 probe.c kernel32.lib /link /machine:x64 || exit /b 1
-probe.exe
+call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" || exit /b 2
+cl.exe /nologo /W4 probe.c kernel32.lib /link /machine:x64 || exit /b 3
+probe.exe || exit /b 4
 '@)
+ Set-FactoryToolCheck $script:toolCheck.tool 6
  Push-Location -LiteralPath $Work
  try{
   $null=Invoke-FactoryToolCheck (Join-Path $env:SystemRoot 'System32\cmd.exe') @('/d','/c','probe.cmd')
