@@ -49,7 +49,7 @@ try{
  $step=50
  # Robocopy preserves long paths and copies data and attributes without source ACLs.
  $robocopy=Join-Path $env:SystemRoot 'System32\robocopy.exe'
- $options=@('/E','/COPY:DAT','/DCOPY:DAT','/XJ','/R:0','/W:0')
+ $options=@('/E','/COPY:DAT','/DCOPY:DAT','/XJ','/R:0','/W:0','/NP','/NFL','/NDL','/NJH','/NJS')
  $ok=@(0,1,2,3)
  if((Invoke-ImageTool $robocopy (@($assets,$mount)+$options) $ok) -notin $ok){throw 'tools asset copy'}
  if($data.layout -and (Invoke-ImageTool $robocopy (@($data.layout,(Join-Path $mount 'VS'))+$options) $ok) -notin $ok){throw 'tools layout copy'}
