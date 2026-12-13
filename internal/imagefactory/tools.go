@@ -98,14 +98,6 @@ func selectedTools(names []string) []tool {
 	return tools
 }
 
-func toolDiskBytes(tools []tool) uint64 {
-	var bytes uint64
-	for _, tool := range tools {
-		bytes += tool.DiskGB << 30
-	}
-	return bytes
-}
-
 func validToolPayloadURL(raw string) bool {
 	return strings.HasPrefix(raw, "https://") && !strings.ContainsAny(raw, "?#")
 }

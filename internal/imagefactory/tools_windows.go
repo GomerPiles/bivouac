@@ -122,6 +122,14 @@ func (r *record) toolsDisk() string {
 	return filepath.Join(r.Workspace, "setup-private", "tools.vhdx")
 }
 
+func toolDiskBytes(tools []tool) uint64 {
+	var bytes uint64
+	for _, tool := range tools {
+		bytes += tool.DiskGB << 30
+	}
+	return bytes
+}
+
 func toolsDiskCapacity(payload uint64) (uint64, error) {
 	// Allow 512 MiB for GPT, NTFS metadata and copy slack, rounded to 32 MiB.
 	const margin, alignment, limit = 512 << 20, 32 << 20, 33 << 30
