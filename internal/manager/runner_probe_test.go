@@ -176,15 +176,15 @@ func TestSuccessfulProbeResetsFailureWindowAndLogsRecovery(t *testing.T) {
 		return provider.RunnerStatus{State: provider.RunnerRunning}, nil
 	}}
 	deadline := time.Now().Add(time.Second)
-	if _, delay, err := h.m.probeRunner(context.Background(), p, inst, deadline, &probe); err != nil || delay == 0 {
+	if _, delay, err := h.m.probeRunner(context.Background(), p, inst, deadline, &probe, false); err != nil || delay == 0 {
 		t.Fatal(delay, err)
 	}
 	failure = false
-	if _, delay, err := h.m.probeRunner(context.Background(), p, inst, deadline, &probe); err != nil || delay != 0 || !probe.since.IsZero() {
+	if _, delay, err := h.m.probeRunner(context.Background(), p, inst, deadline, &probe, false); err != nil || delay != 0 || !probe.since.IsZero() {
 		t.Fatal(delay, err)
 	}
 	failure = true
-	if _, delay, err := h.m.probeRunner(context.Background(), p, inst, deadline, &probe); err != nil || delay != h.m.o.PollInterval || probe.failures != 1 {
+	if _, delay, err := h.m.probeRunner(context.Background(), p, inst, deadline, &probe, false); err != nil || delay != h.m.o.PollInterval || probe.failures != 1 {
 		t.Fatal(delay, err)
 	}
 	if !strings.Contains(logs.String(), "transport recovered") {
@@ -212,5 +212,57 @@ func TestTransportRecoveryStillHonorsRunnerExitAndAbsence(t *testing.T) {
 				t.Fatal(reason, calls)
 			}
 		})
+	}
+}
+
+// A runner with an unfinished GitHub job keeps its guest through transport
+// failures longer than the readiness grace; GitHub's completion ends that.
+func TestUnfinishedJobUsesJobGraceUntilGitHubCompletesIt(t *testing.T) {
+	h, inst := probeHarness(t)
+	h.m.o.JobStatusGrace = time.Hour
+	h.m.o.JobStatusTimeout = 30 * time.Millisecond
+	if _, err := h.store.Update(inst.ID, func(i *state.Instance) { i.Job = &state.Job{RunID: 1} }); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	p := probeFixture{Provider: h.fp, status: func(ctx context.Context) (provider.RunnerStatus, error) {
+		calls.Add(1)
+		<-ctx.Done()
+		return provider.RunnerStatus{}, provider.SSHTimeout
+	}}
+	done := make(chan string, 1)
+	go func() { done <- h.m.waitRunner(context.Background(), &run{stopNow: make(chan struct{})}, p, inst) }()
+	time.Sleep(5 * h.m.o.RunnerStatusGrace)
+	select {
+	case reason := <-done:
+		t.Fatalf("unfinished job lost its guest after the readiness grace: %s", reason)
+	default:
+	}
+	if _, err := h.store.Update(inst.ID, func(i *state.Instance) { i.Job.FinishedAt = time.Now() }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case reason := <-done:
+		if !strings.Contains(reason, "grace expired") || calls.Load() < 2 {
+			t.Fatal(reason, calls.Load())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("completed job kept an unreachable guest")
+	}
+}
+
+func TestUnfinishedJobGraceStillExpires(t *testing.T) {
+	h, inst := probeHarness(t)
+	h.m.o.JobStatusGrace = 3 * h.m.o.RunnerStatusGrace
+	if _, err := h.store.Update(inst.ID, func(i *state.Instance) { i.Job = &state.Job{RunID: 1} }); err != nil {
+		t.Fatal(err)
+	}
+	p := probeFixture{Provider: h.fp, status: func(context.Context) (provider.RunnerStatus, error) {
+		return provider.RunnerStatus{}, provider.SSHUnavailable
+	}}
+	started := time.Now()
+	reason := h.m.waitRunner(context.Background(), &run{stopNow: make(chan struct{})}, p, inst)
+	if !strings.Contains(reason, "grace expired") || time.Since(started) < h.m.o.JobStatusGrace {
+		t.Fatal(reason, time.Since(started))
 	}
 }

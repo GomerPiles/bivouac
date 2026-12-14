@@ -204,7 +204,8 @@ Budgets end an instance early: `job_timeout` from creation, `idle_timeout`
 listening without a job, surplus retirement from statistics.
 
 After a typed status transport failure, the watcher retries within the
-readiness or job budget and at most 60 s from the first failed probe. Each
+readiness or job budget and at most 60 s from the first failed probe (15 min,
+with 60 s probes, while GitHub reports an unfinished job on the runner). Each
 retry repeats current provider proof. Native guards and Stop remain effective.
 Guest absence or exit, ownership or isolation failure, invalid status, SSH
 authentication or configuration failure, and unknown errors retire the guest.
