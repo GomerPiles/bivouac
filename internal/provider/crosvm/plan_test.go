@@ -36,6 +36,9 @@ func TestLaunchHasOnlyOwnedDiskAndMandatoryPublicPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if i := slices.Index(args, r.Disk+",write-through=true,sparse=false"); i < 1 || args[i-1] != "--block" || args[i+1] != "--block" || args[i+2] != r.Scratch+",write-through=false,sparse=false" || r.Scratch != filepath.Join(r.Directory, "scratch.raw") {
+		t.Fatal("root disk must be vda and the owned scratch disk vdb", args)
+	}
 	if !slices.Contains(args, r.Disk+",write-through=true,sparse=false") || !slices.Contains(args, gpuOptions) || !slices.Contains(environment, "BIVOUAC_SLIRP_POLICY="+Policy) {
 		t.Fatal("missing fixed isolation/GPU fields")
 	}
@@ -52,12 +55,14 @@ func TestLaunchHasOnlyOwnedDiskAndMandatoryPublicPolicy(t *testing.T) {
 	}
 }
 func TestLaunchRejectsRecordMutation(t *testing.T) {
-	for _, field := range []string{"disk", "baseline", "binary", "controller", "policy", "name", "prefixes"} {
+	for _, field := range []string{"disk", "scratch", "baseline", "binary", "controller", "policy", "name", "prefixes"} {
 		t.Run(field, func(t *testing.T) {
 			o, r := fixture(t)
 			switch field {
 			case "disk":
 				r.Disk = filepath.Join(o.Root, "foreign.qcow2")
+			case "scratch":
+				r.Scratch = filepath.Join(o.Root, "foreign.raw")
 			case "baseline":
 				r.Baseline = o.Kernel
 			case "binary":

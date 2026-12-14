@@ -4,6 +4,7 @@ package crosvm
 
 import (
 	"io/fs"
+	"os"
 	"strings"
 
 	"golang.org/x/sys/windows"
@@ -47,4 +48,11 @@ func trimFinalPrefix(path string) string {
 		return `\\` + rest
 	}
 	return strings.TrimPrefix(path, `\\?\`)
+}
+
+// makeSparse marks a new file sparse before it is extended: NTFS otherwise
+// allocates the whole length and zero-fills up to each first write.
+func makeSparse(f *os.File) error {
+	var returned uint32
+	return windows.DeviceIoControl(windows.Handle(f.Fd()), windows.FSCTL_SET_SPARSE, nil, 0, nil, 0, &returned, nil)
 }

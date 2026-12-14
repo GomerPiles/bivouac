@@ -594,6 +594,14 @@ func prepareLinuxGuest(ctx context.Context, self string, input io.Reader, out io
 		}
 		observation.VolatileJournal = true
 	}
+	if cfg.Profile.scratchDisk() {
+		scratchStarted := time.Now()
+		if err := mountCrosvmScratch(ctx, "/sys", "/proc/self/mountinfo", cfg.RunnerDir, command.Native{}); err != nil {
+			return err
+		}
+		observation.ScratchDisk = true
+		observation.ScratchMS = time.Since(scratchStarted).Milliseconds()
+	}
 	stage = 7
 	dnsStarted := time.Now()
 	dns, err := cfg.Profile.prepareDNS(func() (dnsPreparation, error) { return persistentPublicDNS(ctx) })

@@ -773,9 +773,9 @@ the shared manager, state, budget and GitHub interfaces. Procedures are in
   creation time, another image),
   unmarked directories or unknown files keep the record and reservation and are
   listed as unmanaged.
-- **Disk admission** reserves full raw-sized overlay growth, metadata, capped
-  native logs and host headroom. Full baseline hashing on each job would
-  reread the image. `doctor` checks runtime, kernel and initrd digests.
+- **Disk admission** reserves full raw-sized overlay growth, metadata, the
+  whole scratch disk, capped native logs and host headroom. Full baseline
+  hashing on each job would reread the image. `doctor` checks runtime, kernel and initrd digests.
 - **Block path:** An overlay file lock serializes Crosvm reads and writes, so
   throttled cached writes or large host flushes stall guest reads. The runtime
   uses `FILE_FLAG_WRITE_THROUGH`, advertises no discard (see `plan.go`), one
@@ -783,6 +783,11 @@ the shared manager, state, budget and GitHub interfaces. Procedures are in
   Preparation verifies both guest settings by readback. More pool threads
   cannot bypass the lock, and `direct=true` cannot open an unaligned QCOW. See
   `internal/linuxguest/blockqueue_linux.go`.
+- **Scratch disk:** job work, Docker and containerd storage live on a second,
+  sparse raw disk (`scratch.raw`, vdb) with its own block worker, recorded in
+  the envelope and deleted with the instance. Preparation formats and mounts it
+  on every boot and proves the mounts before the runner starts
+  (`internal/linuxguest/scratch_linux.go`).
 - **Network:** the pinned Slirp build filters Ethernet before creating host
   sockets: private/reserved IPv4, connected host prefixes and IPv6 are denied;
   only observed loopback-originated SSH reply tuples get a bounded gateway

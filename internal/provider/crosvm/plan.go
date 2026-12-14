@@ -32,6 +32,14 @@ const kernelOptions = "root=/dev/vda2 rw console=ttyS0,115200 net.ifnames=0 drm_
 // Ephemeral overlays never need space back.
 const rootDiskOptions = ",write-through=true,sparse=false"
 
+// Job work and container storage live on a second, raw, disposable disk (vdb,
+// see linuxguest.CrosvmScratchBytes) with its own Crosvm block worker, so heavy
+// job I/O neither allocates overlay clusters nor waits behind the root disk's
+// lock. It advertises no discard for the same reason as the root disk. Host
+// write caching is safe for a disposable disk and stalls only its own worker;
+// write-through made a cached CI job about 30% slower.
+const scratchDiskOptions = ",write-through=false,sparse=false"
+
 // Options select pinned local tools and an immutable generic baseline.
 // No arbitrary launch arguments, host shares, project setup or credentials.
 type Options struct {
@@ -54,6 +62,7 @@ type Record struct {
 	Name         string            `json:"name"`
 	Directory    string            `json:"directory"`
 	Disk         string            `json:"disk"`
+	Scratch      string            `json:"scratch"`
 	Binary       string            `json:"binary"`
 	BinarySHA256 string            `json:"binary_sha256"`
 	Baseline     string            `json:"baseline"`
@@ -198,7 +207,7 @@ func Plan(o Options, spec provider.Spec, port int, host []netip.Prefix, snapshot
 	directory := filepath.Join(filepath.Clean(o.Root), id)
 	meta := spec.Meta
 	meta.NetworkPolicy = Policy
-	return Record{Meta: meta, Name: spec.Name, Directory: directory, Disk: filepath.Join(directory, "disk.qcow2"), Binary: o.Binary, BinarySHA256: o.BinarySHA256,
+	return Record{Meta: meta, Name: spec.Name, Directory: directory, Disk: filepath.Join(directory, "disk.qcow2"), Scratch: filepath.Join(directory, "scratch.raw"), Binary: o.Binary, BinarySHA256: o.BinarySHA256,
 		Baseline: o.Baseline, CPU: spec.CPU, MemoryMB: spec.MemoryMB, GPU: o.GPU, SSHPort: port, Policy: Policy, HostPrefixes: prefixes, HostSnapshot: snapshot}, nil
 }
 func Equal(a, b Record) bool {
@@ -223,7 +232,7 @@ func Launch(o Options, r Record) (args []string, environment []string, err error
 		return nil, nil, provider.ErrNotOwned
 	}
 	args = []string{"--log-level", "error", "run-mp", "--hypervisor", "whpx", "--name", r.Name, "--cpus", "num-cores=" + strconv.Itoa(r.CPU), "--mem", "size=" + strconv.Itoa(r.MemoryMB),
-		"--block", r.Disk + rootDiskOptions, "--initrd", o.Initrd, "--serial", "type=file,path=" + filepath.Join(r.Directory, "serial.log") + ",num=1,console=true,stdin=false", "--params", kernelOptions}
+		"--block", r.Disk + rootDiskOptions, "--block", r.Scratch + scratchDiskOptions, "--initrd", o.Initrd, "--serial", "type=file,path=" + filepath.Join(r.Directory, "serial.log") + ",num=1,console=true,stdin=false", "--params", kernelOptions}
 	if r.GPU {
 		args = append(args, "--gpu", gpuOptions)
 	}

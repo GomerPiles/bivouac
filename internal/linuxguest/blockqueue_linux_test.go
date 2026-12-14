@@ -134,6 +134,8 @@ func TestQueueValueSet(t *testing.T) {
 		{"128\n", "128", true},
 		{"1280\n", "128", false},
 		{"", "128", false},
+		{"write through\n", "write through", true},
+		{"write back\n", "write through", false},
 	} {
 		if got := queueValueSet(c.data, c.want); got != c.ok {
 			t.Fatalf("queueValueSet(%q, %q) = %v", c.data, c.want, got)
