@@ -778,10 +778,10 @@ the shared manager, state, budget and GitHub interfaces. Procedures are in
   reread the image. `doctor` checks runtime, kernel and initrd digests.
 - **Block path:** An overlay file lock serializes Crosvm reads and writes, so
   throttled cached writes or large host flushes stall guest reads. The runtime
-  uses `FILE_FLAG_WRITE_THROUGH`, one eight-entry virtio-blk queue, and
-  guest `mq-deadline` with 128 KiB requests. Preparation verifies both guest
-  settings by readback. More pool threads cannot bypass the lock, and
-  `direct=true` cannot open an unaligned QCOW. See
+  uses `FILE_FLAG_WRITE_THROUGH`, advertises no discard (see `plan.go`), one
+  eight-entry virtio-blk queue, and guest `mq-deadline` with 128 KiB requests.
+  Preparation verifies both guest settings by readback. More pool threads
+  cannot bypass the lock, and `direct=true` cannot open an unaligned QCOW. See
   `internal/linuxguest/blockqueue_linux.go`.
 - **Network:** the pinned Slirp build filters Ethernet before creating host
   sockets: private/reserved IPv4, connected host prefixes and IPv6 are denied;
