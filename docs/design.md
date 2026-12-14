@@ -799,6 +799,8 @@ the shared manager, state, budget and GitHub interfaces. Procedures are in
   fingerprints `/usr/local/libexec/bivouac-guest` without executing it: only a
   root-owned, link-free exact SHA-256 match is reused, otherwise the helper is
   uploaded. Public DNS is checked before repair and each repair re-read.
+  Preparation moves the journal to `/run` so SSH logins never wait on the
+  guest disk (`internal/linuxguest/journal_linux.go`).
 - **Image factory:** requires a fresh bootstrap bound to the exact guest,
   controller, boot and helper hash; refuses enrollment, job work, worker logs,
   links and unknown runner diagnostics; removes SSH host keys and the random

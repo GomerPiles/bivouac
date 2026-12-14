@@ -41,3 +41,6 @@ func (p ExecutionProfile) sshSanitation() bool { return p == Crosvm }
 
 // Root-disk queue tuning compensates for Crosvm's serialized QCOW host path.
 func (p ExecutionProfile) tunesBlockQueue() bool { return p == Crosvm }
+
+// SSH logins block on syslog, so only the SSH transport keeps the journal in memory.
+func (p ExecutionProfile) volatileJournal() bool { return p == Crosvm }

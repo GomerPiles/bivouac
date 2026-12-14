@@ -23,6 +23,7 @@ type GuestPreparation struct {
 	DNSMS              int64       `json:"dns_ms"`
 	HelperInstallMS    int64       `json:"helper_install_ms"`
 	BlockQueue         bool        `json:"block_queue"`
+	VolatileJournal    bool        `json:"volatile_journal"`
 	TotalMS            int64       `json:"total_ms"`
 }
 
@@ -62,6 +63,9 @@ func DecodeGuestPreparation(data []byte, want GuestConfig, preparedOnly bool) (G
 	}
 	if r.BlockQueue != want.Profile.tunesBlockQueue() {
 		return r, errors.New("linux preparation block queue profile differs")
+	}
+	if r.VolatileJournal != want.Profile.volatileJournal() {
+		return r, errors.New("linux preparation journal profile differs")
 	}
 	if want.Profile == VZ && (!r.DNSDHCP || r.DNSReused || r.DNSProfileChanged || r.DNSResolverChanged) || want.Profile == Crosvm && r.DNSDHCP {
 		return r, errors.New("linux preparation DNS profile differs")
