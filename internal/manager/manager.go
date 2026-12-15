@@ -52,6 +52,10 @@ type Options struct {
 	RunnerStatusGrace time.Duration
 	// RunnerStatusTimeout bounds each status probe. Default 15s.
 	RunnerStatusTimeout time.Duration
+	// JobStatusGrace and JobStatusTimeout replace the two above while GitHub
+	// has an unfinished job on the runner. Defaults 15m and 60s.
+	JobStatusGrace   time.Duration
+	JobStatusTimeout time.Duration
 	// Tick is the control loop's idle period. Default 1s.
 	Tick time.Duration
 	// SurplusGrace is how long an idle registered runner is kept once the
@@ -142,6 +146,12 @@ func New(o Options) (*Manager, error) {
 	}
 	if o.RunnerStatusTimeout == 0 {
 		o.RunnerStatusTimeout = 15 * time.Second
+	}
+	if o.JobStatusGrace == 0 {
+		o.JobStatusGrace = 15 * time.Minute
+	}
+	if o.JobStatusTimeout == 0 {
+		o.JobStatusTimeout = time.Minute
 	}
 	if o.Tick == 0 {
 		o.Tick = time.Second
@@ -916,7 +926,7 @@ func (m *Manager) waitListening(ctx context.Context, p provider.Provider, inst *
 		if !time.Now().Before(deadline) {
 			return errors.New("runner did not connect to GitHub in time")
 		}
-		st, delay, err := m.probeRunner(ctx, p, inst, deadline, &probe)
+		st, delay, err := m.probeRunner(ctx, p, inst, deadline, &probe, false)
 		if err != nil {
 			return fmt.Errorf("runner status: %w", err)
 		}
@@ -961,7 +971,7 @@ func (m *Manager) waitRunner(ctx context.Context, r *run, p provider.Provider, i
 		if !time.Now().Before(deadline) {
 			return "job timeout"
 		}
-		st, delay, err := m.probeRunner(ctx, p, inst, deadline, &probe)
+		st, delay, err := m.probeRunner(ctx, p, inst, deadline, &probe, cur.Job != nil && cur.Job.FinishedAt.IsZero())
 		select {
 		case <-r.stopNow:
 			return "stop requested"
