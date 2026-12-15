@@ -17,13 +17,13 @@ func TestHelperFingerprintIsExactAndBounded(t *testing.T) {
 
 func TestPreparationReportRejectsMismatchAndUnprovenDNS(t *testing.T) {
 	want := GuestConfig{Profile: Crosvm, Name: "bivouac-linux-1234abcd", ControllerID: "controller", RunnerDir: "/opt/actions-runner", GPU: true}
-	r := GuestPreparation{Config: want, DNSReused: true, BlockQueue: true, TotalMS: 1}
+	r := GuestPreparation{Config: want, DNSReused: true, BlockQueue: true, VolatileJournal: true, TotalMS: 1}
 	r.Config.BootID = "12345678-1234-1234-1234-123456789abc"
 	good, _ := json.Marshal(r)
 	if _, err := DecodeGuestPreparation(good, want, true); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"identity", "negative", "overflow", "dns-contradiction", "dns-not-reused", "failed-stage", "block-queue"} {
+	for _, kind := range []string{"identity", "negative", "overflow", "dns-contradiction", "dns-not-reused", "failed-stage", "block-queue", "journal"} {
 		bad := r
 		switch kind {
 		case "identity":
@@ -38,6 +38,8 @@ func TestPreparationReportRejectsMismatchAndUnprovenDNS(t *testing.T) {
 			bad.DNSReused = false
 		case "block-queue":
 			bad.BlockQueue = false
+		case "journal":
+			bad.VolatileJournal = false
 		case "failed-stage":
 			bad.FailedStage = 6
 			bad.DNSFailure = 8

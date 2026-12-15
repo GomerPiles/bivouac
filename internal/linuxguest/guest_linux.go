@@ -588,6 +588,12 @@ func prepareLinuxGuest(ctx context.Context, self string, input io.Reader, out io
 		}
 		observation.BlockQueue = true
 	}
+	if cfg.Profile.volatileJournal() {
+		if err := volatileJournal(ctx, "/", command.Native{}); err != nil {
+			return err
+		}
+		observation.VolatileJournal = true
+	}
 	stage = 7
 	dnsStarted := time.Now()
 	dns, err := cfg.Profile.prepareDNS(func() (dnsPreparation, error) { return persistentPublicDNS(ctx) })

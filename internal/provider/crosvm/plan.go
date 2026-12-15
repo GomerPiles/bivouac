@@ -25,6 +25,13 @@ const gpuOptions = "backend=gfxstream,context-types=gfxstream-vulkan,gles=false,
 // Crosvm's serialized QCOW host path; linuxguest tunes the rest of the queue.
 const kernelOptions = "root=/dev/vda2 rw console=ttyS0,115200 net.ifnames=0 drm_kms_helper.fbdev_emulation=0 virtio_blk.num_request_queues=1 virtio_blk.queue_depth=8"
 
+// The root disk advertises no discard. Crosvm discards a cluster of the backed
+// QCOW by allocating it and punching a hole, so the baseline's overdue weekly
+// fstrim, which fires minutes into every boot, rewrote ~80 GiB of free space
+// under write-through and froze guest I/O, SSH logins included, for ~10 min.
+// Ephemeral overlays never need space back.
+const rootDiskOptions = ",write-through=true,sparse=false"
+
 // Options select pinned local tools and an immutable generic baseline.
 // No arbitrary launch arguments, host shares, project setup or credentials.
 type Options struct {
@@ -216,7 +223,7 @@ func Launch(o Options, r Record) (args []string, environment []string, err error
 		return nil, nil, provider.ErrNotOwned
 	}
 	args = []string{"--log-level", "error", "run-mp", "--hypervisor", "whpx", "--name", r.Name, "--cpus", "num-cores=" + strconv.Itoa(r.CPU), "--mem", "size=" + strconv.Itoa(r.MemoryMB),
-		"--block", r.Disk + ",write-through=true", "--initrd", o.Initrd, "--serial", "type=file,path=" + filepath.Join(r.Directory, "serial.log") + ",num=1,console=true,stdin=false", "--params", kernelOptions}
+		"--block", r.Disk + rootDiskOptions, "--initrd", o.Initrd, "--serial", "type=file,path=" + filepath.Join(r.Directory, "serial.log") + ",num=1,console=true,stdin=false", "--params", kernelOptions}
 	if r.GPU {
 		args = append(args, "--gpu", gpuOptions)
 	}
