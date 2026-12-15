@@ -21,6 +21,7 @@ import (
 
 	"github.com/GomerPiles/bivouac/internal/command"
 	"github.com/GomerPiles/bivouac/internal/control"
+	"github.com/GomerPiles/bivouac/internal/linuxguest"
 	"github.com/GomerPiles/bivouac/internal/provider"
 )
 
@@ -257,6 +258,7 @@ func (b *NativeBackend) owned(name string) (current, recorded Envelope, err erro
 	r := recorded.Record
 	r.Directory = filepath.Join(b.opts.Root, id)
 	r.Disk = filepath.Join(r.Directory, "disk.qcow2")
+	r.Scratch = filepath.Join(r.Directory, "scratch.raw")
 	r.Binary, r.Baseline = b.opts.Binary, b.opts.Baseline
 	if _, _, err := Launch(b.opts, r); err != nil {
 		return recorded, recorded, provider.ErrNotOwned
@@ -300,13 +302,45 @@ func (b *NativeBackend) Create(ctx context.Context, spec provider.Spec) error {
 	if err != nil {
 		return err
 	}
+	if err := createScratch(record.Directory); err != nil {
+		return err
+	}
 	return b.disk(ctx, record)
 }
 
+// createScratch creates the instance's empty sparse scratch disk exclusively,
+// inside its directory. The guest formats it on every boot.
+func createScratch(directory string) error {
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.OpenFile("scratch.raw", os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	err = makeSparse(f)
+	if err == nil {
+		err = f.Truncate(linuxguest.CrosvmScratchBytes)
+	}
+	return errors.Join(err, f.Close())
+}
+
+// scratchReady refuses a scratch disk that is missing, a link or reparse
+// point, or not exactly the fixed size the guest expects.
+func scratchReady(r Record) error {
+	info, err := os.Lstat(r.Scratch)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != linuxguest.CrosvmScratchBytes {
+		return errors.New("crosvm scratch disk is missing or differs")
+	}
+	return nil
+}
+
 // Conservative admission reserves a complete disk's possible growth for every
-// retained instance, plus QCOW metadata, both capped native logs and 16 GiB for
-// the physical host. Existing allocated overlay bytes are intentionally not
-// subtracted from the reservation.
+// retained instance, plus QCOW metadata, the full scratch disk, both capped
+// native logs and 16 GiB for the physical host. Existing allocated overlay
+// and scratch bytes are intentionally not subtracted from the reservation.
 func (b *NativeBackend) reserveDisk() error {
 	size, err := rawBaselineSize(b.opts.Baseline)
 	if err != nil {
@@ -324,7 +358,7 @@ func (b *NativeBackend) reserveDisk() error {
 	if err != nil {
 		return err
 	}
-	perDisk := size + size/32 + 1<<30 + logReserve
+	perDisk := size + size/32 + 1<<30 + linuxguest.CrosvmScratchBytes + logReserve
 	if available < perDisk*count+16<<30 {
 		return errors.New("insufficient free disk for retained and new overlay growth plus host reserve")
 	}
@@ -391,6 +425,9 @@ func (b *NativeBackend) Start(ctx context.Context, name string, out io.Writer) e
 	}
 	r := envelope.Record
 	if err := b.disk(ctx, r); err != nil {
+		return err
+	}
+	if err := scratchReady(r); err != nil {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(r.Directory, "launch.intent")); !errors.Is(err, os.ErrNotExist) {
@@ -638,10 +675,10 @@ func (b *NativeBackend) Stop(ctx context.Context, name string, _ time.Duration) 
 }
 
 // instanceFiles are the only files Delete removes before the markers: the
-// overlay, logs, journals and any temporary file an interrupted writeJSON left.
+// disks, logs, journals and any temporary file an interrupted writeJSON left.
 // native.json goes last, so a stalled supervisor still sees a used launch.
 func instanceFiles() []string {
-	return []string{"image-shutdown.json", "image-shutdown.json.new", "disk.qcow2", "stop", "serial.log", "native.log", "daemon.lock", "launch.intent", "dispatch.json",
+	return []string{"image-shutdown.json", "image-shutdown.json.new", "disk.qcow2", "scratch.raw", "stop", "serial.log", "native.log", "daemon.lock", "launch.intent", "dispatch.json",
 		"launch.intent.new", "dispatch.json.new", "native.json.new", "owner.json.new", ".bivouac-owner.json.new",
 		hostPerformanceFile + ".new", hostPerformanceFile, "native.json"}
 }

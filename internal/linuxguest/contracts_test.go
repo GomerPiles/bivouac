@@ -17,13 +17,13 @@ func TestHelperFingerprintIsExactAndBounded(t *testing.T) {
 
 func TestPreparationReportRejectsMismatchAndUnprovenDNS(t *testing.T) {
 	want := GuestConfig{Profile: Crosvm, Name: "bivouac-linux-1234abcd", ControllerID: "controller", RunnerDir: "/opt/actions-runner", GPU: true}
-	r := GuestPreparation{Config: want, DNSReused: true, BlockQueue: true, VolatileJournal: true, TotalMS: 1}
+	r := GuestPreparation{Config: want, DNSReused: true, BlockQueue: true, VolatileJournal: true, ScratchDisk: true, ScratchMS: 1, TotalMS: 1}
 	r.Config.BootID = "12345678-1234-1234-1234-123456789abc"
 	good, _ := json.Marshal(r)
 	if _, err := DecodeGuestPreparation(good, want, true); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"identity", "negative", "overflow", "dns-contradiction", "dns-not-reused", "failed-stage", "block-queue", "journal"} {
+	for _, kind := range []string{"identity", "negative", "overflow", "dns-contradiction", "dns-not-reused", "failed-stage", "block-queue", "journal", "scratch", "scratch-time"} {
 		bad := r
 		switch kind {
 		case "identity":
@@ -40,6 +40,10 @@ func TestPreparationReportRejectsMismatchAndUnprovenDNS(t *testing.T) {
 			bad.BlockQueue = false
 		case "journal":
 			bad.VolatileJournal = false
+		case "scratch":
+			bad.ScratchDisk = false
+		case "scratch-time":
+			bad.ScratchMS = 2
 		case "failed-stage":
 			bad.FailedStage = 6
 			bad.DNSFailure = 8

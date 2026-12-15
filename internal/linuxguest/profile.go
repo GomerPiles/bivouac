@@ -44,3 +44,6 @@ func (p ExecutionProfile) tunesBlockQueue() bool { return p == Crosvm }
 
 // SSH logins block on syslog, so only the SSH transport keeps the journal in memory.
 func (p ExecutionProfile) volatileJournal() bool { return p == Crosvm }
+
+// Job work and container storage move to Crosvm's raw scratch disk.
+func (p ExecutionProfile) scratchDisk() bool { return p == Crosvm }

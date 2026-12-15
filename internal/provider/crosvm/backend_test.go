@@ -521,3 +521,31 @@ func TestNonCanonicalRecordsRemainOwned(t *testing.T) {
 		t.Fatal("instance directory remains")
 	}
 }
+
+func TestScratchDiskIsOwnedSizedAndDeleted(t *testing.T) {
+	b, r := recordedBackend(t, (&fakeProcesses{}).alive)
+	if err := scratchReady(r); err == nil {
+		t.Fatal("missing scratch disk accepted")
+	}
+	if err := createScratch(r.Directory); err != nil {
+		t.Fatal(err)
+	}
+	if err := scratchReady(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := createScratch(r.Directory); err == nil {
+		t.Fatal("existing scratch disk replaced")
+	}
+	if err := os.Truncate(r.Scratch, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if err := scratchReady(r); err == nil {
+		t.Fatal("resized scratch disk accepted")
+	}
+	if err := b.Delete(context.Background(), r.Name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(r.Directory); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("scratch disk retained the instance directory")
+	}
+}

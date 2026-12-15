@@ -144,3 +144,18 @@ func TestNativeInventoryDoesNotRaceOwnedDeletion(t *testing.T) {
 		}
 	}
 }
+
+func TestScratchDiskIsSparse(t *testing.T) {
+	_, r := recordedBackend(t, sameProcess)
+	if err := createScratch(r.Directory); err != nil {
+		t.Fatal(err)
+	}
+	name, err := windows.UTF16PtrFromString(r.Scratch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attributes, err := windows.GetFileAttributes(name)
+	if err != nil || attributes&windows.FILE_ATTRIBUTE_SPARSE_FILE == 0 {
+		t.Fatal("scratch disk is not sparse", err)
+	}
+}

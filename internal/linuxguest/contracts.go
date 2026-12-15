@@ -24,6 +24,8 @@ type GuestPreparation struct {
 	HelperInstallMS    int64       `json:"helper_install_ms"`
 	BlockQueue         bool        `json:"block_queue"`
 	VolatileJournal    bool        `json:"volatile_journal"`
+	ScratchDisk        bool        `json:"scratch_disk"`
+	ScratchMS          int64       `json:"scratch_ms"`
 	TotalMS            int64       `json:"total_ms"`
 }
 
@@ -58,7 +60,7 @@ func DecodeGuestPreparation(data []byte, want GuestConfig, preparedOnly bool) (G
 	if r.FailedStage > 0 && r.FailedStage <= 9 && r.DNSFailure <= 11 {
 		return r, fmt.Errorf("linux preparation refused at stage %d (DNS stage %d)", r.FailedStage, r.DNSFailure)
 	}
-	if want.Profile.Validate() != nil || r.Config.Profile != want.Profile || r.FailedStage != 0 || r.DNSFailure != 0 || r.Config.Name != want.Name || r.Config.ControllerID != want.ControllerID || r.Config.RunnerDir != want.RunnerDir || r.Config.GPU != want.GPU || len(r.Config.BootID) != 36 || r.DNSMS < 0 || r.HelperInstallMS < 0 || r.TotalMS < r.DNSMS || r.TotalMS < r.HelperInstallMS || r.TotalMS > 720000 || r.DNSReused && (r.DNSProfileChanged || r.DNSResolverChanged) {
+	if want.Profile.Validate() != nil || r.Config.Profile != want.Profile || r.FailedStage != 0 || r.DNSFailure != 0 || r.Config.Name != want.Name || r.Config.ControllerID != want.ControllerID || r.Config.RunnerDir != want.RunnerDir || r.Config.GPU != want.GPU || len(r.Config.BootID) != 36 || r.DNSMS < 0 || r.HelperInstallMS < 0 || r.TotalMS < r.DNSMS || r.TotalMS < r.HelperInstallMS || r.ScratchMS < 0 || r.TotalMS < r.ScratchMS || r.TotalMS > 720000 || r.DNSReused && (r.DNSProfileChanged || r.DNSResolverChanged) {
 		return r, errors.New("generic linux guest readiness was not proven")
 	}
 	if r.BlockQueue != want.Profile.tunesBlockQueue() {
@@ -66,6 +68,9 @@ func DecodeGuestPreparation(data []byte, want GuestConfig, preparedOnly bool) (G
 	}
 	if r.VolatileJournal != want.Profile.volatileJournal() {
 		return r, errors.New("linux preparation journal profile differs")
+	}
+	if r.ScratchDisk != want.Profile.scratchDisk() || !r.ScratchDisk && r.ScratchMS != 0 {
+		return r, errors.New("linux preparation scratch disk profile differs")
 	}
 	if want.Profile == VZ && (!r.DNSDHCP || r.DNSReused || r.DNSProfileChanged || r.DNSResolverChanged) || want.Profile == Crosvm && r.DNSDHCP {
 		return r, errors.New("linux preparation DNS profile differs")

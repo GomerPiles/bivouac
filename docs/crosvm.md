@@ -58,9 +58,9 @@ rewritten canonically, while envelopes and markers are left as written.
   host credential store. JIT input travels over SSH stdin into a private,
   single-use guest file, never a host file or command argument.
 - Enough free instance-volume space for the complete possible growth of every
-  retained raw-sized overlay, QCOW metadata, 256 MiB of native logs and a
-  16 GiB host reserve. This is conservative disk admission, not a filesystem
-  quota. Other programs can still consume host disk space after admission.
+  retained raw-sized overlay, QCOW metadata, the 64 GiB scratch disk, 256 MiB
+  of native logs and a 16 GiB host reserve. This is conservative disk
+  admission, not a filesystem quota. Other programs can still consume host disk space after admission.
   The supervisor caps `native.log` at 64 MiB and retires the guest once it or
   the directly written `serial.log` reaches 64 MiB (checked once per second).
 
