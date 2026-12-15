@@ -75,7 +75,8 @@ func mountCrosvmScratch(ctx context.Context, sysfs, mountinfo, runnerDir string,
 		// tables need no background zeroing (noinit_itable).
 		{"/usr/sbin/mkfs.ext4", "-q", "-F", "-m", "0", "-O", "^has_journal", "-E", "lazy_itable_init=1,nodiscard", "/dev/vdb"},
 		{"/usr/bin/mkdir", "-m", "0755", scratchMount},
-		{"/usr/bin/mount", "-t", "ext4", "-o", "noatime,noinit_itable", "/dev/vdb", scratchMount},
+		// Job caches may prune by access time, so reads must update it.
+		{"/usr/bin/mount", "-t", "ext4", "-o", "relatime,noinit_itable", "/dev/vdb", scratchMount},
 	}
 	for _, b := range binds {
 		owner := []string{"-o", "0", "-g", "0"}
@@ -100,7 +101,8 @@ func mountCrosvmScratch(ctx context.Context, sysfs, mountinfo, runnerDir string,
 }
 
 // scratchMounted proves the scratch file system and each bind are the
-// visible mounts at their targets and that container services run again.
+// visible relatime mounts at their targets and that container services run
+// again.
 func scratchMounted(ctx context.Context, mountinfo, dev string, binds []scratchBind, commands guestCommands) error {
 	mounts, err := readMounts(mountinfo)
 	if err != nil {
@@ -118,7 +120,7 @@ func scratchMounted(ctx context.Context, mountinfo, dev string, binds []scratchB
 				top = &mounts[i]
 			}
 		}
-		if top == nil || top.dev != dev || top.root != root || top.fstype != "ext4" {
+		if top == nil || top.dev != dev || top.root != root || top.fstype != "ext4" || !top.relatime {
 			return errors.New("crosvm scratch disk is not mounted as required")
 		}
 	}
@@ -128,7 +130,10 @@ func scratchMounted(ctx context.Context, mountinfo, dev string, binds []scratchB
 	return nil
 }
 
-type mountEntry struct{ dev, root, point, fstype string }
+type mountEntry struct {
+	dev, root, point, fstype string
+	relatime                 bool
+}
 
 // readMounts parses /proc/self/mountinfo (proc(5)): ID, parent, major:minor,
 // root, mount point, options, optional fields, "-", type, source, options.
@@ -150,7 +155,10 @@ func readMounts(path string) ([]mountEntry, error) {
 		if separator < 0 || separator+1 >= len(fields) {
 			return nil, errors.New("invalid guest mount table")
 		}
-		mounts = append(mounts, mountEntry{dev: fields[2], root: unescapeMount(fields[3]), point: unescapeMount(fields[4]), fstype: fields[separator+1]})
+		mounts = append(mounts, mountEntry{
+			dev: fields[2], root: unescapeMount(fields[3]), point: unescapeMount(fields[4]), fstype: fields[separator+1],
+			relatime: slices.Contains(strings.Split(fields[5], ","), "relatime"),
+		})
 	}
 	return mounts, nil
 }
