@@ -47,7 +47,7 @@ func (g *scratchGuest) Output(_ context.Context, binary string, args []string) (
 	if err != nil {
 		return nil, err
 	}
-	_, err = fmt.Fprintf(f, "90 1 254:16 %s %s rw,noatime - ext4 /dev/vdb rw\n", root, point)
+	_, err = fmt.Fprintf(f, "90 1 254:16 %s %s rw,relatime - ext4 /dev/vdb rw\n", root, point)
 	return nil, errors.Join(err, f.Close())
 }
 
@@ -95,7 +95,7 @@ func TestMountCrosvmScratch(t *testing.T) {
 	want := []string{
 		"/usr/bin/sudo -n /usr/sbin/mkfs.ext4 -q -F -m 0 -O ^has_journal -E lazy_itable_init=1,nodiscard /dev/vdb",
 		"/usr/bin/sudo -n /usr/bin/mkdir -m 0755 /run/bivouac-scratch",
-		"/usr/bin/sudo -n /usr/bin/mount -t ext4 -o noatime,noinit_itable /dev/vdb /run/bivouac-scratch",
+		"/usr/bin/sudo -n /usr/bin/mount -t ext4 -o relatime,noinit_itable /dev/vdb /run/bivouac-scratch",
 		"/usr/bin/sudo -n /usr/bin/install -d -o " + user + " -m 0755 /opt/actions-runner/_work",
 		"/usr/bin/sudo -n /usr/bin/install -d -o " + user + " -m 0755 /run/bivouac-scratch/work",
 		"/usr/bin/sudo -n /usr/bin/install -d -o 0 -g 0 -m 0710 /var/lib/docker",
@@ -123,7 +123,7 @@ func TestMountCrosvmScratch(t *testing.T) {
 }
 
 func TestMountCrosvmScratchRefusals(t *testing.T) {
-	for _, kind := range []string{"size", "mounted", "virtio", "refused", "bind", "service"} {
+	for _, kind := range []string{"size", "mounted", "virtio", "refused", "bind", "noatime", "service"} {
 		t.Run(kind, func(t *testing.T) {
 			sectors := CrosvmScratchBytes / 512
 			if kind == "size" {
@@ -143,6 +143,15 @@ func TestMountCrosvmScratchRefusals(t *testing.T) {
 				g.refuseStep = "/usr/sbin/mkfs.ext4"
 			case "bind":
 				g.skipBind = "/var/lib/docker"
+			case "noatime":
+				// A same-boot layout complete but for one noatime bind.
+				layout := "90 1 254:16 / /run/bivouac-scratch rw,relatime - ext4 /dev/vdb rw\n" +
+					"91 1 254:16 /work /opt/actions-runner/_work rw,noatime - ext4 /dev/vdb rw\n" +
+					"92 1 254:16 /docker /var/lib/docker rw,relatime - ext4 /dev/vdb rw\n" +
+					"93 1 254:16 /containerd /var/lib/containerd rw,relatime - ext4 /dev/vdb rw\n"
+				if err := os.WriteFile(g.mountinfo, []byte(layout), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			case "service":
 				g.inactive = true
 			}
@@ -150,7 +159,7 @@ func TestMountCrosvmScratchRefusals(t *testing.T) {
 				t.Fatal("unproven scratch disk accepted")
 			}
 			for _, call := range g.calls {
-				if (kind == "size" || kind == "virtio") || kind == "mounted" && slices.Contains(call, "/usr/sbin/mkfs.ext4") {
+				if (kind == "size" || kind == "virtio") || (kind == "mounted" || kind == "noatime") && slices.Contains(call, "/usr/sbin/mkfs.ext4") {
 					t.Fatal("refused disk was modified", g.calls)
 				}
 			}
@@ -160,12 +169,12 @@ func TestMountCrosvmScratchRefusals(t *testing.T) {
 
 func TestReadMounts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mountinfo")
-	data := "36 35 98:0 /mnt\\040one /a\\134b rw,noatime master:1 shared:2 - ext3 /dev/root rw\n37 35 98:0 / /c rw - tmpfs tmpfs rw\n"
+	data := "36 35 98:0 /mnt\\040one /a\\134b rw,noatime master:1 shared:2 - ext3 /dev/root rw\n37 35 98:0 / /c rw,relatime - tmpfs tmpfs rw\n"
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	mounts, err := readMounts(path)
-	if err != nil || len(mounts) != 2 || mounts[0] != (mountEntry{dev: "98:0", root: "/mnt one", point: `/a\b`, fstype: "ext3"}) || mounts[1].fstype != "tmpfs" {
+	if err != nil || len(mounts) != 2 || mounts[0] != (mountEntry{dev: "98:0", root: "/mnt one", point: `/a\b`, fstype: "ext3"}) || mounts[1].fstype != "tmpfs" || !mounts[1].relatime {
 		t.Fatal(mounts, err)
 	}
 	if err := os.WriteFile(path, []byte("36 35 98:0 / /a rw ext3 /dev/root rw\n"), 0o600); err != nil {
