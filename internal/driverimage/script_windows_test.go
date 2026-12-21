@@ -16,8 +16,27 @@ import (
 	"testing"
 )
 
+func longPath(path string) (string, error) {
+	short, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return "", err
+	}
+	var buf [windows.MAX_LONG_PATH]uint16
+	n, err := windows.GetLongPathName(short, &buf[0], windows.MAX_LONG_PATH)
+	if err != nil {
+		return "", err
+	}
+	return windows.UTF16ToString(buf[:n]), nil
+}
+
 func TestOfflineCopyScriptWithMockStorage(t *testing.T) {
-	workspace := filepath.Join(t.TempDir(), "bivouac-gpu-"+strings.Repeat("a", 32))
+	// Windows PowerShell's GetFullPath expands 8.3 names (hosted runners'
+	// TEMP is one), which the script's identity checks would then refuse.
+	temp, err := longPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace := filepath.Join(temp, "bivouac-gpu-"+strings.Repeat("a", 32))
 	payload := filepath.Join(workspace, "payload", "display.inf_package", "sub")
 	if err := os.MkdirAll(payload, 0700); err != nil {
 		t.Fatal(err)
