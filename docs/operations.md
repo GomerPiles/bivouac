@@ -772,6 +772,16 @@ Adoption reconnects over HvSocket with no host-key file. The previous
 provider's host-key files under the state directory's `hcs\<provider>` folder
 are left for rollback; delete them by hand once rollback is no longer needed.
 
+### Automatic GPU image refresh
+
+Set `"gpu_driver_cache": true` in `vmhost.json`, enabled through the
+coordinated cutover below. Keep `images.windows` on the factory base with its
+adjacent manifest. Generations live under `<root>\gpu-images`; readiness
+timings report `gpu_proof`. Cold preparation needs two copies of the driver
+payload plus 5 GiB free. Before manual cleanup, check that no retained guest's
+backing chain uses a generation; failed workspaces keep a numeric
+`failure.json`.
+
 ### Coordinated HCS cutover and rollback
 
 Production runs the previous HCS runtime; contract-2 images need the matching
@@ -808,8 +818,9 @@ owner's live-validation approval.
    ```
 
    - `RUNNER.ZIP` (the only setup asset) and the render probe are required.
-   - `drivers` names one to eight host FileRepository directories; rebuild
-     after host driver changes.
+   - Optional `drivers` names up to eight host FileRepository directories;
+     omitted, the active display packages are discovered. Rebuild after host
+     driver changes unless the VM host's `gpu_driver_cache` is enabled.
    - Optional `tools` lists catalog names. The factory installs selected tools
      in this order: `zstd` (BSD-3-Clause or GPL-2.0-only), `git` (GPL-2.0-only
      and bundled licenses), `powershell` (MIT), `vs-buildtools` (Microsoft
@@ -910,6 +921,9 @@ Start-Process -Verb RunAs -FilePath bin\lab\vmhost-lab.test.exe -ArgumentList @(
   '-lab.image-sha256=<hash>', '-lab.guest-name=<computer name>', '-lab.guest-user=<user>',
   '-lab.probe-sha256=<hash>', '-lab.validation-sha256=<hash>', '-lab.autologon-sha256=<hash>')
 ```
+
+Set `BIVOUAC_LAB_GPU_DRIVER_CACHE=1` in the lab process to boot through a
+GPU image generation derived from the current host drivers.
 
 Results are JSON lines (start, image verification, one per run, end) holding
 only numbers and fixed vocabulary. If a run retains storage, the batch stops;
