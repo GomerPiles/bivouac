@@ -31,6 +31,7 @@ type NativeBackend struct {
 	lock     *control.Lock
 	commands command.Native
 	log      *slog.Logger
+	vulkan   func(context.Context) error
 	// alive proves whether a recorded native process still exists.
 	alive func(ProcessIdentity) (bool, error)
 }
@@ -65,7 +66,7 @@ func openBackend(opts Options, alive func(ProcessIdentity) (bool, error)) (*Nati
 	if err != nil {
 		return nil, err
 	}
-	b := &NativeBackend{opts: opts, lock: lock, log: slog.Default(), alive: alive}
+	b := &NativeBackend{opts: opts, lock: lock, log: slog.Default(), alive: alive, vulkan: checkHostVulkan}
 	if err := b.pinConfiguration(); err != nil {
 		b.Close()
 		return nil, err
@@ -202,6 +203,11 @@ func validID(id string) bool {
 // CheckLocal checks launch prerequisites without starting a VM or reading the
 // raw baseline's contents.
 func (b *NativeBackend) CheckLocal() error {
+	if b.opts.GPU {
+		if err := b.vulkan(context.Background()); err != nil {
+			return err
+		}
+	}
 	if err := b.reserveDisk(); err != nil {
 		return err
 	}
@@ -266,6 +272,11 @@ func (b *NativeBackend) owned(name string) (current, recorded Envelope, err erro
 	return Envelope{Options: b.opts, Record: r}, recorded, nil
 }
 func (b *NativeBackend) Create(ctx context.Context, spec provider.Spec) error {
+	if b.opts.GPU {
+		if err := b.vulkan(ctx); err != nil {
+			return err
+		}
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := b.reserveDisk(); err != nil {

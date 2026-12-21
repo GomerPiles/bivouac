@@ -217,7 +217,7 @@ func (m *Manager) serveUnserved(ctx context.Context, p *poller, scaleSetID int, 
 		return
 	}
 	m.mu.Lock()
-	retry := m.launchRetry[p.name]
+	retry := m.launchRetry[p.name].until
 	m.mu.Unlock()
 	if time.Now().Before(retry) {
 		return
@@ -352,6 +352,12 @@ func (m *Manager) converge(ctx context.Context, sess github.Session, p *poller, 
 	p.unserved = 0
 	if stats == nil {
 		return
+	}
+	m.mu.Lock()
+	createRetry := m.launchRetry[p.name].createUntil
+	m.mu.Unlock()
+	if time.Now().Before(createRetry) {
+		capacity = 0
 	}
 	active := m.activeFor(p.name)
 	have, pendingJobs := 0, 0

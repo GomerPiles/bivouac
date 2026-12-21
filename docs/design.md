@@ -759,6 +759,8 @@ The `crosvm` provider launches a Linux/amd64 WHPX guest with gfxstream behind
 the shared manager, state, budget and GitHub interfaces. Procedures are in
 `docs/crosvm.md`.
 
+- Before native GPU instance creation and during GPU doctor checks, a fresh
+  child-process host Vulkan probe must enumerate a non-CPU device.
 - **Ownership:** it freezes the raw baseline path, explicit CPU/memory, a
   random loopback SSH port and the host network snapshot before creating a QCOW
   overlay. Two independent markers and native backing metadata authorize

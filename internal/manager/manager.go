@@ -92,7 +92,7 @@ type Manager struct {
 	events       chan struct{}
 	phase        string
 	wg           sync.WaitGroup
-	launchRetry  map[string]time.Time    // guarded by mu; after a failed instance, when launches may retry without a fresh demand signal
+	launchRetry  map[string]launchRetry  // guarded by mu
 	runtimes     map[string]runtimeState // guarded by mu; separate from pool retries
 	previousMode control.Mode            // guarded by mu; last mode observed by the loop
 	admissions   map[string]admission    // guarded by mu; last verdict of each provider.Admitter
@@ -101,6 +101,11 @@ type Manager struct {
 type admission struct {
 	verdict provider.Admission
 	since   time.Time
+}
+
+type launchRetry struct {
+	until       time.Time // Retry without a fresh demand signal.
+	createUntil time.Time // A failed Create also delays retries on fresh polls.
 }
 
 type run struct {
@@ -171,7 +176,7 @@ func New(o Options) (*Manager, error) {
 	if o.ProviderTimeout == 0 {
 		o.ProviderTimeout = 2 * time.Minute
 	}
-	return &Manager{o: o, runs: map[string]*run{}, pollers: map[string]*poller{}, events: make(chan struct{}, 1), launchRetry: map[string]time.Time{}, runtimes: map[string]runtimeState{}, admissions: map[string]admission{}}, nil
+	return &Manager{o: o, runs: map[string]*run{}, pollers: map[string]*poller{}, events: make(chan struct{}, 1), launchRetry: map[string]launchRetry{}, runtimes: map[string]runtimeState{}, admissions: map[string]admission{}}, nil
 }
 
 // Run executes the control loop until ctx is cancelled or the mode is off and
@@ -667,8 +672,17 @@ func (m *Manager) track(ctx context.Context, inst *state.Instance, adopted bool)
 func (m *Manager) Wait() { m.wg.Wait() }
 
 func (m *Manager) fail(inst *state.Instance, err error) {
+	m.failWithRetry(inst, err, false)
+}
+
+func (m *Manager) failWithRetry(inst *state.Instance, err error, createFailed bool) {
 	m.mu.Lock()
-	m.launchRetry[inst.Provider] = time.Now().Add(30 * time.Second)
+	retry := m.launchRetry[inst.Provider]
+	retry.until = time.Now().Add(30 * time.Second)
+	if createFailed {
+		retry.createUntil = retry.until
+	}
+	m.launchRetry[inst.Provider] = retry
 	m.mu.Unlock()
 	msg := err.Error()
 	m.o.Log.Error("instance failed", "instance", inst.ID, "name", inst.Name, "error", msg)
@@ -749,7 +763,7 @@ func (m *Manager) lifecycle(ctx context.Context, r *run, adopted bool) {
 		}
 		t0 := time.Now()
 		if err := p.Create(ctx, spec); err != nil {
-			m.fail(inst, fmt.Errorf("create: %w", err))
+			m.failWithRetry(inst, fmt.Errorf("create: %w", err), true)
 			teardown("create failed")
 			return
 		}
@@ -1460,7 +1474,7 @@ func (m *Manager) registry() github.RunnerRegistry {
 func (m *Manager) fillPool(ctx context.Context) {
 	for _, name := range m.o.Config.ProviderNames() {
 		m.mu.Lock()
-		retry := m.launchRetry[name]
+		retry := m.launchRetry[name].until
 		m.mu.Unlock()
 		if time.Now().Before(retry) {
 			continue

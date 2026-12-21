@@ -25,6 +25,9 @@ func crosvmCmd(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 3 && args[0] == "supervise" && args[1] == "--record" {
 		return crosvm.RunSupervisor(ctx, args[2])
 	}
+	if len(args) == 1 && args[0] == "probe-host-vulkan" {
+		return crosvm.RunVulkanProbe(out)
+	}
 	if len(args) == 0 || (args[0] != "validate" && args[0] != "cleanup" && args[0] != "build-image") {
 		return errUsage
 	}

@@ -14,6 +14,59 @@ import (
 	"github.com/GomerPiles/bivouac/internal/provider"
 )
 
+func TestNativeVulkanGate(t *testing.T) {
+	refusal := errors.New("host Vulkan is unavailable")
+	for _, tc := range []struct {
+		name string
+		gpu  bool
+		fail bool
+	}{
+		{name: "unavailable", gpu: true, fail: true},
+		{name: "available", gpu: true},
+		{name: "disabled", fail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			baseline := filepath.Join(root, "missing.raw")
+			calls := 0
+			b := &NativeBackend{
+				opts: Options{GPU: tc.gpu, Root: root, Baseline: baseline},
+				vulkan: func(context.Context) error {
+					calls++
+					entries, err := os.ReadDir(root)
+					if err != nil || len(entries) != 0 {
+						t.Fatalf("native mutation before probe: %v, %v", entries, err)
+					}
+					if tc.fail {
+						return refusal
+					}
+					return nil
+				},
+			}
+			want := os.ErrNotExist // A passed or skipped gate reaches disk admission.
+			if tc.gpu && tc.fail {
+				want = refusal
+			}
+			for _, check := range []func() error{
+				func() error { return b.Create(context.Background(), provider.Spec{}) },
+				func() error { return b.Create(context.Background(), provider.Spec{}) },
+				b.CheckLocal,
+			} {
+				if err := check(); !errors.Is(err, want) {
+					t.Fatalf("got %v, want %v", err, want)
+				}
+			}
+			if (tc.gpu && calls != 3) || (!tc.gpu && calls != 0) {
+				t.Fatalf("probe calls = %d", calls)
+			}
+			entries, err := os.ReadDir(root)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("native mutation on refusal: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
 // fakeProcesses maps each PID to its current occupant, if any.
 type fakeProcesses struct {
 	mu   sync.Mutex

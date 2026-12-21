@@ -57,6 +57,58 @@ func TestPollCapacityRespectsForeignSlots(t *testing.T) {
 	}
 }
 
+type createRefusalProvider struct {
+	*fake.Provider
+	calls int
+}
+
+func (p *createRefusalProvider) Create(context.Context, provider.Spec) error {
+	p.calls++
+	return errors.New("host Vulkan is unavailable")
+}
+
+func TestCreateFailurePacesPersistentDemand(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) {
+		c.Budget.MaxInstances = 1
+		p := c.Providers["macos"]
+		p.IdlePool = 1
+		c.Providers["macos"] = p
+	})
+	ctx := context.Background()
+	m := h.m
+	p := &createRefusalProvider{Provider: h.fp}
+	m.o.Providers["macos"] = p
+	m.accepting.Store(true)
+	poll := &poller{name: "macos"}
+	stats := &github.Statistics{TotalAssignedJobs: 1}
+	m.converge(ctx, nil, poll, 1, stats, nil)
+	m.Wait()
+	if p.calls != 1 || len(h.store.List()) != 0 {
+		t.Fatalf("first attempt: calls = %d, records = %d", p.calls, len(h.store.List()))
+	}
+	retry := m.launchRetry[poll.name]
+	if retry.until != retry.createUntil || time.Until(retry.createUntil) <= 0 {
+		t.Fatalf("missing create cooldown: %+v", retry)
+	}
+
+	for range 3 {
+		m.converge(ctx, nil, poll, 1, stats, nil)
+		m.serveUnserved(ctx, poll, 1, func() bool { return false })
+		m.fillPool(ctx)
+		m.Wait()
+	}
+	if p.calls != 1 || poll.unserved != 1 {
+		t.Fatalf("during cooldown: calls = %d, unserved = %d", p.calls, poll.unserved)
+	}
+
+	m.launchRetry[poll.name] = launchRetry{until: retry.until}
+	m.converge(ctx, nil, poll, 1, stats, nil)
+	m.Wait()
+	if p.calls != 2 {
+		t.Fatalf("fresh poll after create cooldown: calls = %d, want 2", p.calls)
+	}
+}
+
 func TestSessionEnsuresScaleSetLabels(t *testing.T) {
 	h := newHarness(t, func(c *config.Config) {
 		p := c.Providers["macos"]

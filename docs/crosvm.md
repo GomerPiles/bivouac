@@ -39,6 +39,7 @@ rewritten canonically, while envelopes and markers are left as written.
 
 ## Prerequisites
 
+- For GPU guests, host Vulkan must enumerate a non-CPU device.
 - A separately staged, tested Crosvm runtime with the packet filter in
   [`tools/crosvm`](../tools/crosvm/README.md). Stock Slirp is not sufficient:
   its guest traffic becomes host sockets, so VM-port VFP rules do not apply.
