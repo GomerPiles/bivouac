@@ -328,6 +328,14 @@ func (m *Manager) converge(ctx context.Context, sess github.Session, p *poller, 
 		}
 	}
 	capacity, _ := m.capacity(ctx, p.name)
+	// After a failed Create, neither acquire jobs nor launch until the
+	// cooldown ends, even on a fresh reply.
+	m.mu.Lock()
+	createRetry := m.launchRetry[p.name].createUntil
+	m.mu.Unlock()
+	if time.Now().Before(createRetry) {
+		capacity = 0
+	}
 	if msg != nil && len(msg.JobAvailableMessages) > 0 && capacity > 0 {
 		ids := make([]int64, 0, len(msg.JobAvailableMessages))
 		for _, j := range msg.JobAvailableMessages {
@@ -352,12 +360,6 @@ func (m *Manager) converge(ctx context.Context, sess github.Session, p *poller, 
 	p.unserved = 0
 	if stats == nil {
 		return
-	}
-	m.mu.Lock()
-	createRetry := m.launchRetry[p.name].createUntil
-	m.mu.Unlock()
-	if time.Now().Before(createRetry) {
-		capacity = 0
 	}
 	active := m.activeFor(p.name)
 	have, pendingJobs := 0, 0
