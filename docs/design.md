@@ -27,6 +27,7 @@ internal/cachelink   fixed virtual cache endpoint and cache-only descriptor brok
 internal/dnsproxy    validated DNS envelopes and fixed-resolver parent capability
 internal/winhost     Windows host checks: protected storage, private staging, system OpenSSH
 internal/hcs         typed Host Compute Service binding for direct Windows guests
+internal/driverimage Windows GPU driver discovery and immutable derived-image cache
 internal/hvsock      cancellable, deadline-aware Hyper-V socket dialer
 internal/vmhost      privileged VM host core: HCS guests, differencing disks, ownership journal
 internal/winrunner   Windows guest runner adapter (`guest windows`), fixed Go modes
@@ -578,7 +579,9 @@ agent proof. Transport failure can get status grace. A protocol refusal
 is terminal.
 
 Readiness proves the agent, sends the config, helper and any runner archive,
-prepares the guest and sets its clock. Cache setup follows before JIT.
+prepares the guest and sets its clock. A GPU guest must first create a
+hardware (non-WARP) D3D12 device in its interactive session; this proves
+device creation, not rendering or other APIs. Cache setup follows before JIT.
 JIT travels only on agent stdin and is never replayed. Diagnostics use a
 bounded archive and there is no host mount. Startup timings are fixed
 numeric spans documented in operations.md. See `internal/provider/hcsvm`.
@@ -605,13 +608,33 @@ the port or destroying the guest, and keeps admission closed until a full
 pass succeeds. The guard is non-atomic. See `internal/hostnet` and
 `internal/vmhost`.
 
+#### GPU image generations
+
+With `gpu_driver_cache`, the VM host derives an immutable parent for each new
+GPU guest from the configured base and the host's active display packages, so
+a host driver update needs no image rebuild. No host driver directory is shared
+with a guest; the privileged process reads only the trusted base and host
+driver files. See `internal/driverimage`.
+
+- The base is pinned against its factory manifest once per service lifetime.
+  Each creation rediscovers the packages and hashes their bounded payload; the
+  key covers the base, package paths and contents, and the preparation script,
+  so same-size replacements invalidate it.
+- A miss copies the packages offline into a private differencing VHDX's
+  HostDriverStore and publishes by rename only after a confirmed detach and an
+  unchanged second inventory. Failed workspaces never become hits.
+- A hit verifies its receipt and disk checksum. Generations stay for running
+  guests with no automatic eviction; past the directory ceiling new entries are
+  refused. Running jobs are not protected from a driver update.
+
 #### Image factory
 
 `bivouac image build --config FILE` (elevated, foreground) builds one
 standalone VHDX from a pinned Windows install ISO. At runtime images are pinned
 by file identity, protected ACL and deny-write handles, not hashed per job.
-The VM host does not compare the host GPU driver with the image's: rebuild
-after a host driver update. Time zone and execution policy come from the media.
+An omitted `drivers` list discovers the active display packages through
+SetupAPI. Without the GPU image cache above, rebuild after a host driver
+update. Time zone and execution policy come from the media.
 
 - **Media and boot.** Hash inputs while copying to the protected workspace
   and mount only the verified read-only copy. Select a single x64 Client
