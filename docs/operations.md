@@ -389,8 +389,9 @@ and excluded from orphan cleanup.
 
 ## Optional transparent caching
 
-Caching, the release proxy and upload storage are on by default when every
-provider is vz without containers. Spelled out, with smaller limits:
+Caching, the release proxy and upload storage are on by default unless a
+provider is Windows Sandbox or a container pair, which have no cache transport.
+Spelled out, with smaller limits:
 
 ```toml
 [cache]
@@ -417,8 +418,7 @@ changes.
   so once its background commit succeeds the next restore can be served
   locally (it still needs a fresh authorized upstream HEAD). A save larger than `max_object_mb`, or than
   idle objects can make room for, is relayed without a copy, and any relay
-  failure sends the rest of that save directly. Upload storage is validated on
-  macOS guests only; leave it off on Windows hosts.
+  failure sends the rest of that save directly.
 - `container_images = true` (needs `release_proxy`) caches ghcr.io and Docker
   Hub blobs for Docker in Linux guests. The guest's `runner.log` records
   Docker's proxy setup time, or that pulls go upstream; if Docker cannot be
@@ -756,7 +756,7 @@ runner_dir = 'C:\actions-runner'
 
 `bivouac doctor` checks the VM host serves this image within its limits. With
 caching, `listen` and `guest_host` must stay literal loopback (the Windows
-defaults); leave `store_uploads` off.
+defaults).
 
 For an end-to-end check, use a separate home with REST JIT demand, one
 isolated label, `idle_pool = 1` and `max_instances = 1`. Run

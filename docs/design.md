@@ -954,11 +954,11 @@ See `internal/cache/registry.go` and `internal/cache/guest_linux.go`.
 
 ### Upload storage
 
-`cache.store_uploads` defaults on when caching is enabled and every provider
-is vz. A guest-authenticated relay stores only bytes it sent and Azure
-committed. Local failure never changes an upstream success. A guest can also
-write blocks upstream directly, so the copy may differ only for an entry
-that guest can write. Read-only guests cannot place entries.
+`cache.store_uploads` defaults on with caching. A guest-authenticated relay
+stores only bytes it sent and Azure committed. Local failure never changes an
+upstream success. A guest can also write blocks upstream directly, so the copy
+may differ only for an entry that guest can write. Read-only guests cannot
+place entries.
 
 Staging shares the cache budget. A save that does not fit still goes upstream.
 Relay failure sends retries directly to Azure. The relay depends on the

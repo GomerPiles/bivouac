@@ -46,6 +46,9 @@ release_proxy = true
 			if c.Cache.Listen != "127.0.0.1:0" || c.Cache.GuestHost != "127.0.0.1" {
 				t.Fatal("Windows host cache defaults changed")
 			}
+			if !c.Cache.StoreUploads {
+				t.Fatal("Windows host upload storage must default on")
+			}
 		})
 	}
 }
