@@ -41,9 +41,8 @@ type Config struct {
 	Providers map[string]Provider `toml:"providers"`
 }
 
-// Cache configures the guest download accelerator. No credentials. Enabled
-// and ReleaseProxy default on; StoreUploads defaults on when every provider
-// is vz, the only hosts where it is validated.
+// Cache configures the guest download accelerator. No credentials. Enabled,
+// ReleaseProxy and StoreUploads default on; see applyCacheDefaults.
 type Cache struct {
 	MaxConnections int  `toml:"max_connections"`
 	Enabled        bool `toml:"enabled"`
@@ -383,11 +382,6 @@ func (c *Config) applyCacheDefaults(md toml.MetaData) {
 	}
 	if !md.IsDefined("cache", "store_uploads") {
 		c.Cache.StoreUploads = true
-		for _, p := range c.Providers {
-			if p.Type != "vz" {
-				c.Cache.StoreUploads = false
-			}
-		}
 	}
 }
 
@@ -844,7 +838,7 @@ foreign_slots = 1            # leave one macOS guest slot for Tartelet during va
 # mtu = 16384                # 1500..65535 (non-1500 needs macOS 13+); independent of memory_mb
 # [cache]
 # max_connections = 256      # per-VM endpoint
-# enabled = false            # default on, with release_proxy; store_uploads on vz-only hosts
+# enabled = false            # default on, with release_proxy and store_uploads
 # max_gb = 20
 
 # Optional typed machine options; omitted values keep the baseline's.
