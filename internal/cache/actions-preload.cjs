@@ -33,8 +33,8 @@ function remember(map, prefix, source, url) {
 // a download whose local reads failed. The host only logs its side.
 const claimTimeout = Number.isInteger(config.claim_timeout_ms) && config.claim_timeout_ms > 0 ? config.claim_timeout_ms : 10000;
 // Reports are best effort: an absolute bound, and they never keep Node alive.
-function report(kind, reason) {
-  const body = JSON.stringify({kind, reason});
+function report(kind, reason, detail) {
+  const body = JSON.stringify({kind, reason, ...detail});
   const request = original.call(https, new URL('/fallback', endpoint), {
     method: 'POST', ca: config.ca, agent: false,
     headers: {'Authorization': `Bearer ${config.token}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body)}
@@ -46,16 +46,39 @@ function report(kind, reason) {
   request.on('error', () => {});
   request.end(body);
 }
+// How far a local request got and why it ended, in the fixed values the host
+// accepts. Error text can name URLs and paths, so it never leaves this process.
+const codes = new Set(['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'EADDRNOTAVAIL', 'EMFILE']);
+function track(request) {
+  const started = Date.now();
+  let stage = 'connect';
+  request.prependOnceListener('socket', socket => {
+    if (request.reusedSocket) { stage = 'request'; return; }
+    if (!socket.connecting) stage = 'tls';
+    socket.once('connect', () => { stage = 'tls'; });
+    socket.once('secureConnect', () => { stage = 'request'; });
+  });
+  return {
+    responded() { stage = 'body'; },
+    failure(cause, status) {
+      if (cause instanceof Error) {
+        const code = String(cause.code);
+        cause = codes.has(code) ? code : /^(CERT_|UNABLE_|DEPTH_|SELF_|ERR_TLS_)/.test(code) ? 'certificate' : 'other';
+      }
+      return {stage, cause, ...(status ? {status} : {}), elapsed_ms: Date.now() - started};
+    }
+  };
+}
 const claimKind = path => path === '/lease' ? 'lease' : 'upload';
 
 function claim(path, source) {
   return new Promise(resolve => {
-    let settled = false, timer;
-    const finish = (url, reason) => {
+    let settled = false, timer, progress;
+    const finish = (url, reason, detail) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (reason) report(claimKind(path), reason);
+      if (reason) report(claimKind(path), reason, detail);
       resolve(url);
     };
     const body = JSON.stringify({url: source});
@@ -63,20 +86,22 @@ function claim(path, source) {
       method: 'POST', ca: config.ca, agent: false,
       headers: {'Authorization': `Bearer ${config.token}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body)}
     }, response => {
+      progress.responded();
       let data = '';
       response.on('data', chunk => { if (data.length < 16384) data += chunk; });
-      response.on('error', () => finish(source, 'transport'));
-      response.on('aborted', () => finish(source, 'transport'));
+      response.on('error', error => finish(source, 'transport', progress.failure(error)));
+      response.on('aborted', () => finish(source, 'transport', progress.failure('aborted')));
       response.on('end', () => {
         const unusable = response.statusCode === 200 ? 'response' : 'refused';
         try { const parsed = JSON.parse(data); typeof parsed.url === 'string' && response.statusCode === 200 ? finish(parsed.url) : finish(source, unusable); }
         catch { finish(source, unusable); }
       });
     });
+    progress = track(request);
     // One bound for the whole exchange: connect, TLS, the host's upstream
     // check and the answer. An idle-socket timer would restart on each byte.
-    timer = setTimeout(() => { finish(source, 'timeout'); request.destroy(); }, claimTimeout);
-    request.on('error', () => finish(source, 'transport'));
+    timer = setTimeout(() => { finish(source, 'timeout', progress.failure('timeout')); request.destroy(); }, claimTimeout);
+    request.on('error', error => finish(source, 'transport', progress.failure(error)));
     request.end(body);
   });
 }
@@ -170,7 +195,7 @@ https.request = function(input, options, callback) {
   // Report a download's fallback once, when its first direct request starts.
   if (download && download.direct && !download.reported) {
     download.reported = true;
-    report('lease', 'read');
+    report('lease', 'read', {lease: path.slice('/object/'.length), ...download.failure});
   }
   const relayed = relay && !relay.direct;
   const cached = download && !download.direct;
@@ -193,17 +218,23 @@ https.request = function(input, options, callback) {
   const cacheService = host.endsWith('.actions.githubusercontent.com');
   const cacheLookup = cacheService && path === servicePath + 'GetCacheEntryDownloadURL';
   const cacheCreate = cacheService && config.store_uploads === true && path === servicePath + 'CreateCacheEntry';
+  let progress;
+  // The first failure is the cause; the events after it only follow from it.
+  const failed = (cause, status) => {
+    mapping.direct = true;
+    if (!mapping.failure) mapping.failure = progress.failure(cause, status);
+  };
   const observe = response => {
+    if (progress) progress.responded();
     if (cacheLookup) inspect(response, ['signed_download_url', 'signedDownloadUrl'], '/lease', (source, url) => remember(downloads, '/object/', source, url));
     if (cacheCreate) inspect(response, ['signed_upload_url', 'signedUploadUrl'], '/upload', (source, url) => remember(relays, '/upload/', source, url));
     if (relayed && response.statusCode === 503 && response.headers['x-bivouac-relay'] === 'unavailable') relay.direct = true;
     if (cached) {
-      const failed = () => { download.direct = true; };
       response.prependOnceListener('error', failed);
-      response.prependOnceListener('aborted', failed);
-      response.prependOnceListener('close', () => { if (!response.complete) failed(); });
+      response.prependOnceListener('aborted', () => failed('aborted'));
+      response.prependOnceListener('close', () => { if (!response.complete) failed('closed'); });
       if (response.statusCode >= 400) {
-        failed();
+        failed('status', response.statusCode);
         // A private lease rejection must remain retryable by the storage SDK.
         // The retry receives the public source's own status and normal trust.
         response.statusCode = 503;
@@ -212,6 +243,9 @@ https.request = function(input, options, callback) {
   };
   const request = original.call(https, opts, cb ? response => { observe(response); cb(response); } : undefined);
   if (!cb && (cacheLookup || cacheCreate || relayed || cached)) request.prependOnceListener('response', observe);
-  if (relayed || cached) request.prependListener('error', () => { mapping.direct = true; });
+  if (relayed || cached) {
+    progress = track(request);
+    request.prependListener('error', error => failed(error));
+  }
   return request;
 };

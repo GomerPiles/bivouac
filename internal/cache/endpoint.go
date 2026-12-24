@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -33,17 +34,59 @@ type endpointTransport struct {
 	maxConnections        int
 	closed                bool
 	once                  sync.Once
+	log                   *slog.Logger           // names the guest
+	unused                map[net.Conn]time.Time // guarded by mu; no request yet
+	reports               int                    // guarded by mu
+}
+
+// A guest can open connections freely; these lines stay bounded per guest.
+const maxConnectionReports = 64
+
+func (t *endpointTransport) report(message string, args ...any) {
+	t.mu.Lock()
+	admitted := !t.closed && t.reports < maxConnectionReports
+	if admitted {
+		t.reports++
+	}
+	t.mu.Unlock()
+	if admitted {
+		t.log.Warn(message, args...)
+	}
+}
+
+// watch logs payload connections that end before their first request. No
+// handler sees them, and net/http reports them only as text with addresses.
+func (t *endpointTransport) watch(c net.Conn, state http.ConnState) {
+	t.mu.Lock()
+	started, unused := t.unused[c]
+	if state == http.StateNew {
+		t.unused[c] = time.Now()
+	} else {
+		delete(t.unused, c)
+	}
+	t.mu.Unlock()
+	if state != http.StateClosed || !unused {
+		return
+	}
+	stage := "tls"
+	if secure, ok := c.(*tls.Conn); ok && secure.ConnectionState().HandshakeComplete {
+		stage = "request"
+	}
+	t.report("cache connection ended before request", "stage", stage, "elapsed_ms", time.Since(started).Milliseconds())
 }
 
 func (t *endpointTransport) Close() error {
 	t.once.Do(func() {
+		// First, so connections this ends are neither admitted nor reported.
+		t.mu.Lock()
+		t.closed = true
+		t.mu.Unlock()
 		_ = t.control.Close()
 		_ = t.listener.Close()
 		_ = t.revocationListener.Close()
 		_ = t.server.Close()
 		_ = t.revocationServer.Close()
 		t.mu.Lock()
-		t.closed = true
 		conns := make([]net.Conn, 0, len(t.connections))
 		for c := range t.connections {
 			conns = append(conns, c)
@@ -93,6 +136,7 @@ func (l *endpointListener) Accept() (net.Conn, error) {
 			return wrapped, nil
 		}
 		_ = c.Close()
+		l.owner.report("cache connection refused", "reason", "limit", "revocation", l.revocation)
 	}
 }
 
@@ -151,7 +195,7 @@ func (s *Service) AttachEndpoint(ctx context.Context, name string, control net.C
 		_ = l.Close()
 		return fail()
 	}
-	t := &endpointTransport{maxConnections: s.MaxEndpointConnections(), control: control, listener: l, revocationListener: revocation, connections: map[net.Conn]struct{}{}, revocationConnections: map[net.Conn]struct{}{}}
+	t := &endpointTransport{maxConnections: s.MaxEndpointConnections(), control: control, listener: l, revocationListener: revocation, connections: map[net.Conn]struct{}{}, revocationConnections: map[net.Conn]struct{}{}, log: s.log.With("guest", name), unused: map[net.Conn]time.Time{}}
 	t.revocationServer = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.proxy.enabled.Load() || r.URL.IsAbs() || r.URL.Path != "/ca.crl" || r.URL.RawQuery != "" || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 			http.NotFound(w, r)
@@ -172,7 +216,7 @@ func (s *Service) AttachEndpoint(ctx context.Context, name string, control net.C
 			return
 		}
 		s.ServeHTTP(w, r)
-	}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: serveTimeout, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0)}
+	}), ConnState: t.watch, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: serveTimeout, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0)}
 	var issued Bootstrap
 	if json.Unmarshal(bootstrap, &issued) != nil {
 		_ = t.Close()
