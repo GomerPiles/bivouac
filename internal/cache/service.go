@@ -650,12 +650,19 @@ func (s *Service) createLease(w http.ResponseWriter, r *http.Request) {
 	}{g.url + "/object/" + id})
 }
 
+// The values actions-preload.cjs reports; empty when no local request failed.
+var (
+	fallbackStages = []string{"", "connect", "tls", "request", "body"}
+	fallbackCauses = []string{"", "aborted", "closed", "status", "timeout", "certificate", "other", "ECONNREFUSED", "ECONNRESET", "EPIPE", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH", "EADDRNOTAVAIL", "EMFILE"}
+)
+
 // guestFallback counts an archive the guest fetches from GitHub instead: its
 // claim timed out, lost its connection, was refused, got an unusable success
 // or one the preload could not map (table full or invalid), or it retried a
 // failed local read directly. The guest reports each download once, in its
-// own counter; the host's refusal and expiry lines are logs only. Only fixed kinds
-// and reasons are accepted, from an authenticated grant, bounded per grant.
+// own counter; the host's refusal and expiry lines are logs only. Only fixed
+// values and numbers are accepted, from an authenticated grant, bounded per
+// grant. A lease ID only selects the guest's own object label.
 // Reports are best effort: an outage or the bound can drop them.
 func (s *Service) guestFallback(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -669,10 +676,18 @@ func (s *Service) guestFallback(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Kind   string `json:"kind"`
 		Reason string `json:"reason"`
+		// How far the failed local request got, why it ended and when.
+		Stage     string `json:"stage"`
+		Cause     string `json:"cause"`
+		Status    int    `json:"status"`
+		ElapsedMS int64  `json:"elapsed_ms"`
+		Lease     string `json:"lease"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&body) != nil || (body.Kind != "lease" && body.Kind != "upload") || !slices.Contains([]string{"timeout", "transport", "response", "unmapped", "refused", "read"}, body.Reason) {
+	if decoder.Decode(&body) != nil || (body.Kind != "lease" && body.Kind != "upload") || !slices.Contains([]string{"timeout", "transport", "response", "unmapped", "refused", "read"}, body.Reason) ||
+		!slices.Contains(fallbackStages, body.Stage) || !slices.Contains(fallbackCauses, body.Cause) ||
+		body.Status < 0 || body.Status > 999 || body.ElapsedMS < 0 {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
@@ -689,6 +704,8 @@ func (s *Service) guestFallback(w http.ResponseWriter, r *http.Request) {
 		}
 		s.grants[token] = g
 	}
+	l, leased := s.leases[body.Lease]
+	leased = leased && l.token == token
 	s.mu.Unlock()
 	switch {
 	case !ok:
@@ -698,11 +715,21 @@ func (s *Service) guestFallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "report limit", http.StatusTooManyRequests)
 		return
 	}
+	args := []any{"guest", g.name, "reason", body.Reason}
+	if body.Cause != "" {
+		args = append(args, "stage", body.Stage, "cause", body.Cause, "elapsed_ms", body.ElapsedMS)
+	}
+	if body.Status != 0 {
+		args = append(args, "status", body.Status)
+	}
+	if leased {
+		args = append(args, "object", s.store.label(l.key), "bytes", l.size)
+	}
 	if body.Kind == "lease" {
-		s.log.Warn("cache lease bypassed by guest", "guest", g.name, "reason", body.Reason)
+		s.log.Warn("cache lease bypassed by guest", args...)
 	} else {
 		// Counted only in logs: the upload may already be counted as relayed.
-		s.log.Warn("cache upload claim bypassed by guest", "guest", g.name, "reason", body.Reason)
+		s.log.Warn("cache upload claim bypassed by guest", args...)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

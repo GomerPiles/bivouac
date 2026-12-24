@@ -272,6 +272,7 @@ func (n *Network) tcp(r *tcp.ForwarderRequest) {
 		ep, e := r.CreateEndpoint(&q)
 		r.Complete(e != nil)
 		if e != nil {
+			n.stats.acceptFailed.Add(1)
 			return
 		}
 		// Cache relays emit TLS records through several bounded stream hops.

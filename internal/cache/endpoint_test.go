@@ -478,3 +478,56 @@ func TestGuestEndpointRelayHalfClose(t *testing.T) {
 		})
 	}
 }
+
+// Only the host can tell a connection that never reached a handler from one
+// the guest never made. Used connections and shutdown stay silent.
+func TestEndpointLogsConnectionsThatEndBeforeARequest(t *testing.T) {
+	s, _, _, _, _ := uploadFixture(t)
+	logs := &syncBuffer{}
+	s.log = slog.New(slog.NewJSONHandler(logs, nil))
+	settings, client, done := endpointFixture(t, s)
+	request, _ := http.NewRequest(http.MethodGet, settings.URL+"/metrics", nil)
+	request.Header.Set("Authorization", "Bearer "+settings.Token)
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal("endpoint unavailable", err)
+	}
+	_ = response.Body.Close()
+	client.CloseIdleConnections()
+	address := strings.TrimPrefix(settings.URL, "https://")
+	const line = `"msg":"cache connection ended before request","guest":"endpoint-guest","stage":"`
+	wait := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for !strings.Contains(logs.String(), want) {
+			if time.Now().After(deadline) {
+				t.Fatal("missing log", want, logs.String())
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	raw, err := net.Dial("tcp4", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = raw.Close()
+	wait(line + `tls"`)
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM([]byte(settings.CA))
+	secure, err := tls.Dial("tcp4", address, &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = secure.Close()
+	wait(line + `request"`)
+	open, err := net.Dial("tcp4", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = open.Close() }()
+	s.Revoke("endpoint-guest")
+	<-done
+	if n := strings.Count(logs.String(), line); n != 2 {
+		t.Fatal("used or shut down connections were reported", n, logs.String())
+	}
+}

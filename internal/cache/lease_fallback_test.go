@@ -87,6 +87,26 @@ func TestLeaseFallbacksAreLoggedAndCountedOnce(t *testing.T) {
 	waitLog(`"msg":"cache upload claim bypassed by guest","guest":"guest","reason":"transport"`)
 	waitSummary(t, s, Summary{Archives: Counters{GuestFallbacks: 1}})
 
+	// A failed read names its stage, cause and object, but only the guest's own.
+	own := makeLease(t, b, client, backend.URL+"/archive?sig=synthetic-private")
+	id := own[strings.LastIndex(own, "/")+1:]
+	detail := map[string]any{"kind": "upload", "reason": "read", "stage": "tls", "cause": "ECONNRESET", "elapsed_ms": 12, "lease": id}
+	if status, err := post(context.Background(), "/fallback", detail); err != nil || status != http.StatusNoContent {
+		t.Fatal("detailed report", status, err)
+	}
+	s.mu.Lock()
+	label := s.store.label(s.leases[id].key)
+	l := s.leases[id]
+	l.token = "another-guest"
+	s.leases[id] = l
+	s.mu.Unlock()
+	waitLog(`"reason":"read","stage":"tls","cause":"ECONNRESET","elapsed_ms":12,"object":"` + label + `","bytes":7}`)
+	detail["cause"], detail["stage"], detail["status"] = "status", "body", 403
+	if status, err := post(context.Background(), "/fallback", detail); err != nil || status != http.StatusNoContent {
+		t.Fatal("detailed report", status, err)
+	}
+	waitLog(`"reason":"read","stage":"body","cause":"status","elapsed_ms":12,"status":403}`)
+
 	// Requests the host cannot lease are logged refusals.
 	if status, err := post(context.Background(), "/lease", map[string]string{"url": "https://elsewhere.example/archive?sig=synthetic-private"}); err != nil || status != http.StatusBadRequest {
 		t.Fatal("unsupported lease", status, err)
@@ -113,12 +133,15 @@ func TestLeaseFallbacksAreLoggedAndCountedOnce(t *testing.T) {
 		map[string]string{"kind": "lease", "reason": "anything else"},
 		map[string]string{"kind": "object", "reason": "timeout"},
 		map[string]string{"kind": "lease", "reason": "timeout", "detail": "x"},
+		map[string]string{"kind": "lease", "reason": "read", "cause": "synthetic-private"},
+		map[string]string{"kind": "lease", "reason": "read", "stage": "synthetic-private"},
+		map[string]any{"kind": "lease", "reason": "read", "elapsed_ms": -1},
 	} {
 		if status, err := post(context.Background(), "/fallback", body); err != nil || status != http.StatusBadRequest {
 			t.Fatal("free-form report accepted", body, status, err)
 		}
 	}
-	for range maxFallbackReports - 6 {
+	for range maxFallbackReports - 8 {
 		if status, _ := post(context.Background(), "/fallback", map[string]string{"kind": "lease", "reason": "timeout"}); status != http.StatusNoContent {
 			t.Fatal("report within bound refused", status)
 		}
@@ -126,7 +149,7 @@ func TestLeaseFallbacksAreLoggedAndCountedOnce(t *testing.T) {
 	if status, _ := post(context.Background(), "/fallback", map[string]string{"kind": "lease", "reason": "timeout"}); status != http.StatusTooManyRequests {
 		t.Fatal("report bound not enforced", status)
 	}
-	waitSummary(t, s, Summary{Archives: Counters{GuestFallbacks: maxFallbackReports - 1}})
+	waitSummary(t, s, Summary{Archives: Counters{GuestFallbacks: maxFallbackReports - 3}})
 	// A lease that expires before its read is logged; the preload reports it.
 	local := makeLease(t, b, client, backend.URL+"/archive?sig=synthetic-private")
 	s.mu.Lock()
@@ -141,7 +164,7 @@ func TestLeaseFallbacksAreLoggedAndCountedOnce(t *testing.T) {
 		_ = r.Body.Close()
 	}
 	waitLog(`"msg":"cache lease expired before read","guest":"guest"`)
-	waitSummary(t, s, Summary{Archives: Counters{GuestFallbacks: maxFallbackReports - 1}})
+	waitSummary(t, s, Summary{Archives: Counters{GuestFallbacks: maxFallbackReports - 3}})
 	s.Revoke("guest")
 	if status, _ := post(context.Background(), "/fallback", map[string]string{"kind": "lease", "reason": "timeout"}); status != http.StatusUnauthorized {
 		t.Fatal("revoked guest reported", status)

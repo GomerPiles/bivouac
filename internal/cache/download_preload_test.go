@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +37,26 @@ if(data.length!==65532||data.some((b,i)=>b!==(i+4)%251))process.exit(2);
 await new Promise(r=>process.stdin.once('data',()=>{process.stdin.destroy();r();}));
 console.log('download recovery verified');})().catch(()=>process.exit(3));`
 
+// dropSecond closes the second connection before its TLS handshake. The first
+// carries the claim, so this is the archive's own connection.
+type dropSecond struct {
+	net.Listener
+	accepted int
+}
+
+func (l *dropSecond) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if l.accepted++; l.accepted != 2 {
+			return c, nil
+		}
+		_ = c.Close()
+	}
+}
+
 func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -46,7 +67,7 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 	// reports a bypass, as it does when local reads fail. unreported also
 	// stalls the report, which must neither delay the download nor keep Node
 	// alive.
-	for _, mode := range []string{"cached", "refused", "partial", "expired", "slow", "stalled", "unreported"} {
+	for _, mode := range []string{"cached", "refused", "partial", "expired", "dropped", "slow", "stalled", "unreported"} {
 		for _, method := range []string{"GET", "get"} {
 			t.Run(mode+"_"+method, func(t *testing.T) {
 				payload := make([]byte, 65536)
@@ -55,7 +76,14 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 				}
 				var upstreamGets, localGets, reports atomic.Int32
 				received := make(chan struct{}, 1)
-				wantReason := map[string]string{"stalled": "timeout", "unreported": "timeout", "refused": "read", "partial": "read", "expired": "read"}[mode]
+				want := map[string]map[string]any{
+					"stalled":    {"reason": "timeout", "stage": "body", "cause": "timeout"},
+					"unreported": {"reason": "timeout", "stage": "request", "cause": "timeout"},
+					"refused":    {"reason": "read", "stage": "request", "cause": "ECONNRESET", "lease": "fixture"},
+					"dropped":    {"reason": "read", "stage": "tls", "cause": "ECONNRESET", "lease": "fixture"},
+					"partial":    {"reason": "read", "stage": "body", "cause": "aborted", "lease": "fixture"},
+					"expired":    {"reason": "read", "stage": "body", "cause": "status", "status": 403.0, "lease": "fixture"},
+				}[mode]
 				serve := func(w http.ResponseWriter, r *http.Request, partial bool) {
 					offset, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(r.Header.Get("Range"), "bytes="), "-"))
 					if err != nil || offset < 0 || offset >= len(payload) {
@@ -91,7 +119,7 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 				}))
 				defer upstream.Close()
 				var localURL string
-				endpoint := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				endpoint := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch r.URL.Path {
 					case "/lease":
 						if r.Header.Get("Authorization") != "Bearer guest-only" {
@@ -128,9 +156,17 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 						}
 						_ = json.NewEncoder(w).Encode(map[string]string{"url": localURL + "/object/fixture"})
 					case "/fallback":
-						var report map[string]string
-						if r.Header.Get("Authorization") != "Bearer guest-only" || json.NewDecoder(r.Body).Decode(&report) != nil || report["kind"] != "lease" || report["reason"] != wantReason || len(report) != 2 {
+						var report map[string]any
+						if r.Header.Get("Authorization") != "Bearer guest-only" || json.NewDecoder(r.Body).Decode(&report) != nil || report["kind"] != "lease" {
 							t.Error("fallback report changed", report)
+						}
+						if elapsed, ok := report["elapsed_ms"].(float64); !ok || elapsed < 0 {
+							t.Error("fallback report lost its timing", report)
+						}
+						delete(report, "kind")
+						delete(report, "elapsed_ms")
+						if !maps.Equal(report, want) {
+							t.Error("fallback report changed", report, want)
 						}
 						reports.Add(1)
 						select {
@@ -172,6 +208,10 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 						w.WriteHeader(404)
 					}
 				}))
+				if mode == "dropped" {
+					endpoint.Listener = &dropSecond{Listener: endpoint.Listener}
+				}
+				endpoint.StartTLS()
 				defer endpoint.Close()
 				localURL = endpoint.URL
 				rpc := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -212,6 +252,8 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 				case "cached", "slow":
 					expected = 0
 				case "stalled", "unreported":
+					expectedLocal, expectedReports = 0, 1
+				case "dropped":
 					expectedLocal, expectedReports = 0, 1
 				case "refused", "partial", "expired":
 					expectedReports = 1

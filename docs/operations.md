@@ -468,7 +468,14 @@ GitHub. Clues: `cache lease unavailable` (host refusal, with `reason` and
 guest` (the guest's report, with `reason`). Guest reports count as archive
 `guest_fallbacks`, apart from host `bypasses` (failed fills redirected); one
 event both sides saw appears in each. Reports can be lost during an outage or
-after 64 per guest. `cache lease slow` marks a lease claim over a second, before
+after 64 per guest. When a local request failed, the report adds the `stage` it
+reached (`connect`, `tls`, `request` for no answer yet, `body`), its `cause` (a
+socket error code, `status`, `aborted`, `closed`, `timeout`, `certificate` or
+`other`) and `elapsed_ms`. On vz, match it with `cache connection ended before
+request` (the host dropped or lost it during `tls` or while awaiting a
+`request`) or `cache connection refused`. With neither, suspect the hops
+between: `dial_failed`, `accept_failed` and `flow_limit` in the guest's launch
+log, else the guest's own relay. `cache lease slow` marks a lease claim over a second, before
 any object read. Keep the cache while investigating; it is evidence.
 
 A relayed save logs `cache upload relayed` with its `guest`, then
