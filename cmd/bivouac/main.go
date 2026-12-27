@@ -43,6 +43,7 @@ Daemon:
   uninstall remove the login item
 
 Setup:
+  setup --plan        preview Windows and Linux guest sizing on Windows
   doctor              check host, config, credentials, engines
   config validate     check the config file   (also: config example, config path)
   secret set          store a credential-store item from a file or stdin
@@ -106,6 +107,9 @@ type guestTaskExit uint32
 func (guestTaskExit) Error() string { return "guest task payload failed" }
 
 func dispatch(ctx context.Context, cmd string, args []string) error {
+	if cmd == "setup" {
+		return setupCmd(args, os.Stdout)
+	}
 	if cmd == "login-run" {
 		return loginRun(ctx, args)
 	}

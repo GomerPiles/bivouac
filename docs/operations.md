@@ -650,6 +650,10 @@ line of the system `security` tool; nothing else records it.
 
 ## Windows host
 
+On Windows x64, run `bivouac setup --plan` before configuring a new host
+to preview CPU and memory sizing for one shared Windows or Linux guest slot.
+This read-only check needs no credentials, configuration or elevation.
+
 Windows providers are experimental; never point them at existing production
 VMs. Use a separate checkout and `BIVOUAC_HOME` for validation. Shared cache
 and login setup is in [`windows.md`](windows.md), Linux GPU guests in
