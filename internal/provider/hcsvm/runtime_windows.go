@@ -31,7 +31,7 @@ func (o Options) CheckVMHost(ctx context.Context, host Host) (serving bool, err 
 	if err != nil {
 		return false, fmt.Errorf("VM host unavailable (install the service with bivouac vmhost install, or run bivouac vmhost run elevated): %w", err)
 	}
-	return true, checkInfo(info, o.Image, o.CPU, o.MemoryMB)
+	return true, CheckInfo(info, o.Image, o.CPU, o.MemoryMB)
 }
 
 func hostInfo(ctx context.Context, host Host) (vmhost.Info, error) {
@@ -40,7 +40,8 @@ func hostInfo(ctx context.Context, host Host) (vmhost.Info, error) {
 	return host.Info(callCtx)
 }
 
-func checkInfo(info vmhost.Info, image string, cpu uint32, memoryMB uint64) error {
+// CheckInfo checks the image contract and host limits from one VM host snapshot.
+func CheckInfo(info vmhost.Info, image string, cpu uint32, memoryMB uint64) error {
 	if !slices.Contains(info.Images, image) {
 		return fmt.Errorf("VM host has no image %q", image)
 	}

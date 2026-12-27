@@ -19,6 +19,25 @@ import (
 	"github.com/GomerPiles/bivouac/internal/provider/crosvm"
 )
 
+func readCrosvmOptions(path string) (crosvm.Options, error) {
+	var opts crosvm.Options
+	f, err := os.Open(path)
+	if err != nil {
+		return opts, errors.New("cannot open Crosvm options file")
+	}
+	defer func() { _ = f.Close() }()
+	stat, err := f.Stat()
+	if err != nil || !stat.Mode().IsRegular() || stat.Size() > 65536 {
+		return opts, errors.New("invalid bounded native options file")
+	}
+	decoder := json.NewDecoder(io.LimitReader(f, 65537))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&opts) != nil || decoder.Decode(new(any)) != io.EOF {
+		return opts, errors.New("invalid native options JSON")
+	}
+	return opts, nil
+}
+
 // This explicit local test creates one owned VM, prepares its generic guest,
 // and discards it. It never loads GitHub credentials or registers a runner.
 func crosvmCmd(ctx context.Context, args []string, out io.Writer) error {
@@ -70,20 +89,9 @@ func crosvmCmd(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	optionsPath = absolute
-	f, err := os.Open(optionsPath)
+	opts, err := readCrosvmOptions(optionsPath)
 	if err != nil {
 		return err
-	}
-	defer func() { _ = f.Close() }()
-	stat, err := f.Stat()
-	if err != nil || stat.Size() > 65536 {
-		return errors.New("invalid bounded native options file")
-	}
-	var opts crosvm.Options
-	decoder := json.NewDecoder(io.LimitReader(f, 65537))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&opts) != nil || decoder.Decode(new(any)) != io.EOF {
-		return errors.New("invalid native options JSON")
 	}
 	backend, err := crosvm.OpenBackend(opts, slog.Default())
 	if err != nil {

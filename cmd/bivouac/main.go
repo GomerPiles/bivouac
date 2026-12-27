@@ -43,7 +43,9 @@ Daemon:
   uninstall remove the login item
 
 Setup:
-  setup --plan        preview Windows and Linux guest sizing on Windows
+  setup [--pool FILE] configure a Windows x64 host with prepared guests
+  setup --plan        check Windows prerequisites without making changes
+  setup --export-pool FILE  save shared pool settings without credentials
   doctor              check host, config, credentials, engines
   config validate     check the config file   (also: config example, config path)
   secret set          store a credential-store item from a file or stdin
@@ -108,7 +110,7 @@ func (guestTaskExit) Error() string { return "guest task payload failed" }
 
 func dispatch(ctx context.Context, cmd string, args []string) error {
 	if cmd == "setup" {
-		return setupCmd(args, os.Stdout)
+		return setupCmd(ctx, args, os.Stdin, os.Stdout)
 	}
 	if cmd == "login-run" {
 		return loginRun(ctx, args)

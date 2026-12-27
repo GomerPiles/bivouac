@@ -650,17 +650,31 @@ line of the system `security` tool; nothing else records it.
 
 ## Windows host
 
-On Windows x64, run `bivouac setup --plan` before configuring a new host
-to preview CPU and memory sizing for one shared Windows or Linux guest slot.
-This read-only check needs no credentials, configuration or elevation.
-
 Windows providers are experimental; never point them at existing production
 VMs. Use a separate checkout and `BIVOUAC_HOME` for validation. Shared cache
 and login setup is in [`windows.md`](windows.md), Linux GPU guests in
 [`crosvm.md`](crosvm.md). Keep production controllers and labels unchanged
 until the owner approves a cutover.
 
-**Portable operation:** copy [`Control.ps1`](../tools/windows/Control.ps1)
+### Join a pool from a prepared Windows x64 host
+
+1. Run `bivouac setup --plan` for read-only prerequisite checks and sizing.
+2. On a configured scale set host, run `bivouac setup --export-pool pool.toml`
+   in its Bivouac home environment. Transfer this file privately. It contains
+   GitHub App identifiers, group and shared routing labels, no credentials.
+   Workflows must target shared labels, since each host gets unique set names.
+3. In a fresh home with a matching VM host running, run `bivouac setup` as
+   the manager user. Supply the trusted pool file, [prepared Linux options](crosvm.md#prepared-images),
+   matching helper, guest SSH key path and guest account. Use trusted local
+   inputs. Setup checks disk size but cannot authenticate the disk contents.
+4. Confirm local setup and select the App PEM file for Credential Manager.
+   After local checks, choose whether to create and verify both scale sets.
+   Retry registration with `bivouac doctor --github`. CI stays off until
+   `bivouac on`. Both providers share one slot.
+
+### Portable operation
+
+Copy [`Control.ps1`](../tools/windows/Control.ps1)
 into the home beside a `portable.json` naming the immutable CLI and its
 SHA-256:
 
