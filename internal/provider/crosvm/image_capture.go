@@ -17,6 +17,49 @@ type imageShutdownReceipt struct {
 	ShutdownAcknowledged bool   `json:"shutdown_acknowledged"`
 }
 
+type imageOwner struct{ Name, ControllerID, InstanceID, HelperSHA256 string }
+
+type imageManifest struct {
+	Owner         imageOwner `json:"owner"`
+	Source        string     `json:"source"`
+	Bytes         int64      `json:"bytes"`
+	CleanShutdown bool       `json:"clean_shutdown"`
+	NativeAbsent  bool       `json:"native_absent"`
+	Sanitized     bool       `json:"sanitized"`
+}
+
+// CheckPreparedInputs checks a staged factory image without opening or
+// sweeping the instance root. Geometry and publication flags do not
+// authenticate the disk or prove that the guest accepts the SSH key.
+func CheckPreparedInputs(o Options, ssh SSHOptions) error {
+	if err := o.Validate(); err != nil {
+		return err
+	}
+	if !strings.EqualFold(filepath.Base(o.Baseline), "disk.raw") {
+		return errors.New("use disk.raw from the prepared Linux image")
+	}
+	var m imageManifest
+	if err := readJSON(filepath.Join(filepath.Dir(o.Baseline), "manifest.json"), &m); err != nil ||
+		!m.Sanitized || !m.NativeAbsent || !m.CleanShutdown || !digest(m.Owner.HelperSHA256) {
+		return errors.New("missing or incomplete Linux image manifest")
+	}
+	size, err := rawBaselineSize(o.Baseline)
+	if err != nil || m.Bytes <= 0 || uint64(m.Bytes) != size {
+		return errors.New("Linux disk missing or size differs from manifest")
+	}
+	if info, err := os.Stat(o.QemuImg); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return errors.New("qemu-img is unavailable")
+	}
+	helper, err := ssh.checkFiles()
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(helper, m.Owner.HelperSHA256) {
+		return errors.New("Linux helper differs from prepared image")
+	}
+	return verifyTools(o)
+}
+
 // RecordImageShutdown records only a successful factory response plus a clean
 // shutdown command acknowledgement. It is not called by ordinary lifecycle work.
 func (b *NativeBackend) RecordImageShutdown(name, helperHash string) error {
@@ -115,7 +158,7 @@ func (b *NativeBackend) CaptureRawImage(ctx context.Context, name, outputRoot, h
 	if err = os.Mkdir(outputRoot, 0700); err != nil {
 		return "", errors.New("image output directory exists or cannot be exclusively created")
 	}
-	owner := struct{ Name, ControllerID, InstanceID, HelperSHA256 string }{r.Name, r.Meta.ControllerID, r.Meta.InstanceID, helperHash}
+	owner := imageOwner{r.Name, r.Meta.ControllerID, r.Meta.InstanceID, helperHash}
 	if err = writeJSON(outputRoot, "owner.json", owner); err != nil {
 		return "", err
 	}
@@ -147,14 +190,7 @@ func (b *NativeBackend) CaptureRawImage(ctx context.Context, name, outputRoot, h
 	if err != nil {
 		return "", err
 	}
-	manifest := struct {
-		Owner         any    `json:"owner"`
-		Source        string `json:"source"`
-		Bytes         int64  `json:"bytes"`
-		CleanShutdown bool   `json:"clean_shutdown"`
-		NativeAbsent  bool   `json:"native_absent"`
-		Sanitized     bool   `json:"sanitized"`
-	}{owner, opts.Baseline, imageInfo.Size(), true, true, true}
+	manifest := imageManifest{owner, opts.Baseline, imageInfo.Size(), true, true, true}
 	if err = writeJSON(outputRoot, "manifest.json", manifest); err != nil {
 		return "", err
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -122,9 +123,17 @@ func verifySetupInputs(o Options) error {
 	if _, err := rawBaselineSize(o.Baseline); err != nil {
 		return err
 	}
-	for _, file := range []struct{ path, hash string }{{o.Binary, o.BinarySHA256}, {o.Kernel, o.KernelSHA256}, {o.Initrd, o.InitrdSHA256}} {
+	return verifyTools(o)
+}
+
+func verifyTools(o Options) error {
+	for _, file := range []struct{ name, path, hash string }{
+		{"Crosvm", o.Binary, o.BinarySHA256},
+		{"kernel", o.Kernel, o.KernelSHA256},
+		{"initrd", o.Initrd, o.InitrdSHA256},
+	} {
 		if err := pinned(file.path, file.hash); err != nil {
-			return err
+			return fmt.Errorf("%s: %w", file.name, err)
 		}
 	}
 	return nil

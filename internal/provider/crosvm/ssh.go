@@ -52,41 +52,48 @@ func (g *SSHGuest) PrepareCache(ctx context.Context, r Record) error {
 }
 
 func NewSSHGuest(opts SSHOptions) (*SSHGuest, error) {
-	if !filepath.IsAbs(opts.StateDir) || !filepath.IsAbs(opts.Helper) || !identifier(opts.User, 32) {
+	if !filepath.IsAbs(opts.StateDir) {
 		return nil, errors.New("invalid Linux SSH guest options")
 	}
 	ssh, scp, err := winhost.OpenSSH()
 	if err != nil {
 		return nil, err
 	}
-	if !filepath.IsAbs(opts.Key) {
-		return nil, errors.New("linux SSH key path must be absolute")
-	}
-	keyInfo, err := os.Stat(opts.Key)
-	if err != nil || !keyInfo.Mode().IsRegular() {
-		return nil, errors.New("dedicated Linux guest SSH key is unavailable")
-	}
-	helper, err := elf.Open(opts.Helper)
+	fingerprint, err := opts.checkFiles()
 	if err != nil {
-		return nil, errors.New("linux helper is not a readable ELF binary")
-	}
-	defer func() { _ = helper.Close() }()
-	if helper.Class != elf.ELFCLASS64 || helper.Machine != elf.EM_X86_64 || helper.Type != elf.ET_EXEC {
-		return nil, errors.New("linux helper must be the matching static Linux/amd64 executable")
-	}
-	for _, p := range helper.Progs {
-		if p.Type == elf.PT_INTERP {
-			return nil, errors.New("linux helper must not require a dynamic loader")
-		}
+		return nil, err
 	}
 	if err := os.MkdirAll(opts.StateDir, 0o700); err != nil {
 		return nil, err
 	}
-	fingerprint, err := linuxguest.HelperSHA256(opts.Helper)
-	if err != nil {
-		return nil, err
-	}
 	return &SSHGuest{opts: opts, ssh: ssh, scp: scp, commands: command.Native{}, helperSHA256: fingerprint}, nil
+}
+
+func (opts SSHOptions) checkFiles() (string, error) {
+	if !filepath.IsAbs(opts.Helper) || !identifier(opts.User, 32) {
+		return "", errors.New("invalid Linux SSH guest options")
+	}
+	if !filepath.IsAbs(opts.Key) {
+		return "", errors.New("linux SSH key path must be absolute")
+	}
+	keyInfo, err := os.Stat(opts.Key)
+	if err != nil || !keyInfo.Mode().IsRegular() || keyInfo.Size() == 0 {
+		return "", errors.New("dedicated Linux guest SSH key is unavailable")
+	}
+	helper, err := elf.Open(opts.Helper)
+	if err != nil {
+		return "", errors.New("linux helper is not a readable ELF binary")
+	}
+	defer func() { _ = helper.Close() }()
+	if helper.Class != elf.ELFCLASS64 || helper.Machine != elf.EM_X86_64 || helper.Type != elf.ET_EXEC {
+		return "", errors.New("linux helper must be the matching static Linux/amd64 executable")
+	}
+	for _, p := range helper.Progs {
+		if p.Type == elf.PT_INTERP {
+			return "", errors.New("linux helper must not require a dynamic loader")
+		}
+	}
+	return linuxguest.HelperSHA256(opts.Helper)
 }
 
 // Forget removes the instance's pinned host key once its VM is deleted.
