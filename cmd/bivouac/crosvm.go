@@ -93,6 +93,35 @@ func crosvmCmd(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	trial := crosvmTrial{
+		options: opts, ssh: crosvm.SSHOptions{StateDir: filepath.Join(filepath.Dir(optionsPath), "ssh"), Helper: helper, User: user, RequirePrepared: requirePrepared},
+		cpu: cpu, memoryMB: memoryMB, reserves: reserves, outputRoot: outputRoot, cleanupName: cleanupName, recovery: recovery, preparedImage: preparedImage,
+	}
+	if cleanupName == "" {
+		trial.ssh.Key, err = linuxGuestKey("")
+		if err != nil {
+			return err
+		}
+	}
+	return trial.run(ctx, out)
+}
+
+// The standalone factory and setup use identical reserve, ownership, shutdown
+// and cleanup checks. Setup supplies its own SSH key and isolated root.
+type crosvmTrial struct {
+	options                 crosvm.Options
+	ssh                     crosvm.SSHOptions
+	cpu, memoryMB           int
+	reserves                crosvmTrialReserves
+	outputRoot, cleanupName string
+	recovery, preparedImage bool
+	setup                   bool
+	identity                map[string]string
+}
+
+func (t *crosvmTrial) run(ctx context.Context, out io.Writer) error {
+	opts, cleanupName := t.options, t.cleanupName
+	cpu, memoryMB, reserves := t.cpu, t.memoryMB, t.reserves
 	backend, err := crosvm.OpenBackend(opts, slog.Default())
 	if err != nil {
 		return err
@@ -100,13 +129,12 @@ func crosvmCmd(ctx context.Context, args []string, out io.Writer) error {
 	defer backend.Close()
 	// Launch checks compare against the canonical paths the backend froze.
 	opts = backend.Options()
-	sshDir := filepath.Join(filepath.Dir(optionsPath), "ssh")
-	if args[0] == "cleanup" {
+	if cleanupName != "" {
 		cleanCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 		defer cancel()
 		for {
 			if err := backend.Delete(cleanCtx, cleanupName); err == nil {
-				if err := crosvm.ForgetHostKeys(sshDir, cleanupName[strings.LastIndexByte(cleanupName, '-')+1:]); err != nil {
+				if err := crosvm.ForgetHostKeys(t.ssh.StateDir, cleanupName[strings.LastIndexByte(cleanupName, '-')+1:]); err != nil {
 					return err
 				}
 				_, err = io.WriteString(out, "Recorded native process group and disposable disk confirmed absent\n")
@@ -119,11 +147,21 @@ func crosvmCmd(ctx context.Context, args []string, out io.Writer) error {
 			}
 		}
 	}
-	key, err := linuxGuestKey("")
-	if err != nil {
-		return err
+	if t.setup {
+		owned, foreign, err := backend.List(ctx)
+		if err != nil || len(owned)+len(foreign) > 0 {
+			return errors.New("the Linux setup root has retained guests. Inspect the setup instance records before retrying")
+		}
+		if t.outputRoot != "" {
+			if err := backend.CheckCaptureSpace(); err != nil {
+				return err
+			}
+		}
+		if err := backend.CheckLocal(); err != nil {
+			return err
+		}
 	}
-	guest, err := crosvm.NewSSHGuest(crosvm.SSHOptions{StateDir: sshDir, Helper: helper, Key: key, User: user, RequirePrepared: requirePrepared})
+	guest, err := crosvm.NewSSHGuest(t.ssh)
 	if err != nil {
 		return err
 	}
@@ -157,7 +195,7 @@ func crosvmCmd(ctx context.Context, args []string, out io.Writer) error {
 	// This standalone trial never takes capacity from the installed manager.
 	// Refuse admission under pressure and cancel only this owned trial on reserve loss.
 	sample, err := perf.NewSampler(opts.Root).Sample()
-	if err != nil || !reserves.allows(sample, uint64(memoryMB)) {
+	if err != nil || memoryMB < 1 || !reserves.allows(sample, uint64(memoryMB)) {
 		return errors.New("insufficient host reserves for isolated Linux validation")
 	}
 	guarded, stopGuard := context.WithCancel(ctx)
@@ -202,7 +240,7 @@ func crosvmCmd(ctx context.Context, args []string, out io.Writer) error {
 		return errors.Join(errors.New("baseline listener is not absent"), cleanup())
 	}
 
-	if args[0] == "build-image" {
+	if t.outputRoot != "" {
 		record, e := backend.WaitReady(ctx, name)
 		if e != nil {
 			return errors.Join(e, cleanup())
@@ -216,7 +254,7 @@ func crosvmCmd(ctx context.Context, args []string, out io.Writer) error {
 		if e = backend.RecordImageShutdown(name, guest.HelperSHA256()); e != nil {
 			return errors.Join(e, cleanup())
 		}
-		image, e := backend.CaptureRawImage(ctx, name, outputRoot, guest.HelperSHA256())
+		image, e := backend.CaptureRawImage(ctx, name, t.outputRoot, guest.HelperSHA256())
 		cleanupErr := cleanup()
 		if e != nil || cleanupErr != nil {
 			return errors.Join(e, cleanupErr)
@@ -230,10 +268,15 @@ func crosvmCmd(ctx context.Context, args []string, out io.Writer) error {
 	if e = backend.Verify(ctx, name); e != nil {
 		return errors.Join(e, cleanup())
 	}
-	if e = validateCrosvmGuest(ctx, guest, record, preparedImage, out); e != nil {
+	if t.setup {
+		t.identity, e = guest.CloneIdentity(ctx, record)
+	} else {
+		e = validateCrosvmGuest(ctx, guest, record, t.preparedImage, out)
+	}
+	if e != nil {
 		return errors.Join(e, cleanup())
 	}
-	if recovery {
+	if t.recovery {
 		backend.Close()
 		backend, err = crosvm.OpenBackend(opts, slog.Default())
 		if err != nil {

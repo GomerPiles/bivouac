@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -202,7 +203,7 @@ func validID(id string) bool {
 // CheckLocal checks launch prerequisites without starting a VM or reading the
 // raw baseline's contents.
 func (b *NativeBackend) CheckLocal() error {
-	if err := b.reserveDisk(); err != nil {
+	if err := b.reserveDisk(false); err != nil {
 		return err
 	}
 	if err := verifySetupInputs(b.opts); err != nil {
@@ -268,7 +269,7 @@ func (b *NativeBackend) owned(name string) (current, recorded Envelope, err erro
 func (b *NativeBackend) Create(ctx context.Context, spec provider.Spec) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if err := b.reserveDisk(); err != nil {
+	if err := b.reserveDisk(false); err != nil {
 		return err
 	}
 	if err := verifyLaunchInputs(b.opts); err != nil {
@@ -337,11 +338,16 @@ func scratchReady(r Record) error {
 	return nil
 }
 
+// CheckCaptureSpace includes the raw image setup will publish on the same volume.
+func (b *NativeBackend) CheckCaptureSpace() error {
+	return b.reserveDisk(true)
+}
+
 // Conservative admission reserves a complete disk's possible growth for every
 // retained instance, plus QCOW metadata, the full scratch disk, both capped
 // native logs and 16 GiB for the physical host. Existing allocated overlay
 // and scratch bytes are intentionally not subtracted from the reservation.
-func (b *NativeBackend) reserveDisk() error {
+func (b *NativeBackend) reserveDisk(capture bool) error {
 	size, err := rawBaselineSize(b.opts.Baseline)
 	if err != nil {
 		return err
@@ -359,8 +365,12 @@ func (b *NativeBackend) reserveDisk() error {
 		return err
 	}
 	perDisk := size + size/32 + 1<<30 + linuxguest.CrosvmScratchBytes + logReserve
-	if available < perDisk*count+16<<30 {
-		return errors.New("insufficient free disk for retained and new overlay growth plus host reserve")
+	required := perDisk*count + 16<<30
+	if capture {
+		required += size
+	}
+	if available < required {
+		return fmt.Errorf("insufficient free disk for Linux guests and host reserve. Need %d GiB free, have %d GiB", (required+(1<<30)-1)>>30, available>>30)
 	}
 	return nil
 }
