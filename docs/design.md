@@ -507,6 +507,10 @@ connection (info, create, status, destroy, list):
   only that account's guests. A create names a configured image, not a path.
   Info exposes the guest computer name and account from the protected
   image manifest for setup. Image paths stay on the VM host.
+- Windows setup elevates only prerequisite repair and VM host installation.
+  The latter grants access to the same Windows identity, installs only the
+  VM host bytes pinned in the CLI, and accepts only administrator-protected
+  factory outputs. Imported disk bytes are verified before VHDX inspection.
 - Instance, CPU and memory are reserved against the VM host's limits before
   any HCS call, and Info reports shared totals so every manager budgets against
   one host. An unknown create outcome or unfinished cleanup keeps its

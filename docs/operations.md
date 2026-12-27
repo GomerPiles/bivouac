@@ -658,19 +658,36 @@ until the owner approves a cutover.
 
 ### Join a pool from a prepared Windows x64 host
 
-1. Run `bivouac setup --plan` for read-only prerequisite checks and sizing.
+1. Extract the [Windows ZIP](../README.md#build) to a permanent local
+   directory. Run `.\bivouac.exe setup --plan` for read-only prerequisite
+   checks and sizing. Keep both companion binaries beside the CLI.
 2. On a configured scale set host, run `bivouac setup --export-pool pool.toml`
    in its Bivouac home environment. Transfer this file privately. It contains
    GitHub App identifiers, group and shared routing labels, no credentials.
    Workflows must target shared labels, since each host gets unique set names.
-3. In a fresh home with a matching VM host running, run `bivouac setup` as
-   the manager user. Supply the trusted pool file, [prepared Linux options](crosvm.md#prepared-images),
-   matching helper, guest SSH key path and guest account. Use trusted local
-   inputs. Setup checks disk size but cannot authenticate the disk contents.
-4. Confirm local setup and select the App PEM file for Credential Manager.
-   After local checks, choose whether to create and verify both scale sets.
-   Retry registration with `bivouac doctor --github`. CI stays off until
-   `bivouac on`. Both providers share one slot.
+3. Use an existing VM host or stage a trusted [factory output](#direct-hcs-image-factory).
+   As administrator, copy `disk.vhdx` and `manifest.json` to
+   `%ProgramFiles%\bivouac\vmhost\incoming` with administrator-only write
+   access. Allow space for a second copy plus 5 GiB. Setup prefers a single
+   compatible image already under the sibling `images\<build ID>` directory.
+4. For Linux, supply [prepared options](crosvm.md#prepared-images) and the
+   matching helper, or transfer a verified directory as described below.
+   The options route checks disk size only. Use trusted inputs.
+5. Run `.\bivouac.exe setup` from a normal terminal. Approve prerequisite
+   changes and VM host installation as needed. Use the same account for
+   elevation during service installation. If Windows needs a restart,
+   restart and repeat the command. Supply the pool file, Linux inputs,
+   dedicated guest SSH key path and GitHub App PEM file.
+6. Choose whether to enroll, install login startup and accept jobs.
+   Both providers share one slot. With CI off and the manager stopped,
+   rerun setup to retry enrollment with an unchanged wizard configuration.
+
+For relocation, a configured host with all Linux inputs under a dedicated
+directory can run `bivouac setup --export-linux DIR`. Keep the SSH key
+outside that tree. Transfer the resulting `bivouac-linux.json` through a
+trusted channel and copy only the listed files at their relative paths.
+Select that manifest when prompted. It pins the disk, factory manifest,
+runtime, adjacent DLLs, kernel, initrd and helper. Keep factory files private.
 
 ### Portable operation
 

@@ -20,6 +20,11 @@ CLI: `bivouac` (alias `biv`).
 
 ## Build
 
+For the experimental Windows x64 ZIP and checksum, run
+`go run ./tools/windows/package` from the repository root. Extract the ZIP
+and run `.\bivouac.exe setup --plan`. [Windows setup](docs/operations.md#windows-host)
+requires separate guest images and a patched Crosvm runtime.
+
 ```bash
 go build -o bin/bivouac ./cmd/bivouac
 codesign --force --sign - --entitlements tools/macos/bivouac.entitlements bin/bivouac  # macOS

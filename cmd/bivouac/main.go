@@ -46,6 +46,7 @@ Setup:
   setup [--pool FILE] configure a Windows x64 host with prepared guests
   setup --plan        check Windows prerequisites without making changes
   setup --export-pool FILE  save shared pool settings without credentials
+  setup --export-linux DIR  hash prepared Linux assets for transfer
   doctor              check host, config, credentials, engines
   config validate     check the config file   (also: config example, config path)
   secret set          store a credential-store item from a file or stdin

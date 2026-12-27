@@ -141,11 +141,11 @@ func TestSetupEnrollment(t *testing.T) {
 	connected := false
 	connect := func() (github.ScaleSets, error) { connected = true; return gh, nil }
 	w := wizard{bufio.NewScanner(strings.NewReader("\ny\nyes\ny\n")), io.Discard}
-	if err := w.enroll(ctx, c, connect); err != nil || connected {
+	if ok, err := w.enroll(ctx, c, connect); err != nil || connected || ok {
 		t.Fatal("default contacted GitHub")
 	}
 	for range 2 {
-		if err := w.enroll(ctx, c, connect); err != nil {
+		if ok, err := w.enroll(ctx, c, connect); err != nil || !ok {
 			t.Fatal(err)
 		}
 		for _, provider := range c.Providers {
@@ -155,7 +155,20 @@ func TestSetupEnrollment(t *testing.T) {
 		}
 	}
 	c.Providers["linux"].ScaleSetLabels[0] = "changed"
-	if err := w.enroll(ctx, c, connect); err == nil {
+	if ok, err := w.enroll(ctx, c, connect); err == nil || ok {
 		t.Fatal("accepted different routing")
+	}
+}
+
+func TestSetupStartupRequiresSeparateConsent(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"", ""}, {"n\ny\n", ""}, {"yes\n", "install"}, {"y\nn\n", "install"}, {"yes\ny\n", "install,start"},
+	} {
+		w := wizard{bufio.NewScanner(strings.NewReader(tc.input)), io.Discard}
+		var calls string
+		err := w.startup(t.Context(), func(context.Context) error { calls += "install"; return nil }, func(context.Context) error { calls += ",start"; return nil })
+		if err != nil || calls != tc.want {
+			t.Fatalf("input %q: %q, %v", tc.input, calls, err)
+		}
 	}
 }
