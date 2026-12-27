@@ -3,6 +3,7 @@ package rootnet
 import "sync/atomic"
 
 type counters struct {
+	linkNoBuffer, linkWriteFailed, linkReadFailed                                                                                            atomic.Uint64
 	flowLimit, admissionDenied, dialFailed, dnsRefused, dnsFailed                                                                            atomic.Uint64
 	oversized, frames, macDenied, sourceDenied, protocolDenied, dnsInvalid, arp, ipv4, ipv6, dhcp, dhcpReply, ipChecksum, udpChecksum, bootp atomic.Uint64
 }
@@ -10,6 +11,9 @@ type counters struct {
 // Snapshot is the fixed numeric report accepted from the sandboxed child.
 // It cannot encode packet contents, strings, addresses or arbitrary log fields.
 type Snapshot struct {
+	LinkNoBuffer        uint64 `json:"link_no_buffer"`
+	LinkWriteFailed     uint64 `json:"link_write_failed"`
+	LinkReadFailed      uint64 `json:"link_read_failed"`
 	ActivePublicTCP     uint64 `json:"active_public_tcp"`
 	ActiveUDP           uint64 `json:"active_udp"`
 	ActiveCache         uint64 `json:"active_cache"`
@@ -48,5 +52,7 @@ func (n *Network) Stats() Snapshot {
 	n.mu.Unlock()
 	tcp := n.s.Stats().TCP
 	dataDrops, controlDrops := n.wire.dataDropped.Load(), n.wire.controlDropped.Load()
-	return Snapshot{ActivePublicTCP: publicTCP, ActiveUDP: udp, ActiveCache: cache, Oversized: n.stats.oversized.Load(), FlowLimit: n.stats.flowLimit.Load(), AdmissionDenied: n.stats.admissionDenied.Load(), DialFailed: n.stats.dialFailed.Load(), DNSRefused: n.stats.dnsRefused.Load(), DNSFailed: n.stats.dnsFailed.Load(), QueueDropped: dataDrops + controlDrops, QueueDataDropped: dataDrops, QueueControlDropped: controlDrops, TCPRetransmits: tcp.Retransmits.Value(), TCPTimeouts: tcp.Timeouts.Value(), TCPSendErrors: tcp.SegmentSendErrors.Value(), Frames: n.stats.frames.Load(), MACDenied: n.stats.macDenied.Load(), SourceDenied: n.stats.sourceDenied.Load(), ProtocolDenied: n.stats.protocolDenied.Load(), DNSInvalid: n.stats.dnsInvalid.Load(), ARP: n.stats.arp.Load(), IPv4: n.stats.ipv4.Load(), IPv6: n.stats.ipv6.Load(), DHCP: n.stats.dhcp.Load(), DHCPReply: n.stats.dhcpReply.Load(), IPChecksum: n.stats.ipChecksum.Load(), UDPChecksum: n.stats.udpChecksum.Load(), BOOTP: n.stats.bootp.Load()}
+	return Snapshot{
+		LinkNoBuffer: n.stats.linkNoBuffer.Load(), LinkWriteFailed: n.stats.linkWriteFailed.Load(), LinkReadFailed: n.stats.linkReadFailed.Load(),
+		ActivePublicTCP: publicTCP, ActiveUDP: udp, ActiveCache: cache, Oversized: n.stats.oversized.Load(), FlowLimit: n.stats.flowLimit.Load(), AdmissionDenied: n.stats.admissionDenied.Load(), DialFailed: n.stats.dialFailed.Load(), DNSRefused: n.stats.dnsRefused.Load(), DNSFailed: n.stats.dnsFailed.Load(), QueueDropped: dataDrops + controlDrops, QueueDataDropped: dataDrops, QueueControlDropped: controlDrops, TCPRetransmits: tcp.Retransmits.Value(), TCPTimeouts: tcp.Timeouts.Value(), TCPSendErrors: tcp.SegmentSendErrors.Value(), Frames: n.stats.frames.Load(), MACDenied: n.stats.macDenied.Load(), SourceDenied: n.stats.sourceDenied.Load(), ProtocolDenied: n.stats.protocolDenied.Load(), DNSInvalid: n.stats.dnsInvalid.Load(), ARP: n.stats.arp.Load(), IPv4: n.stats.ipv4.Load(), IPv6: n.stats.ipv6.Load(), DHCP: n.stats.dhcp.Load(), DHCPReply: n.stats.dhcpReply.Load(), IPChecksum: n.stats.ipChecksum.Load(), UDPChecksum: n.stats.udpChecksum.Load(), BOOTP: n.stats.bootp.Load()}
 }

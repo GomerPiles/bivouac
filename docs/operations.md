@@ -273,6 +273,9 @@ keep internal DNS metadata from guests. Restart the controller to load
 changes; raising limits needs FD headroom. Repeat the sandbox and guest gates
 after every macOS upgrade.
 
+In the VM launch log, `link_no_buffer` counts transient datagram send pressure.
+`link_write_failed` and `link_read_failed` count terminal attachment errors.
+
 **Before each lab batch**, inspect native VM and controller inventory and
 active controller configurations read-only. Reserve other controllers' maximum
 CPU and memory even when idle, and Apple's two-guest limit including foreign
