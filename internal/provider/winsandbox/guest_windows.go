@@ -47,6 +47,13 @@ func Guest(ctx context.Context, args []string) (uint32, error) {
 				code uint32
 			}{{"failed", failedCode}, {"smoke", smokeCode}, {"accepted", acceptedCode}, {"public", readyCode}} {
 				if _, err := os.Stat(filepath.Join(receiptDir, v.file)); err == nil {
+					if v.code == readyCode {
+						if _, err := os.Stat(filepath.Join(receiptDir, "hardware")); errors.Is(err, os.ErrNotExist) {
+							return softwareCode, nil
+						} else if err != nil {
+							return 0, err
+						}
+					}
 					return v.code, nil
 				}
 			}
@@ -89,6 +96,11 @@ func listen(ctx context.Context) (err error) {
 			_ = os.WriteFile(filepath.Join(receiptDir, "failed"), nil, 0600)
 		}
 	}()
+	if winrunner.SandboxGPU() {
+		if err := os.WriteFile(filepath.Join(receiptDir, "hardware"), nil, 0600); err != nil {
+			return err
+		}
+	}
 	jit, err := receive(ctx)
 	if err != nil {
 		return err

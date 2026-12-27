@@ -741,8 +741,9 @@ redirection because `wsb` ignores unknown elements.
 
 A per-instance read-only mapping carries the CLI, pinned runner and a
 single encrypted delivery. SYSTEM provisions the runner and starts a
-scheduled task on the Sandbox desktop. The task checks the listener before
-registration and holds an ephemeral HPKE private key in memory. The manager
+scheduled task on the Sandbox desktop. Before registration it checks the
+listener and requires hardware D3D12 device creation for GPU guests.
+The task holds an ephemeral HPKE private key in memory. The manager
 reads the public key over the recorded session via bounded `wsb exec` exit
 codes. Only ciphertext crosses the mapping. The task passes the decrypted
 configuration to the official listener in its process environment.

@@ -23,6 +23,7 @@ const (
 	acceptedCode  = 0x12000003
 	smokeCode     = 0x12000004
 	failedCode    = 0x12000005
+	softwareCode  = 0x12000006
 	keyTag        = 0x31000000
 	absentCode    = 0x41000000
 	startingCode  = 0x42000000
@@ -127,6 +128,12 @@ func (p *Provider) session(ctx context.Context, name string) (Client, string, er
 func (p *Provider) waitGuest(ctx context.Context, c Client, id string, want uint32) error {
 	for {
 		code, err := c.Exec(ctx, id, guestCommand("delivery"))
+		if err == nil && code == softwareCode {
+			if p.opts.GPU {
+				return errors.New("hardware Direct3D 12 unavailable on the Sandbox desktop. Check the host graphics driver and Sandbox vGPU policy")
+			}
+			code = readyCode
+		}
 		if err == nil && code == want {
 			return nil
 		}

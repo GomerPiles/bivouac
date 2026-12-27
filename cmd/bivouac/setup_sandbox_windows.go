@@ -88,7 +88,7 @@ func (w wizard) probeSandbox(ctx context.Context, l paths.Layout, win *config.Wi
 	if err != nil {
 		return fmt.Errorf("offline Sandbox check: %w", err)
 	}
-	_, _ = fmt.Fprintln(w.out, "Sandbox check passed. Guest and temporary inputs removed.")
+	_, _ = fmt.Fprintln(w.out, "Sandbox check passed, including hardware Direct3D 12. Guest and temporary inputs removed.")
 	return nil
 }
 

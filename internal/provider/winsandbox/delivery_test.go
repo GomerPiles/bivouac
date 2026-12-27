@@ -122,3 +122,15 @@ func TestStatusCodes(t *testing.T) {
 		}
 	}
 }
+
+func TestHardwareRequiredBeforeRegistration(t *testing.T) {
+	f := newFixture(t)
+	f.client.exec = func() (uint32, error) { return softwareCode, nil }
+	if err := f.p.waitGuest(t.Context(), f.client, foreignID, readyCode); err == nil || !strings.Contains(err.Error(), "Direct3D") {
+		t.Fatal("GPU guest admitted without hardware")
+	}
+	f.p.opts.GPU = false
+	if err := f.p.waitGuest(t.Context(), f.client, foreignID, readyCode); err != nil {
+		t.Fatal(err)
+	}
+}

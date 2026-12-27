@@ -684,8 +684,8 @@ the shared cache for both providers.
    Sandbox in Microsoft Store and check its app execution alias.
 5. Approve the pinned GitHub Actions runner ZIP download for Sandbox.
    Supply Linux inputs and the absolute path to the dedicated guest SSH key.
-   Setup opens one offline Sandbox to verify desktop access, encrypted
-   delivery and listener startup before requesting the GitHub App PEM file.
+   Setup opens one offline Sandbox to verify desktop access, hardware D3D12,
+   encrypted delivery and listener startup before requesting the GitHub App PEM file.
    Choose whether to enroll, install login
    startup and accept jobs. With CI off and the manager stopped, rerun
    setup to resume an unchanged wizard configuration with its saved backend.
