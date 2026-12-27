@@ -2,15 +2,15 @@
 
 Ephemeral GitHub Actions runners in disposable guests on personal machines.
 
-Bivouac runs each CI job in a fresh guest that is destroyed afterwards: on
-macOS through Apple's Virtualization framework from Tart-format baselines; on
-Windows through HCS and Crosvm. Guests never see long-lived credentials or host
-files, except read-only bootstrap shares a macOS runner may opt into.
+Bivouac runs each CI job in a fresh guest and destroys it afterwards.
+On macOS it uses Apple's Virtualization framework with Tart-format baselines.
+Windows hosts use Windows Sandbox or HCS for Windows and Crosvm for Linux.
+GitHub App credentials stay on the host.
 The manager needs one binary, one config file, local state/logs, and secrets in
 the OS credential store, alongside the selected VM engine and its prerequisites.
 Run it in the foreground with `bivouac run`. Starting it at login is optional,
-uninstalled by default, and enabled only by `bivouac install`. Caching and command
-aliases are optional too; Bivouac does not add itself to PATH.
+uninstalled by default, and available through setup or `bivouac install`.
+Caching and command aliases are optional. Bivouac does not add itself to PATH.
 
 CLI: `bivouac` (alias `biv`).
 
@@ -22,8 +22,11 @@ CLI: `bivouac` (alias `biv`).
 
 For the experimental Windows x64 ZIP and checksum, run
 `go run ./tools/windows/package` from the repository root. Extract the ZIP
-and run `.\bivouac.exe setup --plan`. [Windows setup](docs/operations.md#windows-host)
-requires separate guest images and a patched Crosvm runtime.
+and run `.\bivouac.exe setup --plan` in a normal PowerShell window.
+[Windows setup](docs/operations.md#windows-host) shares one slot between
+Windows and Linux. The default Sandbox can reach the host and LAN.
+Use it only for trusted jobs. Choose `setup --windows hcs` for HCS.
+Both paths need a prepared Linux image and patched Crosvm runtime.
 
 ```bash
 go build -o bin/bivouac ./cmd/bivouac

@@ -32,14 +32,26 @@ func Size(host hostinfo.Info) (Sizing, error) {
 
 // Config emits only setup-owned settings. In particular, serializing the
 // zero-value cache would disable the defaults applied when it is omitted.
-func (s Sizing) Config(pool Pool, id string, h config.HCS, l config.Crosvm) ([]byte, error) {
+func (s Sizing) Config(pool Pool, id string, win config.Provider, l config.Crosvm) ([]byte, error) {
 	if s.Budget.MaxInstances != 1 {
-		return nil, errors.New("Windows setup requires one shared guest slot")
+		return nil, errors.New("setup on Windows requires one shared guest slot")
 	}
-	h.Experimental, h.GPU, h.CPU, h.MemoryGB = true, true, s.CPU, s.MemoryGB
+	var options any
+	switch {
+	case win.HCS != nil && win.WinSandbox == nil:
+		h := *win.HCS
+		h.Experimental, h.GPU, h.CPU, h.MemoryGB = true, true, s.CPU, s.MemoryGB
+		win.Type, options = "hcs", h
+	case win.WinSandbox != nil && win.HCS == nil:
+		w := *win.WinSandbox
+		w.Experimental, w.GPU, w.MemoryGB = true, true, s.MemoryGB
+		win.Type, options = "winsandbox", w
+	default:
+		return nil, errors.New("select exactly one Windows backend")
+	}
 	l.Experimental, l.GPU, l.CPU, l.MemoryGB = true, true, s.CPU, s.MemoryGB
 	c := config.Config{Providers: map[string]config.Provider{
-		"windows": {Type: "hcs", HCS: &h},
+		"windows": win,
 		"linux":   {Type: "crosvm", Crosvm: &l},
 	}}
 	if err := pool.Apply(&c, id); err != nil {
@@ -51,7 +63,7 @@ func (s Sizing) Config(pool Pool, id string, h config.HCS, l config.Crosvm) ([]b
 			"type": p.Type, "scaleset": p.ScaleSet, "scaleset_labels": p.ScaleSetLabels,
 		}
 	}
-	providers["windows"]["hcs"] = h
+	providers["windows"][win.Type] = options
 	providers["linux"]["crosvm"] = l
 	var b bytes.Buffer
 	err := toml.NewEncoder(&b).Encode(map[string]any{

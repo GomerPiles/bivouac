@@ -28,11 +28,11 @@ func TestSetupConfig(t *testing.T) {
 		Helper: `D:\Tools\helper`, SSHKey: `D:\Tools\identity`,
 	}
 	const id = "0123456789abcdef"
-	data, err := size.Config(p, id, h, l)
+	data, err := size.Config(p, id, config.Provider{HCS: &h}, l)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again, err := size.Config(p, id, h, l); err != nil || !bytes.Equal(again, data) {
+	if again, err := size.Config(p, id, config.Provider{HCS: &h}, l); err != nil || !bytes.Equal(again, data) {
 		t.Fatal("config changed on rerun")
 	}
 	c, err := config.Parse(data)
@@ -54,8 +54,28 @@ func TestSetupConfig(t *testing.T) {
 	if got, err := PoolFromConfig(c); err != nil || !reflect.DeepEqual(p, got) {
 		t.Fatal("pool routing changed")
 	}
+	sandbox := config.Provider{WinSandbox: &config.WinSandbox{RunnerArchive: `D:\Inputs\runner.zip`, RunnerSHA256: hash}}
+	if _, err := size.Config(p, id, sandbox, l); err == nil {
+		t.Fatal("saved Sandbox without consent")
+	}
+	sandbox.WinSandbox.Trusted = true
+	data, err = size.Config(p, id, sandbox, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err = config.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := c.Providers["windows"].WinSandbox
+	if w == nil || !w.Trusted || !w.GPU || w.MemoryGB != 8 || c.Cache.Enabled || c.Budget.MaxInstances != 1 || *c.Providers["linux"].Crosvm != l {
+		t.Fatal("unexpected Sandbox profile")
+	}
+	if got, err := PoolFromConfig(c); err != nil || !reflect.DeepEqual(p, got) {
+		t.Fatal("Sandbox changed pool routing")
+	}
 	l.KernelSHA256 = ""
-	if data, err := size.Config(p, id, h, l); err == nil || data != nil {
+	if data, err := size.Config(p, id, config.Provider{HCS: &h}, l); err == nil || data != nil {
 		t.Fatal("generated an invalid config")
 	}
 }

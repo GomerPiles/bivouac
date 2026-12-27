@@ -24,7 +24,7 @@ func showChecks(out io.Writer, checks []setup.Check) bool {
 			status = "FIX "
 			blocked = true
 		}
-		fmt.Fprintf(out, "%s%-14s %s\n", status, check.Name, check.Detail)
+		_, _ = fmt.Fprintf(out, "%s%-14s %s\n", status, check.Name, check.Detail)
 	}
 	return blocked
 }
@@ -34,13 +34,20 @@ func (w wizard) repair(ctx context.Context, checks []setup.Check, run func(conte
 	if len(changes) == 0 {
 		return errors.New("resolve the marked prerequisites and run setup again")
 	}
-	fmt.Fprintln(w.out, "Proposed Windows changes")
-	fmt.Fprintln(w.out, "  "+strings.Join(changes, "\n  "))
+	if _, err := fmt.Fprintln(w.out, "Proposed Windows changes\n  "+strings.Join(changes, "\n  ")); err != nil {
+		return err
+	}
 	answer, err := w.ask("Apply these changes with administrator approval? Windows will not restart automatically (y/N)", "n")
 	if err != nil || !affirmative(answer) {
 		return errors.New("skipped prerequisite repair")
 	}
-	if err = run(ctx, repairWindows); err != nil {
+	operation := repairWindows
+	for _, c := range checks {
+		if c.Blocked && c.Name == "Sandbox" {
+			operation = repairSandbox
+		}
+	}
+	if err = run(ctx, operation); err != nil {
 		return err
 	}
 	if showChecks(w.out, inspect()) {
@@ -51,6 +58,7 @@ func (w wizard) repair(ctx context.Context, checks []setup.Check, run func(conte
 
 const (
 	repairWindows = "--repair-windows"
+	repairSandbox = "--repair-sandbox"
 	installHost   = "--install-host"
 )
 
@@ -59,8 +67,8 @@ func setupAdmin(ctx context.Context, args []string) error {
 		return errors.New("start bivouac setup normally to request administrator approval")
 	}
 	switch {
-	case len(args) == 1 && args[0] == repairWindows:
-		reboot, err := setup.Repair(ctx)
+	case len(args) == 1 && (args[0] == repairWindows || args[0] == repairSandbox):
+		reboot, err := setup.Repair(ctx, args[0] == repairSandbox)
 		if err != nil {
 			return err
 		}
@@ -109,7 +117,7 @@ func elevateSetup(ctx context.Context, operation string) error {
 			return err
 		}
 		args = append(args, user.User.Sid.String())
-	case repairWindows:
+	case repairWindows, repairSandbox:
 	default:
 		return errUsage
 	}
@@ -142,7 +150,7 @@ func elevateSetup(ctx context.Context, operation string) error {
 		return fmt.Errorf("administrator step did not start: %w", err)
 	}
 	if info.Process == 0 {
-		return errors.New("Windows did not return a process handle")
+		return errors.New("missing process handle from Windows")
 	}
 	defer func() { _ = windows.CloseHandle(info.Process) }()
 	// Do not cancel DISM or interrupt service registration halfway through.
@@ -157,17 +165,17 @@ func elevateSetup(ctx context.Context, operation string) error {
 	case 0:
 		return ctx.Err()
 	case uint32(windows.ERROR_SUCCESS_REBOOT_REQUIRED):
-		return errors.New("Windows needs a restart. Restart the PC and run bivouac setup again")
+		return errors.New("restart the PC and run bivouac setup again")
 	case uint32(windows.ERROR_INVALID_ACCOUNT_NAME):
 		return errors.New("approve setup using the same Windows account, or have an administrator install the VM host manually")
 	case uint32(windows.ERROR_FILE_NOT_FOUND):
 		return errors.New("no compatible protected Windows image found. Stage a trusted factory disk.vhdx and manifest.json together under %ProgramFiles%\\bivouac\\vmhost\\incoming")
 	case uint32(windows.ERROR_INVALID_DATA):
-		return errors.New("Windows image import failed. Check protected permissions, factory manifest, disk integrity and space for a second copy")
+		return errors.New("failed to import Windows image. Check protected permissions, factory manifest, disk integrity and space for a second copy")
 	default:
 		if operation == installHost {
-			return errors.New("VM host installation failed. Check for existing files and a single compatible image in the protected images directory")
+			return errors.New("failed to install VM host. Check for existing files and a single compatible image in the protected images directory")
 		}
-		return errors.New("Windows prerequisite repair failed. Run bivouac setup --plan and check Windows servicing status")
+		return errors.New("failed to repair Windows prerequisites. Run bivouac setup --plan and check Windows servicing status")
 	}
 }

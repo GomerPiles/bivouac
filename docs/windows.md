@@ -1,12 +1,15 @@
 # Windows host setup
 
-Windows guests use the direct HCS VM host; see [the VM host procedures](operations.md#direct-hcs-vm-host).
-Linux GPU guests use [Crosvm](crosvm.md). This page covers shared cache and login setup.
+[Join a pool](operations.md#windows-host) with Windows Sandbox and
+[Crosvm](crosvm.md) sharing one slot. Sandbox jobs can reach the host and
+LAN, so only enroll a trusted pool. For a prepared Windows image and the
+[direct HCS VM host](operations.md#direct-hcs-vm-host), use `setup --windows hcs`.
 
 ## Transparent caching
 
-The download accelerator is on by default, as on macOS, with upload storage
-off. The equivalent explicit settings:
+Sandbox has no cache transport. Any home containing it must leave the shared
+cache off, including for Linux. HCS and Crosvm homes without Sandbox enable
+the download accelerator by default with upload storage off.
 
 ```toml
 [cache]

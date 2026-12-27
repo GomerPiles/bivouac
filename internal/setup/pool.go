@@ -33,9 +33,9 @@ func PoolFromConfig(c *config.Config) (Pool, error) {
 	for _, provider := range c.Providers {
 		names = append(names, provider.ScaleSet)
 		switch provider.Type {
-		case "hcs":
+		case "hcs", "winsandbox":
 			if p.WindowsLabels != nil || len(provider.ScaleSetLabels) == 0 {
-				return Pool{}, errors.New("pool export requires exactly one HCS provider with shared labels")
+				return Pool{}, errors.New("pool export requires exactly one Windows provider with shared labels")
 			}
 			p.WindowsLabels = slices.Clone(provider.ScaleSetLabels)
 		case "crosvm":
@@ -127,8 +127,8 @@ func (p Pool) Apply(c *config.Config, id string) error {
 		return errors.New("invalid pool host ID")
 	}
 	win, linux := c.Providers["windows"], c.Providers["linux"]
-	if len(c.Providers) != 2 || win.Type != "hcs" || linux.Type != "crosvm" {
-		return errors.New("pool setup requires windows (HCS) and linux (Crosvm) providers")
+	if len(c.Providers) != 2 || (win.Type != "hcs" && win.Type != "winsandbox") || linux.Type != "crosvm" {
+		return errors.New("pool setup requires Windows (HCS or Sandbox) and Linux (Crosvm) providers")
 	}
 	win.ScaleSet = config.NamePrefix + id + "-windows"
 	linux.ScaleSet = config.NamePrefix + id + "-linux"

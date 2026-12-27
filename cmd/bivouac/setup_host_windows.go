@@ -163,7 +163,9 @@ func (w wizard) ensureHost(ctx context.Context) (vmhost.Info, error) {
 		if bundledVMHostSHA256 == "" {
 			return vmhost.Info{}, errors.New("use the Windows download or install the VM host manually")
 		}
-		fmt.Fprintln(w.out, "Setup uses one protected factory image under %ProgramFiles%\\bivouac\\vmhost\\images. If absent, it imports a trusted copy from the adjacent incoming folder.")
+		if _, err := fmt.Fprintln(w.out, "Setup uses one protected factory image under %ProgramFiles%\\bivouac\\vmhost\\images. If absent, it imports a trusted copy from the adjacent incoming folder."); err != nil {
+			return vmhost.Info{}, err
+		}
 		answer, err := w.ask("Install and start the VM host service for this account? (y/N)", "n")
 		if err != nil || !affirmative(answer) {
 			return vmhost.Info{}, errors.New("setup requires a VM host")

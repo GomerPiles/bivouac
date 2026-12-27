@@ -29,7 +29,7 @@ func TestRepairPlan(t *testing.T) {
 		}
 		return 0, nil
 	}
-	reboot, err := repair(t.Context(), func() []Check { return checks }, run)
+	reboot, err := repair(t.Context(), func() []Check { return checks }, run, false)
 	if err != nil || !reboot || len(commands) != 2 {
 		t.Fatalf("reboot=%t commands=%v err=%v", reboot, commands, err)
 	}
@@ -68,7 +68,7 @@ func TestRepairServicesAndRepeat(t *testing.T) {
 		return 0, nil
 	}
 	for range 2 {
-		if reboot, err := repair(t.Context(), func() []Check { return checks }, run); err != nil || reboot {
+		if reboot, err := repair(t.Context(), func() []Check { return checks }, run, false); err != nil || reboot {
 			t.Fatalf("reboot=%t err=%v", reboot, err)
 		}
 	}
@@ -84,7 +84,7 @@ func TestRepairStopsOnFailureOrReboot(t *testing.T) {
 		reboot, err := repair(t.Context(), inspect, func(context.Context, string, ...string) (int, error) {
 			calls++
 			return code, nil
-		})
+		}, false)
 		if calls != 1 || reboot != (code != 5) || (err != nil) != (code == 5) {
 			t.Fatalf("code=%d calls=%d reboot=%t err=%v", code, calls, reboot, err)
 		}
@@ -94,7 +94,26 @@ func TestRepairStopsOnFailureOrReboot(t *testing.T) {
 func TestRepairRechecksPrerequisites(t *testing.T) {
 	inspect := func() []Check { return []Check{sshCheck(false)} }
 	run := func(context.Context, string, ...string) (int, error) { return 0, nil }
-	if reboot, err := repair(t.Context(), inspect, run); reboot || err == nil || !strings.Contains(err.Error(), "still pending") {
+	if reboot, err := repair(t.Context(), inspect, run, false); reboot || err == nil || !strings.Contains(err.Error(), "still pending") {
 		t.Fatalf("reboot=%t err=%v", reboot, err)
+	}
+}
+
+func TestSandboxRequiresExplicitRepair(t *testing.T) {
+	for _, sandbox := range []bool{false, true} {
+		for _, hypervisor := range []bool{false, true} {
+			var calls int
+			inspect := func() []Check { return []Check{hypervisorCheck(hypervisor || calls > 0, true)} }
+			run := func(_ context.Context, exe string, args ...string) (int, error) {
+				calls++
+				if exe != "dism.exe" || !slices.Contains(args, "/NoRestart") || slices.Contains(args, "/FeatureName:Containers-DisposableClientVM") != sandbox {
+					t.Fatalf("unexpected repair %s %v", exe, args)
+				}
+				return 0, nil
+			}
+			if _, err := repair(t.Context(), inspect, run, sandbox); err != nil || (calls != 0) != (sandbox || !hypervisor) || calls > 1 {
+				t.Fatalf("sandbox=%t hypervisor=%t calls=%d err=%v", sandbox, hypervisor, calls, err)
+			}
+		}
 	}
 }

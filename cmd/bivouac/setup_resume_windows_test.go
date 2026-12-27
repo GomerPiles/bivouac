@@ -39,7 +39,7 @@ func TestResumeSetup(t *testing.T) {
 		Kernel: `D:\kernel`, KernelSHA256: pin, Initrd: `D:\initrd`, InitrdSHA256: pin,
 		Helper: `D:\helper`, User: "ciuser", SSHKey: `D:\identity`,
 	}
-	data, err := s.Config(p, "0123456789abcdef", h, linux)
+	data, err := s.Config(p, "0123456789abcdef", config.Provider{HCS: &h}, linux)
 	if err != nil {
 		t.Fatal(err)
 	}

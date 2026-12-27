@@ -19,7 +19,7 @@ func TestPreviewSetup(t *testing.T) {
 		{hostinfo.Info{CPUs: 32, MemoryBytes: 64 << 30}, "8 vCPUs, 8 GiB RAM"},
 	} {
 		var out strings.Builder
-		if err := previewSetup(tc.host, &out); err != nil {
+		if err := previewSetup(tc.host, &out, false); err != nil {
 			t.Fatal(err)
 		}
 		if strings.Count(out.String(), tc.want) != 2 || !strings.Contains(out.String(), "1 shared guest slot") {
@@ -35,7 +35,7 @@ func TestPreviewSetupInsufficientCapacity(t *testing.T) {
 		{CPUs: 12, MemoryBytes: 13<<30 - 1},
 	} {
 		var out strings.Builder
-		if err := previewSetup(host, &out); err == nil || out.Len() != 0 {
+		if err := previewSetup(host, &out, false); err == nil || out.Len() != 0 {
 			t.Errorf("host %+v: output %q, error %v", host, out.String(), err)
 		}
 	}

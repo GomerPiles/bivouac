@@ -14,12 +14,20 @@ import (
 const (
 	installOpenSSH       = "Install OpenSSH Client"
 	enableVirtualization = "Enable Hyper-V and Windows Hypervisor Platform"
+	enableSandbox        = "Enable Windows Sandbox"
 )
+
+func SandboxCheck(available bool) Check {
+	if !available {
+		return Check{Name: "Sandbox", Blocked: true, repair: enableSandbox, Detail: "enable Windows Sandbox, update it in Microsoft Store and check the wsb.exe alias"}
+	}
+	return Check{Name: "Sandbox", Detail: "Windows Sandbox CLI available"}
+}
 
 // Repairs lists only changes setup can make. Leave firmware and driver changes to the owner.
 func Repairs(checks []Check) []string {
 	var steps []string
-	for _, step := range []string{installOpenSSH, enableVirtualization, "Start hns", "Start vmcompute"} {
+	for _, step := range []string{installOpenSSH, enableVirtualization, enableSandbox, "Start hns", "Start vmcompute"} {
 		for _, check := range checks {
 			if check.Blocked && check.repair == step {
 				steps = append(steps, step)
@@ -31,17 +39,23 @@ func Repairs(checks []Check) []string {
 }
 
 // Repair recomputes the plan in the elevated process. Never accept commands or paths from the caller.
-func Repair(ctx context.Context) (bool, error) {
+func Repair(ctx context.Context, sandbox bool) (bool, error) {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return false, errors.New("administrator privileges required to repair Windows prerequisites")
 	}
-	return repair(ctx, Preflight, systemCommand)
+	return repair(ctx, Preflight, systemCommand, sandbox)
 }
 
 type commandRunner func(ctx context.Context, exe string, args ...string) (int, error)
 
-func repair(ctx context.Context, inspect func() []Check, run commandRunner) (bool, error) {
-	for _, step := range Repairs(inspect()) {
+func repair(ctx context.Context, inspect func() []Check, run commandRunner, sandbox bool) (bool, error) {
+	checks := inspect()
+	// Only the ordinary account may execute its per-user wsb.exe alias.
+	// The approved child enables the feature and leaves CLI verification to the parent.
+	if sandbox {
+		checks = append(checks, SandboxCheck(false))
+	}
+	for _, step := range Repairs(checks) {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
@@ -51,7 +65,17 @@ func repair(ctx context.Context, inspect func() []Check, run commandRunner) (boo
 		case installOpenSSH:
 			code, err = run(ctx, "dism.exe", "/Online", "/Quiet", "/NoRestart", "/Add-Capability", "/CapabilityName:OpenSSH.Client~~~~0.0.1.0")
 		case enableVirtualization:
-			code, err = run(ctx, "dism.exe", "/Online", "/Quiet", "/NoRestart", "/Enable-Feature", "/All", "/FeatureName:Microsoft-Hyper-V", "/FeatureName:HypervisorPlatform")
+			args := []string{"/Online", "/Quiet", "/NoRestart", "/Enable-Feature", "/All", "/FeatureName:Microsoft-Hyper-V", "/FeatureName:HypervisorPlatform"}
+			if sandbox {
+				args = append(args, "/FeatureName:Containers-DisposableClientVM")
+				sandbox = false
+			}
+			code, err = run(ctx, "dism.exe", args...)
+		case enableSandbox:
+			if !sandbox {
+				continue
+			}
+			code, err = run(ctx, "dism.exe", "/Online", "/Quiet", "/NoRestart", "/Enable-Feature", "/All", "/FeatureName:Containers-DisposableClientVM")
 		case "Start hns", "Start vmcompute":
 			name := "hns"
 			if step == "Start vmcompute" {

@@ -165,26 +165,37 @@ func contents(z *zip.Writer, stage string, license []byte) error {
 
 const firstUse = `Bivouac for Windows x64
 
-Extract the ZIP to a permanent local folder. Open PowerShell there and run
+Extract the ZIP to a permanent local folder. Keep bivouac-vmhost.exe and
+bivouac-linux-amd64 beside bivouac.exe. In a normal PowerShell window run
 
     .\bivouac.exe setup --plan
 
-The preview checks host prerequisites without making changes.
+The preview checks host prerequisites without making changes. Setup
+shares one slot between Windows and Linux. The default Windows Sandbox
+can reach the host and LAN. Use it only for trusted jobs. It disables the
+shared cache for both guests.
+
+To test Windows alone before joining a pool, run
+
+    .\bivouac.exe setup --check-sandbox
+
+The host offers to download the runner. The test guest stays offline.
 
 To join a pool, run .\bivouac.exe setup --export-pool pool.toml on a
 configured host. Transfer pool.toml privately to this folder, then run
 
     .\bivouac.exe setup --pool pool.toml
 
-Keep bivouac-vmhost.exe and bivouac-linux-amd64 beside bivouac.exe.
-Setup can enable Windows features and install the VM host after approval.
-Restart if prompted and run setup again. For a new VM host, have an
-administrator stage a trusted factory disk.vhdx and manifest.json under
-%ProgramFiles%\bivouac\vmhost\incoming with administrator write protection.
-Leave space for a second copy.
+Review Windows feature changes and approve the pinned runner ZIP download
+for Sandbox. Restart if prompted and repeat the setup command.
 
-Supply prepared Linux assets including patched Crosvm, qemu-img and a
-trusted bivouac-linux.json or prepared-options.json. Keep the guest SSH
+Both backends need a prepared Linux image, patched Crosvm, qemu-img and
+a trusted bivouac-linux.json or prepared-options.json. Keep the guest SSH
 key and GitHub App PEM separate. Never transfer controller state.
+
+For HCS, add --windows hcs to the preview and setup commands. Use an
+existing VM host or have an administrator stage trusted factory output
+before setup. See the Windows host procedure for image requirements.
+
 See https://github.com/GomerPiles/bivouac/blob/main/docs/operations.md#windows-host
 `

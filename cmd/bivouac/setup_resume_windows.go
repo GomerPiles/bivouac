@@ -37,7 +37,7 @@ func resumeSetup(l paths.Layout, pool *setup.Pool) (*config.Config, error) {
 		return nil, errors.New("saved setup configuration is missing or changed. Inspect this installation with bivouac doctor")
 	}
 	c, err := config.Parse(data)
-	if err != nil || len(c.Providers) != 2 || c.Providers["windows"].HCS == nil || c.Providers["linux"].Crosvm == nil {
+	if err != nil || len(c.Providers) != 2 || (c.Providers["windows"].HCS == nil && c.Providers["windows"].WinSandbox == nil) || c.Providers["linux"].Crosvm == nil {
 		return nil, errors.New("saved setup configuration is invalid. Run bivouac config validate")
 	}
 	saved, err := setup.PoolFromConfig(c)

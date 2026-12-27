@@ -78,7 +78,9 @@ func (w wizard) finish(ctx context.Context, l paths.Layout, data []byte, store s
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(w.out, "Setup will save a new configuration and store the GitHub App key in Windows Credential Manager. CI will stay off.")
+	if _, err := fmt.Fprintln(w.out, "Setup will save a new configuration and store the GitHub App key in Windows Credential Manager. CI will stay off."); err != nil {
+		return err
+	}
 	confirm, err := w.ask("Continue? (y/N)", "n")
 	if err != nil {
 		return err

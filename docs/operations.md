@@ -658,29 +658,49 @@ until the owner approves a cutover.
 
 ### Join a pool from a prepared Windows x64 host
 
+Setup shares one guest slot between Windows and Linux. New homes default
+to Windows Sandbox, which needs no Windows image or VM host service.
+**Only accept trusted jobs.** Sandbox networking permits access to the host
+and LAN. Exclude untrusted pull requests before enrollment. Sandbox disables
+the shared cache for both providers.
+
 1. Extract the [Windows ZIP](../README.md#build) to a permanent local
-   directory. Run `.\bivouac.exe setup --plan` for read-only prerequisite
-   checks and sizing. Keep both companion binaries beside the CLI.
+   directory. Keep both companion binaries beside the CLI. In a normal
+   PowerShell window run `.\bivouac.exe setup --plan` for read-only checks.
+   For HCS, add `--windows hcs` to the preview and setup commands and
+   prepare the Windows image as described below.
 2. On a configured scale set host, run `bivouac setup --export-pool pool.toml`
    in its Bivouac home environment. Transfer this file privately. It contains
    GitHub App identifiers, group and shared routing labels, no credentials.
    Workflows must target shared labels, since each host gets unique set names.
-3. Use an existing VM host or stage a trusted [factory output](#direct-hcs-image-factory).
-   As administrator, copy `disk.vhdx` and `manifest.json` to
-   `%ProgramFiles%\bivouac\vmhost\incoming` with administrator-only write
-   access. Allow space for a second copy plus 5 GiB. Setup prefers a single
-   compatible image already under the sibling `images\<build ID>` directory.
-4. For Linux, supply [prepared options](crosvm.md#prepared-images) and the
-   matching helper, or transfer a verified directory as described below.
-   The options route checks disk size only. Use trusted inputs.
-5. Run `.\bivouac.exe setup` from a normal terminal. Approve prerequisite
-   changes and VM host installation as needed. Use the same account for
-   elevation during service installation. If Windows needs a restart,
-   restart and repeat the command. Supply the pool file, Linux inputs,
-   dedicated guest SSH key path and GitHub App PEM file.
-6. Choose whether to enroll, install login startup and accept jobs.
-   Both providers share one slot. With CI off and the manager stopped,
-   rerun setup to retry enrollment with an unchanged wizard configuration.
+3. Prepare [Linux inputs](crosvm.md#prepared-images) including patched
+   Crosvm, qemu-img, disk, kernel, initrd and matching helper. Use a trusted
+   `prepared-options.json` or transfer a verified directory as described
+   below. The options route checks disk size only.
+4. Run `.\bivouac.exe setup --pool pool.toml` or omit `--pool` to be prompted.
+   Confirm job trust for Sandbox. Review proposed prerequisite changes
+   before approving elevation. If Windows needs a restart, restart and
+   repeat the command. If `wsb.exe` remains unavailable, update Windows
+   Sandbox in Microsoft Store and check its app execution alias.
+5. Approve the pinned GitHub Actions runner ZIP download for Sandbox.
+   Supply Linux inputs and the absolute path to the dedicated guest SSH key.
+   Setup opens one offline Sandbox to verify desktop access, encrypted
+   delivery and listener startup before requesting the GitHub App PEM file.
+   Choose whether to enroll, install login
+   startup and accept jobs. With CI off and the manager stopped, rerun
+   setup to resume an unchanged wizard configuration with its saved backend.
+
+To test Windows alone, run `.\bivouac.exe setup --check-sandbox` from a
+normal terminal with an empty Sandbox slot. The host can download the
+runner once. The guest has no network and needs no GitHub credentials.
+Keep the interactive Windows session signed in for CI.
+
+For HCS, use an existing VM host or stage trusted [factory output](#direct-hcs-image-factory).
+As administrator, copy `disk.vhdx` and `manifest.json` to
+`%ProgramFiles%\bivouac\vmhost\incoming` with administrator-only write
+access. Allow space for a second copy plus 5 GiB. Setup prefers a single
+compatible image already under the sibling `images\<build ID>` directory.
+Approve VM host installation with the same account running setup.
 
 For relocation, a configured host with all Linux inputs under a dedicated
 directory can run `bivouac setup --export-linux DIR`. Keep the SSH key
