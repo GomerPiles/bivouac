@@ -1,0 +1,99 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestPackage(t *testing.T) {
+	payloads := map[string]string{
+		manager: "cli", helper: "guest", vmhost: "service",
+		"README.txt": firstUse, "LICENSE": "license",
+	}
+	read := func(path string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	buildFixture := func() string {
+		t.Helper()
+		dir := t.TempDir()
+		stage := t.TempDir()
+		for _, name := range []string{manager, helper, vmhost} {
+			if err := os.WriteFile(filepath.Join(stage, name), []byte(payloads[name]), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		overlay, err := pinPayloads(stage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var config struct{ Replace map[string]string }
+		if err := json.Unmarshal(read(overlay), &config); err != nil {
+			t.Fatal(err)
+		}
+		source := string(read(config.Replace["cmd/bivouac/bundle_windows.go"]))
+		for name, constant := range map[string]string{vmhost: "bundledVMHostSHA256", helper: "bundledLinuxHelperSHA256"} {
+			want := fmt.Sprintf("const %s = \"%x\"", constant, sha256.Sum256([]byte(payloads[name])))
+			if !strings.Contains(source, want) {
+				t.Fatalf("missing pin for %s", name)
+			}
+		}
+		if err := publish(stage, dir, []byte(payloads["LICENSE"])); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(dir, archive)
+	}
+	path := buildFixture()
+	data := read(path)
+	if err := publish(t.TempDir(), filepath.Dir(path), nil); !os.IsExist(err) || !bytes.Equal(data, read(path)) {
+		t.Fatal("existing output was not protected")
+	}
+	if !bytes.Equal(data, read(buildFixture())) {
+		t.Fatal("different staging paths changed ZIP contents")
+	}
+	if string(read(path+".sha256")) != fmt.Sprintf("%x  %s\n", sha256.Sum256(data), archive) {
+		t.Fatal("wrong archive checksum")
+	}
+	z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(z.File) != len(payloads)+1 {
+		t.Fatalf("unexpected number of files: %d", len(z.File))
+	}
+	sums, err := fs.ReadFile(z, "SHA256SUMS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range payloads {
+		content, err := fs.ReadFile(z, name)
+		if err != nil || string(content) != want {
+			t.Fatalf("wrong payload for %s: %v", name, err)
+		}
+		if !strings.Contains(string(sums), fmt.Sprintf("%x  %s\n", sha256.Sum256(content), name)) {
+			t.Fatalf("wrong checksum for %s", name)
+		}
+	}
+}
+
+func TestPublishCleansUpIncompleteArchive(t *testing.T) {
+	out := t.TempDir()
+	if err := publish(t.TempDir(), out, nil); err == nil {
+		t.Fatal("missing binaries accepted")
+	}
+	if _, err := os.Stat(filepath.Join(out, archive)); !os.IsNotExist(err) {
+		t.Fatal("failed build left a partial archive")
+	}
+}
