@@ -656,75 +656,100 @@ and login setup is in [`windows.md`](windows.md), Linux GPU guests in
 [`crosvm.md`](crosvm.md). Keep production controllers and labels unchanged
 until the owner approves a cutover.
 
-### Join a pool from a prepared Windows x64 host
+### Join a pool from Windows x64
 
-Setup shares one guest slot between Windows and Linux. New homes default
-to Windows Sandbox, which needs no Windows image or VM host service.
-**Only accept trusted jobs.** Sandbox networking permits access to the host
-and LAN. Exclude untrusted pull requests before enrollment. Sandbox disables
-the shared cache for both providers.
+Setup shares one guest slot between Windows and Linux. The default Windows
+Sandbox needs no Windows image or VM host service. **Only accept trusted
+jobs.** Sandbox permits access to the host and LAN. Exclude untrusted pull
+requests before enrollment. Sandbox disables shared caching for both guests.
 
-1. Extract the [Windows ZIP](../README.md#build) to a permanent local
-   directory. Keep both companion binaries beside the CLI. In a normal
-   PowerShell window run `.\bivouac.exe setup --plan` for read-only checks.
-   For HCS, add `--windows hcs` to the preview and setup commands and
-   prepare the Windows image as described below.
-2. On a configured scale set host, run `bivouac setup --export-pool pool.toml`
-   in its Bivouac home environment. Transfer this file privately. It contains
-   GitHub App identifiers, group and shared routing labels, no credentials.
-   Workflows must target shared labels, since each host gets unique set names.
-3. Prepare [Linux inputs](crosvm.md#prepared-images) including patched
-   Crosvm, qemu-img, disk, kernel, initrd and matching helper. Use a trusted
-   `prepared-options.json` or transfer a verified directory as described
-   below. The options route checks disk size only.
-4. Run `.\bivouac.exe setup --pool pool.toml` or omit `--pool` to be prompted.
-   Press Enter for Sandbox or choose HCS for guarded networking, shared
-   caching or preinstalled tools. Supply `--windows sandbox` or `--windows hcs`
-   to skip that question. Any supplied flag skips its matching prompt.
-   Confirm job trust for Sandbox. Review proposed prerequisite changes
-   before approving elevation. If Windows needs a restart, restart and
-   repeat the command. If `wsb.exe` remains unavailable, update Windows
-   Sandbox in Microsoft Store and check its app execution alias.
-5. Supply Linux inputs and the absolute path to the dedicated guest SSH key.
-   Enter approves the pinned runner ZIP download for Sandbox. Trust, saving
-   credentials, enrollment, startup and accepting jobs each default to no.
-   Setup opens one offline Sandbox to verify desktop access, hardware D3D12,
-   encrypted delivery and listener startup before requesting the GitHub App PEM file.
-   Choose whether to enroll, install login startup and accept jobs.
-   With CI off and the manager stopped, rerun
-   setup to resume an unchanged wizard configuration with its saved backend.
+1. On a configured Windows scale set host, run the new CLI with that host's
+   `BIVOUAC_HOME`. For a credential-free generic disk, wait for CI to be
+   off and the manager stopped. Only use a source safe to share in full.
+   Setup prepares a copy and tests it before export. Omit `--prepare-linux`
+   for a disk already captured by the factory.
 
-To test Windows alone, run `.\bivouac.exe setup --check-sandbox` from a
-normal terminal with an empty Sandbox slot. The host can download the
-runner once. The guest has no network and needs no GitHub credentials.
-Keep the interactive Windows session signed in for CI.
+   ```powershell
+   .\bivouac.exe setup --export-pool pool.toml --pack-linux bivouac-linux.zip --prepare-linux
+   ```
 
-For HCS, use an existing VM host or stage trusted [factory output](#direct-hcs-image-factory).
-As administrator, copy `disk.vhdx` and `manifest.json` to
-`%ProgramFiles%\bivouac\vmhost\incoming` with administrator-only write
-access. Allow space for a second copy plus 5 GiB. Setup prefers a single
-compatible image already under the sibling `images\<build ID>` directory.
-Approve VM host installation with the same account running setup.
+   Transfer both files privately. The trusted pool file pins the ZIP and
+   shares GitHub App identifiers, runner group and routing labels. Each host
+   gets unique set names, so workflows must target shared labels. Keep the
+   guest SSH key and App PEM separate. Never copy controller state.
+2. Extract the [Windows ZIP](../README.md#build) to a permanent local
+   directory on each new PC. Keep the two companion binaries beside the
+   CLI. Place the pool file and Linux ZIP there. From that directory in a
+   normal PowerShell window run `.\bivouac.exe setup`. Add `--plan` for a
+   read-only preview. Flags skip their matching questions.
+3. Choose Sandbox or [HCS](#hcs-setup) and select the trusted pool file.
+   If setup cannot confirm firmware
+   virtualization, follow its UEFI instructions and check AMD SVM Mode or
+   Intel VT-x. Review Windows changes before approving elevation. Restart
+   if prompted and repeat the command. If `wsb.exe` remains unavailable,
+   update Windows Sandbox in Microsoft Store and check its app execution alias.
+4. Setup finds
+   `bivouac-linux.zip` beside the profile, verifies it and installs the
+   image and tools. Supply the absolute path to the SSH key authorized by
+   that image. Two sequential cold boots check readiness, unique machine
+   IDs and SSH host keys. For Sandbox, Enter approves the pinned runner
+   download. An offline guest checks desktop access, hardware D3D12,
+   encrypted delivery and listener startup.
+5. Supply the App PEM path to save locally. Job trust, saving, enrollment,
+   login startup and accepting jobs each default to no. Rerun setup with
+   CI off and the manager stopped to resume an unchanged saved configuration.
 
-For relocation, a configured host with all Linux inputs under a dedicated
-directory can run `bivouac setup --export-linux DIR`. Keep the SSH key
-outside that tree. Transfer the resulting `bivouac-linux.json` through a
-trusted channel and copy only the listed files at their relative paths.
-Select that manifest when prompted. It pins the disk, factory manifest,
-runtime, adjacent DLLs, kernel, initrd and helper. Keep factory files private.
+Use `setup --check-sandbox` with an empty Sandbox slot to test Windows
+alone. Keep the interactive Windows session signed in for Sandbox CI.
+
+### Linux setup inputs
+
+Use `setup --check-linux` to prepare and test Linux without GitHub credentials.
+Only use trusted inputs. Setup executes the supplied runtime.
+
+- For a separate ZIP, run `setup --pack-linux bivouac-linux.zip` on the
+  source host. Supply `--linux PATH --linux-sha256 HASH` using the hash from
+  that host. An HTTPS URL without credentials, query or fragment also works.
+  Allow space for the ZIP, expanded disk and [guest storage](crosvm.md).
+- To build locally, type `build` at the Linux prompt or pass
+  `--linux-source native-options.json`. Supply a credential-free bootable
+  [generic source and patched runtime](crosvm.md#prepared-images).
+  Setup prepares a disposable overlay, sanitizes it and captures a raw
+  disk after clean shutdown. Allow space for one additional full disk.
+  This path requires a working guest with GPU and runner prerequisites.
+- For existing local files, use `--linux prepared-options.json` (disk size
+  check only) or a trusted `bivouac-linux.json`. To create that manifest,
+  run `setup --export-linux DIR` with all image inputs under one directory
+  and the SSH key elsewhere. Transfer only the manifest and listed files
+  at their relative paths. Native and prepared options accept `--linux-user`
+  and `--linux-helper`. A ZIP or portable manifest supplies both.
+
+### HCS setup
+
+Choose HCS for guarded networking, shared caching or preinstalled tools.
+Preview with `setup --plan --windows hcs`. Setup selects the sole compatible
+image on a running VM host. With several choices use `--windows-image NAME`.
+
+For a new service, bring trusted [factory output](#direct-hcs-image-factory).
+On a 16 GiB host use an image built elsewhere. The default factory requires
+18 GiB available. As administrator, stage `disk.vhdx` and `manifest.json`
+in a local directory with administrator-only write access. Pass the absolute
+directory to `setup --hcs-image-dir DIR` or choose it when prompted.
+Automatic discovery checks `%ProgramFiles%\bivouac\vmhost\images` first,
+then its sibling `incoming`. Allow room for the copy plus 5 GiB. Approve
+installation under the same account running setup.
 
 ### Unattended Windows setup
 
 Use a normal signed-in session on a prepared host. `--non-interactive`
-never reads stdin or requests elevation. Run `setup --plan` first and use
-interactive setup for missing Windows features or VM host installation.
-This PowerShell example saves a new trusted Sandbox configuration locally.
-Use file paths for keys and keep both keys outside the asset directory.
+never reads stdin or requests elevation. Use interactive setup for missing
+Windows features or VM host installation. With the paired export above,
+this saves a trusted Sandbox configuration locally.
 
 ```powershell
 .\bivouac.exe setup --non-interactive --pool .\pool.toml `
-  --trust-sandbox --download-runner --linux .\bivouac-linux.json `
-  --ssh-key D:\Keys\guest --app-key-file D:\Keys\app.pem --save
+  --trust-sandbox --download-runner --ssh-key D:\Keys\guest `
+  --app-key-file D:\Keys\app.pem --save
 ```
 
 Add `--enroll` to create or verify the two scale sets. For a dedicated
@@ -734,10 +759,8 @@ host, also add `--start-at-login` and, once routing is verified,
 manager stopped. Omit first-install paths on resume.
 
 For HCS, replace `--trust-sandbox --download-runner` with `--windows hcs`.
-Use `--windows-image NAME` if multiple images exist and `--start-vmhost`
-to allow starting a stopped service. For prepared Linux options, use
-`--linux-user` and `--linux-helper` to override the defaults. The portable
-manifest supplies both. See `setup --help` for all flags.
+Use `--start-vmhost` to allow starting a stopped service. See
+`setup --help` for all flags.
 
 ### Portable operation
 

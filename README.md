@@ -26,7 +26,11 @@ and run `.\bivouac.exe setup --plan` in a normal PowerShell window.
 [Windows setup](docs/operations.md#windows-host) shares one slot between
 Windows and Linux. The default Sandbox can reach the host and LAN.
 Use it only for trusted jobs. Choose `setup --windows hcs` for HCS.
-Both paths need a prepared Linux image and patched Crosvm runtime.
+On a configured Windows host with a prepared Linux image, run
+`bivouac setup --export-pool pool.toml --pack-linux bivouac-linux.zip`.
+For a credential-free generic disk, [add `--prepare-linux`](docs/operations.md#join-a-pool-from-windows-x64).
+Bring both files privately. Setup verifies, installs and tests Linux.
+It can also [prepare a bootable generic source](docs/operations.md#linux-setup-inputs).
 Run `.\bivouac.exe setup` for guided choices or see
 [unattended Windows setup](docs/operations.md#unattended-windows-setup).
 

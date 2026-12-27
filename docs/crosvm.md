@@ -76,6 +76,10 @@ presentation. There is no emulated Windows desktop in this provider.
 
 ## Prepared images
 
+For a new PC, [Windows setup](operations.md#linux-setup-inputs) automates
+capture and both cold trials or imports a verified Linux ZIP. The manual
+commands below use the same guest prerequisites.
+
 Prepared images add the exact selected helper at
 `/usr/local/libexec/bivouac-guest` and persistent public DNS. Readiness verifies
 both before reuse and still checks ownership, GPU/CDI, runner state and native

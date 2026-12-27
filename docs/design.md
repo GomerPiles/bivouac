@@ -510,7 +510,9 @@ connection (info, create, status, destroy, list):
 - Windows setup elevates only prerequisite repair and VM host installation.
   The latter grants access to the same Windows identity, installs only the
   VM host bytes pinned in the CLI, and accepts only administrator-protected
-  factory outputs. Imported disk bytes are verified before VHDX inspection.
+  factory outputs. The elevated installer rechecks the selected local source
+  and chooses its own destination. Imported disk bytes are verified before
+  VHDX inspection.
 - Instance, CPU and memory are reserved against the VM host's limits before
   any HCS call, and Info reports shared totals so every manager budgets against
   one host. An unknown create outcome or unfinished cleanup keeps its
@@ -798,6 +800,11 @@ The `crosvm` provider launches a Linux/amd64 WHPX guest with gfxstream behind
 the shared manager, state, budget and GitHub interfaces. Procedures are in
 `docs/crosvm.md`.
 
+- A trusted pool profile can pin a Linux ZIP for first install. Setup verifies
+  the archive before extraction and the files before use. Credentials and
+  controller identity stay outside the transfer. Factory and cold boots use
+  isolated storage under the manager lock. Both cold boots must clean up
+  and produce different machine and SSH host identities before first save.
 - **Ownership:** it freezes the raw baseline path, explicit CPU/memory, a
   random loopback SSH port and the host network snapshot before creating a QCOW
   overlay. Two independent markers and native backing metadata authorize

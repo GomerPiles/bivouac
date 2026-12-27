@@ -181,26 +181,33 @@ To test Windows alone before joining a pool, run
 
 The host offers to download the runner. The test guest stays offline.
 
-To join a pool, run .\bivouac.exe setup --export-pool pool.toml on a
-configured host. Transfer pool.toml privately to this folder, then run
+On a configured Windows host with a prepared Linux image, run
 
-    .\bivouac.exe setup --pool pool.toml
+    .\bivouac.exe setup --export-pool pool.toml --pack-linux bivouac-linux.zip
 
-Press Enter for the choice in brackets. Select Sandbox for trusted jobs
-or HCS for a prepared image with guarded networking and shared caching.
-Review Windows feature changes. Restart if prompted and repeat setup.
+For a credential-free generic disk safe to share, add --prepare-linux once
+CI is off and the manager has stopped. Setup prepares and tests a copy.
 
-Run .\bivouac.exe setup --help for flags that skip individual questions
-and an example using --non-interactive on a prepared PC. Enrollment,
-login startup and accepting jobs require separate approval.
+Transfer both files privately to this folder. The trusted pool file pins the
+Linux ZIP. Keep the dedicated guest SSH key and App PEM separate. Never copy
+controller state. On the new PC run
 
-Both backends need a prepared Linux image, patched Crosvm, qemu-img and
-a trusted bivouac-linux.json or prepared-options.json. Keep the guest SSH
-key and GitHub App PEM separate. Never transfer controller state.
+    .\bivouac.exe setup
 
-For HCS, add --windows hcs to the preview and setup commands. Use an
-existing VM host or have an administrator stage trusted factory output
-before setup. See the Windows host procedure for image requirements.
+Press Enter for the choice in brackets. Review Windows changes and restart
+if prompted, then repeat setup. Check AMD SVM Mode or Intel VT-x in UEFI
+if setup cannot confirm virtualization.
+
+Setup installs Linux and tests two disposable guests in sequence. To test
+Linux alone use setup --check-linux. To build locally, use --linux-source
+with native options, a bootable generic runner image and patched Crosvm.
+
+Choose HCS for guarded networking and shared caching. Preview with
+setup --plan --windows hcs. Use an existing VM host or pass --hcs-image-dir
+with the protected factory folder containing disk.vhdx and manifest.json.
+
+Run .\bivouac.exe setup --help for flags and an unattended example.
+Enrollment, login startup and accepting jobs require separate approval.
 
 See https://github.com/GomerPiles/bivouac/blob/main/docs/operations.md#windows-host
 `
