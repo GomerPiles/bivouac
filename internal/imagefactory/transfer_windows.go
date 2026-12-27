@@ -14,34 +14,62 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// ImportPrepared relocates an administrator-staged factory output. The
-// manifest authenticates no publisher, so it needs the same ACL as the disk.
-// Never open the original output path recorded on the source machine.
-func ImportPrepared(ctx context.Context, source, images string) (string, error) {
+// InspectPrepared checks protected source metadata without copying the
+// disk. ImportPrepared verifies the disk contents during publication.
+func InspectPrepared(source string) (Manifest, error) {
+	m, f, err := openPrepared(source)
+	if err != nil {
+		return Manifest{}, err
+	}
+	return m, f.Close()
+}
+
+// The manifest authenticates no publisher, so it needs the same ACL as
+// the disk. Never open the output path recorded on the source machine.
+func openPrepared(source string) (Manifest, *os.File, error) {
+	if !localPath(source) {
+		return Manifest{}, nil, errors.New("use an absolute local factory image directory")
+	}
 	disk, manifest := filepath.Join(source, "disk.vhdx"), filepath.Join(source, "manifest.json")
-	for _, p := range []string{source, manifest, disk, images} {
+	for _, p := range []string{source, manifest, disk} {
 		if err := winhost.CheckProtected(p); err != nil {
-			return "", err
+			return Manifest{}, nil, err
 		}
 	}
 	f, err := openReadOnlyPinned(manifest)
 	if err != nil {
-		return "", err
+		return Manifest{}, nil, err
 	}
-	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 65536 {
-		return "", errors.New("invalid factory manifest file")
+		_ = f.Close()
+		return Manifest{}, nil, errors.New("invalid factory manifest file")
 	}
 	m, err := transferManifest(f)
 	if err != nil {
-		return "", err
+		_ = f.Close()
+		return Manifest{}, nil, err
 	}
 	size, err := diskSize(disk)
 	if err != nil || m.Size <= 0 || size != uint64(m.Size) {
-		return "", errors.New("factory disk size differs from manifest")
+		_ = f.Close()
+		return Manifest{}, nil, errors.New("factory disk size differs from manifest")
 	}
-	if _, err = admitSpace(images, "publication", size, 0, true); err != nil {
+	return m, f, nil
+}
+
+// ImportPrepared relocates an administrator-staged factory output.
+func ImportPrepared(ctx context.Context, source, images string) (string, error) {
+	if err := winhost.CheckProtected(images); err != nil {
+		return "", err
+	}
+	m, f, err := openPrepared(source)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	disk := filepath.Join(source, "disk.vhdx")
+	if _, err = admitSpace(images, "publication", uint64(m.Size), 0, true); err != nil { // #nosec G115 -- openPrepared requires a positive bounded disk size.
 		return "", err
 	}
 	final := filepath.Join(images, m.BuildID)

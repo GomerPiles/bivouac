@@ -17,7 +17,6 @@ import (
 	"github.com/GomerPiles/bivouac/internal/imagefactory"
 	"github.com/GomerPiles/bivouac/internal/setup"
 	"github.com/GomerPiles/bivouac/internal/vmhost"
-	"github.com/GomerPiles/bivouac/internal/winhost"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 )
@@ -64,7 +63,7 @@ func preparedWindowsImage(dir string, valid func(string) bool) (string, error) {
 			continue
 		}
 		if selected != "" {
-			return "", errors.New("multiple Windows images. Select one with a manual VM host configuration")
+			return "", windows.ERROR_MORE_DATA
 		}
 		selected = path
 	}
@@ -74,9 +73,9 @@ func preparedWindowsImage(dir string, valid func(string) bool) (string, error) {
 	return selected, nil
 }
 
-// No file or command paths come from the unelevated caller. Stage the exact
-// bytes we hashed, since the extracted download can change after verification.
-func installSetupHost(ctx context.Context, account string) error {
+// Only the read-only factory source may be selected by the caller. The
+// destination and service executable never come from the source manifest.
+func installSetupHost(ctx context.Context, account, source string) error {
 	installed, _, err := vmhost.ServiceState()
 	if err != nil || installed {
 		return errors.New("cannot establish that the VM host service is absent")
@@ -86,27 +85,6 @@ func installSetupHost(ctx context.Context, account string) error {
 		return err
 	}
 	dir := filepath.Join(base, "bivouac", "vmhost")
-	images := filepath.Join(dir, "images")
-	if err = winhost.CheckProtected(dir); err != nil {
-		return guestTaskExit(windows.ERROR_FILE_NOT_FOUND)
-	}
-	if err = vmhost.ProtectedRoot(images); err != nil {
-		return err
-	}
-	image, err := preparedWindowsImage(images, vmhost.SetupImage)
-	if errors.Is(err, os.ErrNotExist) {
-		source := filepath.Join(dir, "incoming")
-		if _, err = os.Lstat(source); errors.Is(err, os.ErrNotExist) {
-			return guestTaskExit(windows.ERROR_FILE_NOT_FOUND)
-		}
-		image, err = imagefactory.ImportPrepared(ctx, source, images)
-		if err != nil || !vmhost.SetupImage(image) {
-			return guestTaskExit(windows.ERROR_INVALID_DATA)
-		}
-	}
-	if err != nil {
-		return err
-	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -116,6 +94,10 @@ func installSetupHost(ctx context.Context, account string) error {
 		return err
 	}
 	sizing, err := setup.Size(hostinfo.Get())
+	if err != nil {
+		return err
+	}
+	image, err := installHCSImage(ctx, dir, source)
 	if err != nil {
 		return err
 	}
@@ -144,17 +126,19 @@ func installSetupHost(ctx context.Context, account string) error {
 }
 
 func (w wizard) ensureHost(ctx context.Context) (vmhost.Info, error) {
-	snapshot := func() (vmhost.Info, error) {
-		call, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		return vmhost.NewClient().Info(call)
-	}
-	if info, err := snapshot(); err == nil {
+	source := w.flags["hcs-image-dir"]
+	if info, err := hcsSnapshot(ctx); err == nil {
+		if source != "" {
+			return vmhost.Info{}, errors.New(existingHCSHelp)
+		}
 		return info, nil
 	}
 	installed, state, err := vmhost.ServiceState()
 	if err != nil {
 		return vmhost.Info{}, errors.New("cannot query VM host service permissions")
+	}
+	if installed && source != "" {
+		return vmhost.Info{}, errors.New(existingHCSHelp)
 	}
 	if installed && state != svc.Stopped {
 		return vmhost.Info{}, errors.New("the existing VM host is unavailable. Check its status and account permissions")
@@ -166,14 +150,23 @@ func (w wizard) ensureHost(ctx context.Context) (vmhost.Info, error) {
 		if bundledVMHostSHA256 == "" {
 			return vmhost.Info{}, errors.New("use the Windows download or install the VM host manually")
 		}
-		if _, err := fmt.Fprintln(w.out, "Setup uses one protected factory image under %ProgramFiles%\\bivouac\\vmhost\\images. If absent, it imports a trusted copy from the adjacent incoming folder."); err != nil {
+		if source == "" {
+			source, err = w.value("hcs-image-dir", "Trusted factory directory containing disk.vhdx and manifest.json, or auto for the protected images and incoming folders", "auto")
+			if err != nil {
+				return vmhost.Info{}, err
+			}
+			if source == "auto" {
+				source = ""
+			}
+		}
+		if err := previewHCSImage(w.out, source); err != nil {
 			return vmhost.Info{}, err
 		}
 		answer, err := w.confirm("", "Install and start the VM host service for this account?", false)
 		if err != nil || !answer {
 			return vmhost.Info{}, errors.New("setup requires a VM host")
 		}
-		if err = elevateSetup(ctx, installHost); err != nil {
+		if err = elevateWithImage(ctx, installHost, source); err != nil {
 			return vmhost.Info{}, err
 		}
 	} else {
@@ -187,5 +180,5 @@ func (w wizard) ensureHost(ctx context.Context) (vmhost.Info, error) {
 	if err = vmhost.StartService(start); err != nil {
 		return vmhost.Info{}, err
 	}
-	return snapshot()
+	return hcsSnapshot(ctx)
 }

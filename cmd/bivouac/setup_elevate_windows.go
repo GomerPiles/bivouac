@@ -76,7 +76,7 @@ func setupAdmin(ctx context.Context, args []string) error {
 			return guestTaskExit(windows.ERROR_SUCCESS_REBOOT_REQUIRED)
 		}
 		return nil
-	case len(args) == 2 && args[0] == installHost:
+	case (len(args) == 2 || len(args) == 3) && args[0] == installHost:
 		user, err := windows.GetCurrentProcessToken().GetTokenUser()
 		if err != nil {
 			return err
@@ -86,7 +86,14 @@ func setupAdmin(ctx context.Context, args []string) error {
 		if user.User.Sid.String() != args[1] {
 			return guestTaskExit(windows.ERROR_INVALID_ACCOUNT_NAME)
 		}
-		return installSetupHost(ctx, user.User.Sid.String())
+		var source string
+		if len(args) == 3 {
+			source = args[2]
+			if source == "" {
+				return errUsage
+			}
+		}
+		return installSetupHost(ctx, user.User.Sid.String(), source)
 	default:
 		return errUsage
 	}
@@ -106,6 +113,10 @@ type shellExecuteInfo struct {
 }
 
 func elevateSetup(ctx context.Context, operation string) error {
+	return elevateWithImage(ctx, operation, "")
+}
+
+func elevateWithImage(ctx context.Context, operation, source string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -117,7 +128,13 @@ func elevateSetup(ctx context.Context, operation string) error {
 			return err
 		}
 		args = append(args, user.User.Sid.String())
+		if source != "" {
+			args = append(args, source)
+		}
 	case repairWindows, repairSandbox:
+		if source != "" {
+			return errUsage
+		}
 	default:
 		return errUsage
 	}
@@ -169,7 +186,11 @@ func elevateSetup(ctx context.Context, operation string) error {
 	case uint32(windows.ERROR_INVALID_ACCOUNT_NAME):
 		return errors.New("approve setup using the same Windows account, or have an administrator install the VM host manually")
 	case uint32(windows.ERROR_FILE_NOT_FOUND):
-		return errors.New("no compatible protected Windows image found. Stage a trusted factory disk.vhdx and manifest.json together under %ProgramFiles%\\bivouac\\vmhost\\incoming")
+		return errors.New(hcsImageHelp)
+	case uint32(windows.ERROR_MORE_DATA):
+		return errors.New("multiple compatible Windows images. Select a protected build directory with --hcs-image-dir")
+	case uint32(windows.ERROR_BAD_FORMAT):
+		return errors.New("cannot validate the Windows image. Check administrator protection, disk.vhdx and the matching factory manifest.json")
 	case uint32(windows.ERROR_INVALID_DATA):
 		return errors.New("failed to import Windows image. Check protected permissions, factory manifest, disk integrity and space for a second copy")
 	default:
