@@ -208,6 +208,15 @@ func assignedJobs(n int) *github.Message {
 }
 
 func TestSharedWindowsHostSlot(t *testing.T) {
+	for _, windows := range []config.Provider{
+		{Type: "hcs", ScaleSet: "bivouac-windows", HCS: &config.HCS{Image: "fixture", CPU: 2, MemoryGB: 4}},
+		{Type: "winsandbox", ScaleSet: "bivouac-windows", WinSandbox: &config.WinSandbox{MemoryGB: 4}},
+	} {
+		t.Run(windows.Type, func(t *testing.T) { testSharedWindowsHostSlot(t, windows) })
+	}
+}
+
+func testSharedWindowsHostSlot(t *testing.T, windows config.Provider) {
 	for _, first := range []string{"windows", "linux", "startup-sweeps"} {
 		t.Run(first, func(t *testing.T) {
 			sweep := first == "startup-sweeps"
@@ -215,7 +224,7 @@ func TestSharedWindowsHostSlot(t *testing.T) {
 				c.Budget.MaxInstances = 1
 				c.Budget.IdleTimeout.Duration = time.Minute
 				c.Providers = map[string]config.Provider{
-					"windows": {Type: "hcs", ScaleSet: "bivouac-windows", HCS: &config.HCS{Image: "fixture", CPU: 2, MemoryGB: 4}},
+					"windows": windows,
 					"linux":   {Type: "crosvm", ScaleSet: "bivouac-linux", Crosvm: &config.Crosvm{BaselineName: "fixture", CPU: 2, MemoryGB: 4}},
 				}
 			}, sweep)
@@ -259,12 +268,21 @@ func TestSharedWindowsHostSlot(t *testing.T) {
 			fp := guests[inst.Provider]
 			fp.MarkReady(inst.Name)
 			h.eventually("listening", func() bool { return h.instanceNamed(state.PhaseListening) != nil })
-			h.gh.PushTo(set, &github.Message{MessageID: 2, JobStartedMessages: []*scaleset.JobStarted{github.JobStarted(1, inst.Name)}, Statistics: &github.Statistics{TotalAssignedJobs: 1, TotalRunningJobs: 1}})
+			// Sandbox reports running without a job ID. GitHub may bind the
+			// identity later, but the guest already occupies the shared slot.
 			fp.MarkJobRunning(inst.Name)
-			h.eventually("running", func() bool { return h.instanceNamed(state.PhaseRunning) != nil })
+			h.eventually("running before GitHub reports the job", func() bool {
+				i, ok := h.store.Get(inst.ID)
+				return ok && i.Phase == state.PhaseRunning && i.Job == nil && !waitingSweep(i)
+			})
 			if len(h.m.activeFor(other)) != 0 || len(guests[other].CallLog()) != 0 {
 				t.Fatalf("second provider launched while busy: %v", guests[other].CallLog())
 			}
+			h.gh.PushTo(set, &github.Message{MessageID: 2, JobStartedMessages: []*scaleset.JobStarted{github.JobStarted(1, inst.Name)}, Statistics: &github.Statistics{TotalAssignedJobs: 1, TotalRunningJobs: 1}})
+			h.eventually("GitHub job bound", func() bool {
+				i, ok := h.store.Get(inst.ID)
+				return ok && i.Job != nil && i.Job.RequestID == 1
+			})
 			h.gh.PushTo(set, &github.Message{MessageID: 3, JobCompletedMessages: []*scaleset.JobCompleted{github.JobCompleted(1, inst.Name, "succeeded")}, Statistics: &github.Statistics{}})
 			fp.ExitRunner(inst.Name, 0)
 			// The waiting session receives no more messages.
