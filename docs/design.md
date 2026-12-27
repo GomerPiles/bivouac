@@ -880,9 +880,11 @@ excluded from diagnostics. TLS identities rotate on daemon restart.
 The shared Node preload rewrites successful Actions v2 lookups to host leases.
 GitHub retains authentication, key matching, versions and metadata. Every
 read, including a hit, uses a fresh signed URL validated by upstream HEAD.
-Object identity excludes URL credentials. A failed lease or transfer sends
-retries upstream with ranges preserved and private trust and authorization
-removed. See `internal/cache/service.go` and `internal/cache/actions-preload.cjs`.
+Object identity excludes URL credentials. A transport failure before response
+headers allows one local SDK retry per lease. Repeated failure, rejection or
+an interrupted body sends retries upstream with ranges preserved and private
+trust and authorization removed. See `internal/cache/service.go`
+and `internal/cache/actions-preload.cjs`.
 
 ### Release proxy
 

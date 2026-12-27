@@ -170,7 +170,7 @@ https.request = function(input, options, callback) {
   // Report a download's fallback once, when its first direct request starts.
   if (download && download.direct && !download.reported) {
     download.reported = true;
-    report('lease', 'read');
+    report('lease', download.direct);
   }
   const relayed = relay && !relay.direct;
   const cached = download && !download.direct;
@@ -190,6 +190,18 @@ https.request = function(input, options, callback) {
       opts.headers.Authorization = auth;
     }
   }
+  // A single reset before headers used to send every range upstream. Give
+  // the SDK's next attempt a fresh local socket. Concurrent requests already
+  // in flight belong to the first attempt and cannot spend its retry.
+  const retry = cached && download.retry;
+  if (retry) {
+    opts.agent = false;
+    if (!download.retryReported) {
+      download.retryReported = true;
+      report('retry', retry);
+    }
+  }
+  let responded = false;
   const cacheService = host.endsWith('.actions.githubusercontent.com');
   const cacheLookup = cacheService && path === servicePath + 'GetCacheEntryDownloadURL';
   const cacheCreate = cacheService && config.store_uploads === true && path === servicePath + 'CreateCacheEntry';
@@ -198,12 +210,13 @@ https.request = function(input, options, callback) {
     if (cacheCreate) inspect(response, ['signed_upload_url', 'signedUploadUrl'], '/upload', (source, url) => remember(relays, '/upload/', source, url));
     if (relayed && response.statusCode === 503 && response.headers['x-bivouac-relay'] === 'unavailable') relay.direct = true;
     if (cached) {
-      const failed = () => { download.direct = true; };
+      responded = true;
+      const failed = () => { download.direct ||= 'read_body'; };
       response.prependOnceListener('error', failed);
       response.prependOnceListener('aborted', failed);
       response.prependOnceListener('close', () => { if (!response.complete) failed(); });
       if (response.statusCode >= 400) {
-        failed();
+        download.direct ||= 'read_status';
         // A private lease rejection must remain retryable by the storage SDK.
         // The retry receives the public source's own status and normal trust.
         response.statusCode = 503;
@@ -212,6 +225,13 @@ https.request = function(input, options, callback) {
   };
   const request = original.call(https, opts, cb ? response => { observe(response); cb(response); } : undefined);
   if (!cb && (cacheLookup || cacheCreate || relayed || cached)) request.prependOnceListener('response', observe);
-  if (relayed || cached) request.prependListener('error', () => { mapping.direct = true; });
+  if (relayed) request.prependListener('error', () => { relay.direct = true; });
+  if (cached) request.prependOnceListener('error', error => {
+    if (responded || download.direct) return;
+    const reason = error.code === 'ECONNRESET' ? 'read_reset' :
+      error.code === 'ETIMEDOUT' ? 'read_timeout' : 'read';
+    if (retry) download.direct = reason;
+    else download.retry ||= reason;
+  });
   return request;
 };

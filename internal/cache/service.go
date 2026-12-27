@@ -19,7 +19,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -650,13 +649,21 @@ func (s *Service) createLease(w http.ResponseWriter, r *http.Request) {
 	}{g.url + "/object/" + id})
 }
 
-// guestFallback counts an archive the guest fetches from GitHub instead: its
-// claim timed out, lost its connection, was refused, got an unusable success
-// or one the preload could not map (table full or invalid), or it retried a
-// failed local read directly. The guest reports each download once, in its
-// own counter; the host's refusal and expiry lines are logs only. Only fixed kinds
-// and reasons are accepted, from an authenticated grant, bounded per grant.
-// Reports are best effort: an outage or the bound can drop them.
+func validGuestReport(kind, reason string) bool {
+	switch reason {
+	case "read_reset", "read_timeout", "read":
+		return kind == "retry" || kind == "lease"
+	case "read_body", "read_status":
+		return kind == "lease"
+	case "timeout", "transport", "response", "unmapped", "refused":
+		return kind == "lease" || kind == "upload"
+	}
+	return false
+}
+
+// Only the guest knows whether it switched upstream. Count its lease
+// bypass once, keeping local retries and host refusals out of that total.
+// Authenticated reports share a fixed per-grant budget.
 func (s *Service) guestFallback(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	s.mu.Lock()
@@ -672,7 +679,7 @@ func (s *Service) guestFallback(w http.ResponseWriter, r *http.Request) {
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&body) != nil || (body.Kind != "lease" && body.Kind != "upload") || !slices.Contains([]string{"timeout", "transport", "response", "unmapped", "refused", "read"}, body.Reason) {
+	if decoder.Decode(&body) != nil || !validGuestReport(body.Kind, body.Reason) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
@@ -698,9 +705,12 @@ func (s *Service) guestFallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "report limit", http.StatusTooManyRequests)
 		return
 	}
-	if body.Kind == "lease" {
+	switch body.Kind {
+	case "retry":
+		s.log.Info("cache lease retried locally", "guest", g.name, "reason", body.Reason)
+	case "lease":
 		s.log.Warn("cache lease bypassed by guest", "guest", g.name, "reason", body.Reason)
-	} else {
+	case "upload":
 		// Counted only in logs: the upload may already be counted as relayed.
 		s.log.Warn("cache upload claim bypassed by guest", "guest", g.name, "reason", body.Reason)
 	}

@@ -46,16 +46,16 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 	// reports a bypass, as it does when local reads fail. unreported also
 	// stalls the report, which must neither delay the download nor keep Node
 	// alive.
-	for _, mode := range []string{"cached", "refused", "partial", "expired", "slow", "stalled", "unreported"} {
+	for _, mode := range []string{"cached", "reset-once", "refused", "partial", "expired", "slow", "stalled", "unreported"} {
 		for _, method := range []string{"GET", "get"} {
 			t.Run(mode+"_"+method, func(t *testing.T) {
 				payload := make([]byte, 65536)
 				for i := range payload {
 					payload[i] = byte(i % 251)
 				}
-				var upstreamGets, localGets, reports atomic.Int32
-				received := make(chan struct{}, 1)
-				wantReason := map[string]string{"stalled": "timeout", "unreported": "timeout", "refused": "read", "partial": "read", "expired": "read"}[mode]
+				var upstreamGets, localGets, reports, retries atomic.Int32
+				received := make(chan struct{}, 2)
+				wantReason := map[string]string{"stalled": "timeout", "unreported": "timeout", "refused": "read_reset", "partial": "read_body", "expired": "read_status"}[mode]
 				serve := func(w http.ResponseWriter, r *http.Request, partial bool) {
 					offset, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(r.Header.Get("Range"), "bytes="), "-"))
 					if err != nil || offset < 0 || offset >= len(payload) {
@@ -129,10 +129,16 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 						_ = json.NewEncoder(w).Encode(map[string]string{"url": localURL + "/object/fixture"})
 					case "/fallback":
 						var report map[string]string
-						if r.Header.Get("Authorization") != "Bearer guest-only" || json.NewDecoder(r.Body).Decode(&report) != nil || report["kind"] != "lease" || report["reason"] != wantReason || len(report) != 2 {
-							t.Error("fallback report changed", report)
+						switch {
+						case r.Header.Get("Authorization") != "Bearer guest-only" || json.NewDecoder(r.Body).Decode(&report) != nil || len(report) != 2:
+							t.Error("invalid guest report")
+						case report["kind"] == "retry" && report["reason"] == "read_reset":
+							retries.Add(1)
+						case report["kind"] == "lease" && report["reason"] == wantReason:
+							reports.Add(1)
+						default:
+							t.Error("unexpected guest report")
 						}
-						reports.Add(1)
 						select {
 						case received <- struct{}{}:
 						default:
@@ -155,14 +161,14 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 						}
 						w.WriteHeader(http.StatusNoContent)
 					case "/object/fixture":
-						localGets.Add(1)
-						switch mode {
-						case "refused":
+						attempt := localGets.Add(1)
+						switch {
+						case mode == "refused" || mode == "reset-once" && attempt == 1:
 							conn, _, err := w.(http.Hijacker).Hijack()
 							if err == nil {
 								_ = conn.Close()
 							}
-						case "expired":
+						case mode == "expired":
 							w.WriteHeader(403)
 						default:
 							serve(w, r, mode == "partial")
@@ -213,10 +219,15 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 					expected = 0
 				case "stalled", "unreported":
 					expectedLocal, expectedReports = 0, 1
-				case "refused", "partial", "expired":
+				case "reset-once":
+					expectedLocal, expected = 2, 0
+				case "refused":
+					expectedLocal, expectedReports = 2, 1
+				case "partial", "expired":
 					expectedReports = 1
 				}
-				if expectedReports > 0 {
+				expectedRetries := max(expectedLocal-1, 0)
+				for range expectedReports + expectedRetries {
 					select {
 					case <-received:
 					case <-ctx.Done():
@@ -235,9 +246,9 @@ func TestPreloadDownloadRetriesRecoverPublicSource(t *testing.T) {
 					t.Fatalf("download retry did not recover intact bytes: deadline=%t local_requests=%d upstream_requests=%d", ctx.Err() != nil, localGets.Load(), upstreamGets.Load())
 				}
 				if localGets.Load() != expectedLocal {
-					t.Fatal("failed local lease was retried instead of its source")
+					t.Fatalf("local requests = %d, want %d", localGets.Load(), expectedLocal)
 				}
-				if reports.Load() != expectedReports {
+				if retries.Load() != expectedRetries || reports.Load() != expectedReports {
 					t.Fatal("guest fallback report count changed", reports.Load())
 				}
 				if upstreamGets.Load() != expected {

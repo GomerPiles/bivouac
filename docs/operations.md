@@ -465,7 +465,10 @@ A restore without a `cache object served` line probably went straight to
 GitHub. Clues: `cache lease unavailable` (host refusal, with `reason` and
 `elapsed_ms`), `cache lease abandoned by guest` (with `stage` and
 `elapsed_ms`), `cache lease expired before read`, and `cache lease bypassed by
-guest` (the guest's report, with `reason`). Guest reports count as archive
+guest` (the guest's report, with `reason`). `cache lease retried locally`
+records a new attempt after a reset (`read_reset`), timeout (`read_timeout`)
+or other request error (`read`). Rejected responses (`read_status`) and
+interrupted bodies (`read_body`) bypass immediately. Only bypasses count as archive
 `guest_fallbacks`, apart from host `bypasses` (failed fills redirected); one
 event both sides saw appears in each. Reports can be lost during an outage or
 after 64 per guest. `cache lease slow` marks a lease claim over a second, before
