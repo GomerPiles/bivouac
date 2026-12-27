@@ -166,6 +166,12 @@ func RunGuest(ctx context.Context, mode string, out io.Writer) error {
 		}
 		return guestPreflight(ctx, cfg, out)
 	}
+	if mode == "sandbox-hook" || mode == "sandbox-hook-completed" {
+		if err := sandboxDesktop(); err != nil {
+			return err
+		}
+		return guestHook(ctx, mode == "sandbox-hook-completed", sandboxRunnerDir, out)
+	}
 	cfg, err := loadGuestConfig()
 	if err != nil {
 		return err
@@ -220,29 +226,34 @@ func RunGuest(ctx context.Context, mode string, out io.Writer) error {
 			return err
 		}
 		return json.NewEncoder(out).Encode(status)
-	case "hook":
-		runID, err := strconv.ParseInt(os.Getenv("GITHUB_RUN_ID"), 10, 64)
-		if err != nil || runID < 1 {
-			return errors.New("invalid job identity")
-		}
-		repo, name := os.Getenv("GITHUB_REPOSITORY"), os.Getenv("GITHUB_JOB")
-		if len(repo) > 256 || len(name) > 256 || strings.ContainsAny(repo+name, "\r\n\x00") {
-			return errors.New("invalid bounded job identity")
-		}
-		if err := writeGuestJSON("job.json", provider.RunnerJob{RunID: runID, Repository: repo, Name: name}); err != nil {
-			return err
-		}
-		perf.PrintStart(out, cfg.RunnerDir)
-		return nil
-	case "hook-completed":
-		perf.PrintEnd(ctx, out, guestBase)
-		cache.PrintGuestSummary(ctx, out, guestBase)
-		return nil
+	case "hook", "hook-completed":
+		return guestHook(ctx, mode == "hook-completed", cfg.RunnerDir, out)
 	case "diagnostics":
 		return guestDiagnostics(cfg, out)
 	default:
 		return errors.New("unknown fixed Windows guest operation")
 	}
+}
+
+func guestHook(ctx context.Context, completed bool, runnerDir string, out io.Writer) error {
+	if completed {
+		perf.PrintEnd(ctx, out, guestBase)
+		cache.PrintGuestSummary(ctx, out, guestBase)
+		return nil
+	}
+	runID, err := strconv.ParseInt(os.Getenv("GITHUB_RUN_ID"), 10, 64)
+	if err != nil || runID < 1 {
+		return errors.New("invalid job identity")
+	}
+	repo, name := os.Getenv("GITHUB_REPOSITORY"), os.Getenv("GITHUB_JOB")
+	if len(repo) > 256 || len(name) > 256 || strings.ContainsAny(repo+name, "\r\n\x00") {
+		return errors.New("invalid bounded job identity")
+	}
+	if err := writeGuestJSON("job.json", provider.RunnerJob{RunID: runID, Repository: repo, Name: name}); err != nil {
+		return err
+	}
+	perf.PrintStart(out, runnerDir)
+	return nil
 }
 func interactiveDesktop() (uint32, string, error) {
 	var session uint32
@@ -380,6 +391,8 @@ func (w *guestLog) Write(data []byte) (int, error) {
 type listenerOptions struct {
 	base            string
 	desktop, cancel func() error
+	sandboxJIT      []byte
+	versionOnly     bool
 }
 
 func guestListener(ctx context.Context, cfg Config, options listenerOptions) error {
@@ -410,26 +423,32 @@ func guestListener(ctx context.Context, cfg Config, options listenerOptions) err
 	if err := guard.Close(); err != nil {
 		return err
 	}
-	jit, err := readGuestFile(filepath.Join(base, "jit"), 128<<10)
-	if err != nil {
-		return err
-	}
-	defer clear(jit)
-	if len(jit) == 0 {
-		return errors.New("empty guest JIT configuration")
-	}
-	if err := os.Remove(filepath.Join(base, "jit")); err != nil {
-		return err
+	started, completed := jobHook, jobCompletedHook
+	jit := options.sandboxJIT
+	if jit == nil {
+		jit, err = readGuestFile(filepath.Join(base, "jit"), 128<<10)
+		if err != nil {
+			return err
+		}
+		defer clear(jit)
+		if len(jit) == 0 {
+			return errors.New("empty guest JIT configuration")
+		}
+		if err := os.Remove(filepath.Join(base, "jit")); err != nil {
+			return err
+		}
+	} else {
+		started, completed = sandboxJobHook, sandboxCompletedHook
 	}
 	path, err := rebuiltPath()
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(base, jobHookName), []byte(jobHook), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(base, jobHookName), []byte(started), 0o600); err != nil {
 		return err
 	}
 	completedHook := filepath.Join(base, "job-completed.ps1")
-	if err := os.WriteFile(completedHook, []byte(jobCompletedHook), 0o600); err != nil {
+	if err := os.WriteFile(completedHook, []byte(completed), 0o600); err != nil {
 		completedHook = ""
 	}
 	output, err := os.OpenFile(filepath.Join(base, "runner.log"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -441,7 +460,11 @@ func guestListener(ctx context.Context, cfg Config, options listenerOptions) err
 	defer func() { _ = sink.Close() }()
 	log := &guestLog{sink: sink}
 	binary := filepath.Join(cfg.RunnerDir, "bin", "Runner.Listener.exe")
-	cmd := exec.Command(binary, "run")
+	action := "run"
+	if options.versionOnly {
+		action = "--version"
+	}
+	cmd := exec.Command(binary, action)
 	cmd.Dir = cfg.RunnerDir
 	inheritedPolicy := false
 	for _, value := range os.Environ() {
@@ -454,7 +477,10 @@ func guestListener(ctx context.Context, cfg Config, options listenerOptions) err
 	if policy := runnerExecutionPolicy(inheritedPolicy, configuredExecutionPolicy()); policy != "" {
 		cmd.Env = append(cmd.Env, executionPolicyVariable+"="+policy)
 	}
-	cmd.Env = append(cmd.Env, "PATH="+path, "ACTIONS_RUNNER_INPUT_JITCONFIG="+string(jit), "ACTIONS_RUNNER_HOOK_JOB_STARTED="+filepath.Join(base, jobHookName))
+	cmd.Env = append(cmd.Env, "PATH="+path, "ACTIONS_RUNNER_HOOK_JOB_STARTED="+filepath.Join(base, jobHookName))
+	if !options.versionOnly {
+		cmd.Env = append(cmd.Env, "ACTIONS_RUNNER_INPUT_JITCONFIG="+string(jit))
+	}
 	if completedHook != "" {
 		cmd.Env = append(cmd.Env, "ACTIONS_RUNNER_HOOK_JOB_COMPLETED="+completedHook)
 	}
@@ -474,6 +500,7 @@ func guestListener(ctx context.Context, cfg Config, options listenerOptions) err
 		return errors.New("official guest runner could not start")
 	}
 	cmd.Env = nil
+	clear(jit)
 	if cmd.Process.Pid < 1 || uint64(cmd.Process.Pid) > 0xffffffff {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
@@ -492,7 +519,12 @@ func guestListener(ctx context.Context, cfg Config, options listenerOptions) err
 	}
 	stopPerformance := perf.StartRecorder(ctx, base, cfg.RunnerDir)
 	defer stopPerformance()
-	waitErr := cmd.Wait()
+	var waitErr error
+	if options.sandboxJIT != nil {
+		waitErr = waitSandbox(ctx, root, cmd, cfg)
+	} else {
+		waitErr = cmd.Wait()
+	}
 	code := 0
 	if waitErr != nil {
 		code = cmd.ProcessState.ExitCode()
@@ -502,7 +534,11 @@ func guestListener(ctx context.Context, cfg Config, options listenerOptions) err
 	}{code})
 }
 func guestRunnerStatus(cfg Config) (provider.RunnerStatus, error) {
-	data, err := readGuestFile(filepath.Join(guestBase, "runner.exit"), 4096)
+	return readRunnerStatus(guestBase, func() (listenerIdentity, bool, error) { return recordedListener(cfg) })
+}
+
+func readRunnerStatus(base string, listener func() (listenerIdentity, bool, error)) (provider.RunnerStatus, error) {
+	data, err := readGuestFile(filepath.Join(base, "runner.exit"), 4096)
 	if err == nil {
 		var exit struct {
 			Code int `json:"code"`
@@ -515,7 +551,7 @@ func guestRunnerStatus(cfg Config) (provider.RunnerStatus, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return provider.RunnerStatus{}, err
 	}
-	_, live, err := recordedListener(cfg)
+	_, live, err := listener()
 	if err != nil {
 		return provider.RunnerStatus{}, err
 	}
@@ -523,14 +559,14 @@ func guestRunnerStatus(cfg Config) (provider.RunnerStatus, error) {
 		return provider.RunnerStatus{State: provider.RunnerAbsent}, nil
 	}
 	status := provider.RunnerStatus{State: provider.RunnerStarting}
-	data, err = readGuestFile(filepath.Join(guestBase, "runner.log"), 8<<20)
+	data, err = readGuestFile(filepath.Join(base, "runner.log"), 8<<20)
 	if err != nil {
 		return status, err
 	}
 	if strings.Contains(string(data), "Listening for Jobs") {
 		status.State = provider.RunnerListening
 	}
-	data, err = readGuestFile(filepath.Join(guestBase, "job.json"), 4096)
+	data, err = readGuestFile(filepath.Join(base, "job.json"), 4096)
 	if err == nil {
 		var job provider.RunnerJob
 		if json.Unmarshal(data, &job) != nil || job.RunID < 1 {
@@ -547,6 +583,13 @@ func guestCancel(cfg Config) error {
 	if _, _, err := interactiveDesktop(); err != nil {
 		return err
 	}
+	if err := signalListener(cfg); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(guestBase, "cancelled"), []byte("requested"), 0o600)
+}
+
+func signalListener(cfg Config) error {
 	identity, live, err := recordedListener(cfg)
 	if err != nil {
 		return err
@@ -571,7 +614,7 @@ func guestCancel(cfg Config) error {
 			}
 		}
 	}
-	return os.WriteFile(filepath.Join(guestBase, "cancelled"), []byte("requested"), 0o600)
+	return nil
 }
 func guestDiagnostics(cfg Config, out io.Writer) error {
 	// The archive is untrusted at the host boundary and is validated/redacted

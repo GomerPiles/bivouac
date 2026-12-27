@@ -1,5 +1,5 @@
 // Package wsb drives the Windows Sandbox CLI (wsb.exe) as the ordinary user
-// through command.Runner argument arrays. It generates and validates the
+// through argument arrays. It generates and validates the
 // sandbox configuration, parses wsb's --raw JSON strictly, and classifies
 // failures without exposing subprocess output, configuration or guest command
 // lines in errors.
@@ -69,6 +69,9 @@ func New(commands command.Runner) (*Client, error) {
 	if err != nil || !filepath.IsAbs(binary) {
 		return nil, ErrUnavailable
 	}
+	if elevated() {
+		return nil, errors.New("run Windows Sandbox from a non-elevated Windows session")
+	}
 	return &Client{Binary: binary, Commands: commands}, nil
 }
 
@@ -128,6 +131,22 @@ func (c *Client) Start(ctx context.Context, id string, config Config) error {
 	}
 	if started != id {
 		return &MismatchError{Started: started}
+	}
+	return nil
+}
+
+// Connect creates the interactive desktop. Leave all streams on NUL because
+// the desktop inherits them and outlives the CLI that launched it.
+func (c *Client) Connect(ctx context.Context, id string) error {
+	id, err := normalizeID(id)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, c.Binary, "connect", "--id", id, "--raw")
+	if cmd.Run() != nil {
+		return errors.New("wsb connect failed. Use an interactive Windows session")
 	}
 	return nil
 }

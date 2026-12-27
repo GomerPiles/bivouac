@@ -201,7 +201,7 @@ func guestPrepare(ctx context.Context, out io.Writer) error {
 		if err := VerifyArchive(archive, cfg.ArchiveSHA256); err != nil {
 			return err
 		}
-		if err := extractRunner(ctx, archive, cfg.RunnerDir); err != nil {
+		if err := ExtractRunner(ctx, archive, cfg.RunnerDir); err != nil {
 			return err
 		}
 		if err := root.Remove("bivouac-runner.zip"); err != nil {
