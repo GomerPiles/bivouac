@@ -16,7 +16,7 @@ func Preflight() []Check {
 	ssh, scp, err := winhost.OpenSSH()
 	drivers, gpuErr := driverimage.Discover()
 	return []Check{
-		hypervisorCheck(hypervisorPresent(), windows.IsProcessorFeaturePresent(windows.PF_VIRT_FIRMWARE_ENABLED)),
+		hypervisorCheck(platformStatus(), cpuHypervisorPresent(), windows.IsProcessorFeaturePresent(windows.PF_VIRT_FIRMWARE_ENABLED)),
 		serviceCheck("vmcompute"),
 		serviceCheck("hns"),
 		sshCheck(err == nil && regularFile(ssh) && regularFile(scp)),
@@ -25,29 +25,53 @@ func Preflight() []Check {
 	}
 }
 
-func hypervisorPresent() bool {
+type whpStatus uint8
+
+const (
+	whpUnavailable whpStatus = iota
+	whpInactive
+	whpActive
+)
+
+func platformStatus() whpStatus {
 	proc := windows.NewLazySystemDLL("WinHvPlatform.dll").NewProc("WHvGetCapability")
 	if proc.Find() != nil {
-		return false
+		return whpUnavailable
 	}
 	const hypervisorPresentCode = 0
 	var capability uint64
 	var written uint32
 	// #nosec G103 -- WHvCapabilityCodeHypervisorPresent returns a BOOL in the capability union.
 	hr, _, _ := proc.Call(hypervisorPresentCode, uintptr(unsafe.Pointer(&capability)), unsafe.Sizeof(capability), uintptr(unsafe.Pointer(&written)))
-	return hr == 0 && written >= 4 && capability != 0
+	if hr != 0 || written < 4 {
+		return whpUnavailable
+	}
+	if capability == 0 {
+		return whpInactive
+	}
+	return whpActive
 }
 
-func hypervisorCheck(present, firmware bool) Check {
+func hypervisorCheck(platform whpStatus, detected, firmware bool) Check {
 	const name = "Hypervisor"
-	if present {
+	if platform == whpActive {
 		return Check{Name: name, Detail: "Windows Hypervisor Platform reports an active hypervisor"}
 	}
-	detail := "Hyper-V and Windows Hypervisor Platform"
-	if !firmware {
-		detail = "CPU virtualization in firmware, " + detail
+	// PF_VIRT_FIRMWARE_ENABLED also depends on OS visibility. A running
+	// hypervisor can hide the CPU feature even with virtualization enabled.
+	if !detected && !firmware {
+		return Check{Name: name, Blocked: true, manual: true, Detail: "cannot confirm CPU virtualization in Windows. Check BIOS/UEFI via Settings > System > Recovery > Advanced startup > Restart now, then Troubleshoot > Advanced options > UEFI Firmware Settings > Restart. Enable AMD SVM Mode or Intel VT-x if disabled, save and rerun bivouac setup"}
 	}
-	return Check{Name: name, Detail: "cannot confirm an active hypervisor. Check " + detail + " and restart after changes", Blocked: true, repair: enableVirtualization}
+	detail := "firmware virtualization available. "
+	if detected {
+		detail = "hypervisor detected. "
+	}
+	if platform == whpInactive {
+		detail += "Windows Hypervisor Platform reports no active Windows hypervisor. Check Hyper-V and restart"
+	} else {
+		detail += "Windows Hypervisor Platform API unavailable. Check the Windows feature and restart"
+	}
+	return Check{Name: name, Detail: detail, Blocked: true, repair: enableVirtualization}
 }
 
 func serviceCheck(name string) Check {

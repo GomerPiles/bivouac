@@ -26,6 +26,9 @@ func SandboxCheck(available bool) Check {
 
 // Repairs lists only changes setup can make. Leave firmware and driver changes to the owner.
 func Repairs(checks []Check) []string {
+	if ManualPrerequisite(checks) != nil {
+		return nil
+	}
 	var steps []string
 	for _, step := range []string{installOpenSSH, enableVirtualization, enableSandbox, "Start hns", "Start vmcompute"} {
 		for _, check := range checks {
@@ -50,6 +53,9 @@ type commandRunner func(ctx context.Context, exe string, args ...string) (int, e
 
 func repair(ctx context.Context, inspect func() []Check, run commandRunner, sandbox bool) (bool, error) {
 	checks := inspect()
+	if err := ManualPrerequisite(checks); err != nil {
+		return false, err
+	}
 	// Only the ordinary account may execute its per-user wsb.exe alias.
 	// The approved child enables the feature and leaves CLI verification to the parent.
 	if sandbox {
@@ -99,7 +105,11 @@ func repair(ctx context.Context, inspect func() []Check, run commandRunner, sand
 			return false, fmt.Errorf("%s failed with Windows exit code %d", step, code)
 		}
 	}
-	if steps := Repairs(inspect()); len(steps) > 0 {
+	checks = inspect()
+	if err := ManualPrerequisite(checks); err != nil {
+		return false, err
+	}
+	if steps := Repairs(checks); len(steps) > 0 {
 		return false, fmt.Errorf("prerequisite still pending after repair: %s. Check Windows features and restart if needed", steps[0])
 	}
 	return false, nil

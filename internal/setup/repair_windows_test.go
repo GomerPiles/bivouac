@@ -12,7 +12,7 @@ import (
 
 func TestRepairPlan(t *testing.T) {
 	checks := []Check{
-		hypervisorCheck(false, true),
+		hypervisorCheck(whpInactive, false, true),
 		describeService("vmcompute", 0, windows.ERROR_SERVICE_DOES_NOT_EXIST),
 		describeService("hns", 0, windows.ERROR_ACCESS_DENIED),
 		sshCheck(false),
@@ -42,6 +42,44 @@ func TestRepairPlan(t *testing.T) {
 		!slices.Contains(commands[1], "/FeatureName:Microsoft-Hyper-V") ||
 		!slices.Contains(commands[1], "/FeatureName:HypervisorPlatform") {
 		t.Fatalf("wrong components %v", commands)
+	}
+}
+
+func TestFirmwareBlockPrecedesAllRepairs(t *testing.T) {
+	for _, platform := range []whpStatus{whpInactive, whpUnavailable} {
+		checks := []Check{
+			sshCheck(false),
+			hypervisorCheck(platform, false, false),
+			describeService("vmcompute", 0, windows.ERROR_SERVICE_DOES_NOT_EXIST),
+			SandboxCheck(false),
+		}
+		err := ManualPrerequisite(checks)
+		if err == nil || !strings.Contains(err.Error(), "SVM") || !strings.Contains(err.Error(), "VT-x") || !strings.Contains(err.Error(), "UEFI") {
+			t.Fatalf("missing firmware guidance: %v", err)
+		}
+		if steps := Repairs(checks); len(steps) != 0 {
+			t.Fatalf("unexpected repairs: %v", steps)
+		}
+		run := func(context.Context, string, ...string) (int, error) {
+			t.Fatal("ran an elevated command despite missing virtualization")
+			return 0, nil
+		}
+		if reboot, err := repair(t.Context(), func() []Check { return checks }, run, true); reboot || err == nil {
+			t.Fatalf("firmware block ignored: reboot=%t err=%v", reboot, err)
+		}
+	}
+}
+
+func TestHypervisorOverridesMissingFirmwareSignal(t *testing.T) {
+	for _, platform := range []whpStatus{whpInactive, whpUnavailable, whpActive} {
+		check := hypervisorCheck(platform, true, false)
+		checks := []Check{check}
+		if ManualPrerequisite(checks) != nil || strings.Contains(check.Detail, "BIOS") {
+			t.Fatalf("misdiagnosed firmware: %v", check)
+		}
+		if wantRepair := platform != whpActive; wantRepair != slices.Contains(Repairs(checks), enableVirtualization) {
+			t.Fatalf("unexpected platform repair plan: %v", check)
+		}
 	}
 }
 
@@ -78,7 +116,7 @@ func TestRepairServicesAndRepeat(t *testing.T) {
 }
 
 func TestRepairStopsOnFailureOrReboot(t *testing.T) {
-	inspect := func() []Check { return []Check{sshCheck(false), hypervisorCheck(false, false)} }
+	inspect := func() []Check { return []Check{sshCheck(false), hypervisorCheck(whpUnavailable, false, true)} }
 	for _, code := range []int{5, int(windows.ERROR_SUCCESS_REBOOT_REQUIRED)} {
 		calls := 0
 		reboot, err := repair(t.Context(), inspect, func(context.Context, string, ...string) (int, error) {
@@ -103,7 +141,13 @@ func TestSandboxRequiresExplicitRepair(t *testing.T) {
 	for _, sandbox := range []bool{false, true} {
 		for _, hypervisor := range []bool{false, true} {
 			var calls int
-			inspect := func() []Check { return []Check{hypervisorCheck(hypervisor || calls > 0, true)} }
+			inspect := func() []Check {
+				platform := whpInactive
+				if hypervisor || calls > 0 {
+					platform = whpActive
+				}
+				return []Check{hypervisorCheck(platform, false, true)}
+			}
 			run := func(_ context.Context, exe string, args ...string) (int, error) {
 				calls++
 				if exe != "dism.exe" || !slices.Contains(args, "/NoRestart") || slices.Contains(args, "/FeatureName:Containers-DisposableClientVM") != sandbox {

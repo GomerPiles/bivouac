@@ -15,9 +15,11 @@ func TestPreflightChecks(t *testing.T) {
 		blocked bool
 		want    string
 	}{
-		{hypervisorCheck(true, false), false, "active hypervisor"},
-		{hypervisorCheck(false, false), true, "firmware"},
-		{hypervisorCheck(false, true), true, "Windows Hypervisor Platform"},
+		{hypervisorCheck(whpActive, false, false), false, "active hypervisor"},
+		{hypervisorCheck(whpInactive, false, false), true, "SVM Mode"},
+		{hypervisorCheck(whpInactive, false, true), true, "no active Windows hypervisor"},
+		{hypervisorCheck(whpUnavailable, false, true), true, "API unavailable"},
+		{hypervisorCheck(whpUnavailable, true, false), true, "hypervisor detected"},
 		{describeService("vmcompute", windows.SERVICE_RUNNING, nil), false, "running"},
 		{describeService("hns", windows.SERVICE_STOPPED, nil), true, "start"},
 		{describeService("hns", 0, windows.ERROR_SERVICE_DOES_NOT_EXIST), true, "missing"},
