@@ -38,7 +38,7 @@ func ImportPrepared(ctx context.Context, source, images string) (string, error) 
 		return "", err
 	}
 	size, err := diskSize(disk)
-	if err != nil || size != uint64(m.Size) {
+	if err != nil || m.Size <= 0 || size != uint64(m.Size) {
 		return "", errors.New("factory disk size differs from manifest")
 	}
 	if _, err = admitSpace(images, "publication", size, 0, true); err != nil {

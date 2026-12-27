@@ -45,7 +45,7 @@ func CheckPreparedInputs(o Options, ssh SSHOptions) error {
 	}
 	size, err := rawBaselineSize(o.Baseline)
 	if err != nil || m.Bytes <= 0 || uint64(m.Bytes) != size {
-		return errors.New("Linux disk missing or size differs from manifest")
+		return errors.New("prepared Linux disk missing or size differs from manifest")
 	}
 	if info, err := os.Stat(o.QemuImg); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 		return errors.New("qemu-img is unavailable")
@@ -55,7 +55,7 @@ func CheckPreparedInputs(o Options, ssh SSHOptions) error {
 		return err
 	}
 	if !strings.EqualFold(helper, m.Owner.HelperSHA256) {
-		return errors.New("Linux helper differs from prepared image")
+		return errors.New("prepared Linux helper differs from prepared image")
 	}
 	return verifyTools(o)
 }

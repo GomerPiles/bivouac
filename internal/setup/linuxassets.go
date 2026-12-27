@@ -13,7 +13,7 @@ import (
 func CheckLinux(c config.Crosvm) error {
 	for _, path := range []string{c.Root, c.Binary, c.QemuImg, c.Baseline, c.Kernel, c.Initrd, c.Helper, c.SSHKey} {
 		if !filepath.IsAbs(path) || len(filepath.VolumeName(path)) > 2 {
-			return errors.New("Linux setup requires absolute local paths including an explicit guest SSH key")
+			return errors.New("setup for Linux requires absolute local paths including an explicit guest SSH key")
 		}
 	}
 	o := crosvm.Options{

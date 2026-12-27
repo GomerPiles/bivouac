@@ -36,7 +36,7 @@ func TestTransferManifest(t *testing.T) {
 		func(m *Manifest) { m.GuestName = "other" },
 		func(m *Manifest) { m.RunnerTask.TaskSystem = false },
 		func(m *Manifest) { m.SSHServerAbsent = false },
-		func(m *Manifest) { m.Output = "D:\\other\\disk.vhdx" },
+		func(m *Manifest) { m.Output = "D:\\wrong\\disk.vhdx" },
 	} {
 		bad := m
 		change(&bad)

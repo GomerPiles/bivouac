@@ -76,7 +76,7 @@ func ImportLinux(data []byte, dir string) (config.Crosvm, error) {
 		return config.Crosvm{}, err
 	}
 	if !maps.Equal(m.SHA256, hashes) {
-		return config.Crosvm{}, errors.New("Linux files differ from the trusted manifest")
+		return config.Crosvm{}, errors.New("prepared Linux files differ from the trusted manifest")
 	}
 	local := func(file string) string { return filepath.Join(dir, filepath.FromSlash(file)) }
 	return config.Crosvm{
@@ -97,7 +97,7 @@ func (m linuxManifest) hashes(dir string) (map[string]string, error) {
 	for p := dir; p != filepath.Dir(p); p = filepath.Dir(p) {
 		info, err := os.Lstat(p)
 		if err != nil || !info.IsDir() || reparse(info) {
-			return nil, errors.New("Linux directory must exist without reparse points")
+			return nil, errors.New("prepared Linux directory must exist without reparse points")
 		}
 	}
 	root, err := os.OpenRoot(dir)
