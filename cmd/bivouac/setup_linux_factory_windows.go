@@ -1,0 +1,106 @@
+//go:build windows && amd64
+
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/GomerPiles/bivouac/internal/config"
+	"github.com/GomerPiles/bivouac/internal/linuxguest"
+	"github.com/GomerPiles/bivouac/internal/paths"
+	"github.com/GomerPiles/bivouac/internal/setup"
+)
+
+// Reuse only a completed capture for the same boot inputs. An SSH key path
+// is local to a controller and never part of the image or the cache key.
+func linuxBuildID(ctx context.Context, source config.Crosvm) (string, error) {
+	helper, err := linuxguest.HelperSHA256(source.Helper)
+	if err != nil {
+		return "", err
+	}
+	disk, err := os.Open(source.Baseline)
+	if err != nil {
+		return "", errors.New("cannot open generic Linux source disk")
+	}
+	defer func() { _ = disk.Close() }()
+	info, err := disk.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > 1<<40 {
+		return "", errors.New("expected a bounded raw Linux source disk")
+	}
+	h := sha256.New()
+	if err := json.NewEncoder(h).Encode([]string{helper, source.User, source.BinarySHA256, source.KernelSHA256, source.InitrdSHA256}); err != nil {
+		return "", err
+	}
+	buf := make([]byte, 1<<20)
+	for remaining := info.Size(); remaining > 0; {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		n, err := io.ReadFull(disk, buf[:min(remaining, int64(len(buf)))])
+		if err != nil {
+			return "", errors.New("cannot fingerprint Linux source disk")
+		}
+		_, _ = h.Write(buf[:n])
+		remaining -= int64(n)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (w wizard) buildLinux(ctx context.Context, l paths.Layout, source config.Crosvm, run func(*crosvmTrial, context.Context, io.Writer) error) (config.Crosvm, error) {
+	trial := linuxTrial(l, source)
+	if err := trial.options.Validate(); err != nil {
+		return source, err
+	}
+	for _, path := range []string{source.SSHKey, source.Helper, source.Binary, source.Baseline, source.Kernel, source.Initrd, source.QemuImg} {
+		if !filepath.IsAbs(path) || len(filepath.VolumeName(path)) != 2 {
+			return source, errors.New("use absolute local paths for all Linux build inputs")
+		}
+	}
+	if info, err := os.Stat(source.QemuImg); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return source, errors.New("qemu-img is unavailable")
+	}
+	// A mismatched helper or damaged receipt must never turn a previously
+	// captured disk back into a generic source.
+	if strings.EqualFold(filepath.Base(source.Baseline), "disk.raw") {
+		if _, err := os.Lstat(filepath.Join(filepath.Dir(source.Baseline), "manifest.json")); !errors.Is(err, os.ErrNotExist) {
+			return source, errors.New("disk.raw has a factory manifest or its status is unknown. Use --linux for a prepared image or choose an unprepared generic source")
+		}
+	}
+	_, _ = fmt.Fprintln(w.out, "Checking the generic Linux source and looking for an existing local build.")
+	id, err := linuxBuildID(ctx, source)
+	if err != nil {
+		return source, err
+	}
+	dir := filepath.Join(l.BaselineInputs, "factory", id)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return source, err
+	}
+	trial.ssh.RequirePrepared = false
+	trial.outputRoot = filepath.Join(dir, "Linux-Images")
+	prepared := source
+	prepared.BaselineName = "prepared"
+	prepared.Baseline = filepath.Join(trial.outputRoot, "disk.raw")
+	if _, err := os.Lstat(trial.outputRoot); err == nil {
+		if err := setup.CheckLinux(prepared); err != nil {
+			return source, fmt.Errorf("existing Linux build cannot be reused. Inspect its factory output before retrying: %w", err)
+		}
+		_, _ = fmt.Fprintln(w.out, "Reusing the prepared Linux image for this source.")
+		return prepared, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return source, err
+	}
+	_, _ = fmt.Fprintln(w.out, "Preparing a disposable clone with the guest helper and DNS settings. The original disk stays unchanged.")
+	if err := run(&trial, ctx, io.Discard); err != nil {
+		return source, fmt.Errorf("prepare Linux image: %w", err)
+	}
+	return prepared, setup.CheckLinux(prepared)
+}

@@ -44,6 +44,10 @@ func resumeSetup(l paths.Layout, pool *setup.Pool) (*config.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	if pool != nil {
+		// The ZIP pin is for initial installation and does not affect routing.
+		saved.LinuxSHA256 = pool.LinuxSHA256
+	}
 	if pool != nil && !reflect.DeepEqual(*pool, saved) {
 		return nil, errors.New("the supplied pool differs from the saved setup. Check the pool file and BIVOUAC_HOME")
 	}

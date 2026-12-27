@@ -31,7 +31,7 @@ func parseWizard(args []string, in io.Reader, out io.Writer) (wizard, error) {
 Press Enter for the value in brackets. Supply flags to skip individual questions.
 For a prepared PC with trusted jobs, save locally with
 
-  bivouac setup --non-interactive --pool pool.toml --trust-sandbox --download-runner --linux bivouac-linux.json --ssh-key PATH --app-key-file FILE --save
+  bivouac setup --non-interactive --pool pool.toml --trust-sandbox --download-runner --linux bivouac-linux.zip --linux-sha256 HASH --ssh-key PATH --app-key-file FILE --save
 
 Use --enroll to join the pool, then add --start-at-login and --accept-jobs
 to run unattended after sign-in. Use file paths only. Never paste key material.
@@ -41,7 +41,10 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 	}
 	fs.Bool("plan", false, "preview sizing and prerequisites without changing the host")
 	fs.Bool("check-sandbox", false, "test an offline Sandbox without Linux assets or credentials")
-	fs.String("export-pool", "", "export shared settings to a new file")
+	fs.Bool("check-linux", false, "prepare and test Linux without pool credentials or enrollment")
+	fs.Bool("prepare-linux", false, "with --pack-linux, prepare a copy of the configured credential-free generic disk while CI is off")
+	fs.String("pack-linux", "", "create a private Linux ZIP from a configured host and print its SHA-256")
+	fs.String("export-pool", "", "export shared settings to a new file. Combine with --pack-linux to pin its ZIP")
 	fs.String("export-linux", "", "write a portable manifest in a prepared Linux directory")
 	fs.Bool("non-interactive", false, "never prompt or elevate. Prepare Windows features and services first")
 	fs.String("pool", "", "trusted pool file from a configured host")
@@ -49,10 +52,13 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 	fs.Bool("trust-sandbox", false, "confirm every Windows job is trusted to reach this PC and LAN")
 	fs.Bool("download-runner", false, "allow a missing pinned Windows runner ZIP to be downloaded and verified")
 	fs.String("windows-image", "", "HCS image name if the VM host has multiple images")
+	fs.String("hcs-image-dir", "", "protected HCS factory output directory for a new VM host")
 	fs.Bool("start-vmhost", false, "start an already installed HCS VM host if stopped")
-	fs.String("linux", "", "trusted bivouac-linux.json or prepared Crosvm options file")
-	fs.String("linux-helper", "", "Linux guest helper file for prepared options (default packaged helper)")
-	fs.String("linux-user", "", "Linux guest account for prepared options (default ciuser)")
+	fs.String("linux", "", "trusted Linux ZIP, HTTPS URL, bivouac-linux.json or prepared options")
+	fs.String("linux-sha256", "", "trusted SHA-256 from --pack-linux for a local or downloaded ZIP")
+	fs.String("linux-source", "", "build a fresh image from trusted native Crosvm options and a bootable generic source")
+	fs.String("linux-helper", "", "Linux guest helper file for native or prepared options (default packaged helper)")
+	fs.String("linux-user", "", "Linux guest account for native or prepared options (default ciuser)")
 	fs.String("ssh-key", "", "absolute path to the dedicated Linux guest SSH key")
 	fs.String("app-key-file", "", "GitHub App PEM file to import into Windows Credential Manager")
 	fs.Bool("save", false, "save a new local configuration and App credential with CI off")
@@ -72,19 +78,41 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 	if fs.NArg() != 0 {
 		return wizard{}, errUsage
 	}
+	packing := w.flags["pack-linux"] != ""
+	if w.on("prepare-linux") && !packing {
+		return wizard{}, errors.New("--prepare-linux requires --pack-linux")
+	}
+
 	for name, value := range w.flags {
 		if strings.TrimSpace(value) == "" {
 			return wizard{}, fmt.Errorf("--%s needs a value", name)
 		}
-		if (name == "export-pool" || name == "export-linux") && len(w.flags) > 1 {
+		if packing && !slices.Contains([]string{"pack-linux", "prepare-linux", "export-pool"}, name) || !packing && (name == "export-pool" || name == "export-linux") && len(w.flags) > 1 {
 			return wizard{}, errUsage
 		}
 		if w.on("check-sandbox") && !slices.Contains([]string{"check-sandbox", "download-runner", "non-interactive"}, name) {
 			return wizard{}, errUsage
 		}
-		if w.on("plan") && !slices.Contains([]string{"plan", "windows", "pool", "non-interactive"}, name) {
+		if w.on("check-linux") && !slices.Contains([]string{"check-linux", "linux", "linux-source", "linux-user", "linux-helper", "linux-sha256", "ssh-key", "non-interactive"}, name) {
 			return wizard{}, errUsage
 		}
+		if w.on("plan") && !slices.Contains([]string{"plan", "windows", "pool", "non-interactive", "hcs-image-dir"}, name) {
+			return wizard{}, errUsage
+		}
+	}
+	if w.flags["hcs-image-dir"] != "" {
+		if w.flags["windows-image"] != "" {
+			return wizard{}, errors.New("choose --hcs-image-dir for first installation or --windows-image for a running VM host")
+		}
+		if w.flags["windows"] == "sandbox" || w.on("non-interactive") && !w.on("plan") {
+			return wizard{}, errors.New("--hcs-image-dir requires an interactive HCS installation or --plan")
+		}
+		if w.flags["windows"] == "" {
+			w.flags["windows"] = "hcs"
+		}
+	}
+	if w.flags["linux-source"] != "" && (w.flags["linux"] != "" || w.flags["linux-sha256"] != "") {
+		return wizard{}, errors.New("choose either --linux-source for a build or --linux for a prepared image")
 	}
 	if w.on("accept-jobs") && !w.on("start-at-login") {
 		return wizard{}, errors.New("--accept-jobs requires --start-at-login and --enroll")
@@ -111,7 +139,7 @@ func (w wizard) validate(sandbox, saved bool) error {
 		return errors.New("--trust-sandbox and --download-runner require Windows Sandbox")
 	}
 	if saved {
-		for _, name := range []string{"linux", "linux-user", "linux-helper", "ssh-key", "windows-image", "app-key-file"} {
+		for _, name := range []string{"linux", "linux-source", "linux-sha256", "linux-user", "linux-helper", "ssh-key", "windows-image", "app-key-file", "hcs-image-dir"} {
 			if w.flags[name] != "" {
 				return fmt.Errorf("cannot replace --%s when resuming a saved setup. Omit the first-install inputs", name)
 			}
@@ -122,19 +150,31 @@ func (w wizard) validate(sandbox, saved bool) error {
 	}
 	var missing []string
 	if !saved {
-		for _, name := range []string{"pool", "linux", "ssh-key", "app-key-file"} {
-			if w.flags[name] == "" {
-				missing = append(missing, "--"+name)
+		if !w.on("check-linux") {
+			for _, name := range []string{"pool", "app-key-file"} {
+				if w.flags[name] == "" {
+					missing = append(missing, "--"+name)
+				}
+			}
+			if !w.on("save") {
+				missing = append(missing, "--save")
 			}
 		}
-		if !w.on("save") {
-			missing = append(missing, "--save")
+		source, path := w.flags["linux-source"], w.flags["linux"]
+		if path == "" && source == "" {
+			missing = append(missing, "--linux or --linux-source")
 		}
-		if w.flags["linux"] != "" && !strings.EqualFold(filepath.Base(w.flags["linux"]), portableLinuxFile) && bundledLinuxHelperSHA256 == "" && w.flags["linux-helper"] == "" {
+		if w.flags["ssh-key"] == "" {
+			missing = append(missing, "--ssh-key")
+		}
+		if linuxZIP(path) && w.flags["linux-sha256"] == "" {
+			missing = append(missing, "--linux-sha256")
+		}
+		if (source != "" || path != "" && !portableLinux(path)) && bundledLinuxHelperSHA256 == "" && w.flags["linux-helper"] == "" {
 			missing = append(missing, "--linux-helper")
 		}
 	}
-	if sandbox && !w.on("trust-sandbox") {
+	if sandbox && !w.on("check-linux") && !w.on("trust-sandbox") {
 		missing = append(missing, "--trust-sandbox")
 	}
 	if len(missing) > 0 {
@@ -144,7 +184,7 @@ func (w wizard) validate(sandbox, saved bool) error {
 }
 
 func (w wizard) backend() (string, error) {
-	if value := w.flags["windows"]; value != "" || w.on("non-interactive") || w.on("plan") || w.on("check-sandbox") {
+	if value := w.flags["windows"]; value != "" || w.on("non-interactive") || w.on("plan") || w.on("check-sandbox") || w.on("check-linux") {
 		return value, nil
 	}
 	if _, err := fmt.Fprint(w.out, `Choose how to run Windows jobs
@@ -225,8 +265,19 @@ func (w wizard) confirm(name, prompt string, defaultYes bool) (bool, error) {
 }
 
 func (w wizard) checkLinuxFlags(path string) error {
-	if strings.EqualFold(filepath.Base(path), portableLinuxFile) && (w.flags["linux-user"] != "" || w.flags["linux-helper"] != "") {
-		return errors.New("bivouac-linux.json already specifies the helper and guest account. Omit --linux-helper and --linux-user")
+	if path != "" && !linuxZIP(path) && w.flags["linux-sha256"] != "" {
+		return errors.New("--linux-sha256 requires a Linux ZIP or HTTPS URL")
+	}
+	if portableLinux(path) && (w.flags["linux-user"] != "" || w.flags["linux-helper"] != "") {
+		return errors.New("the Linux bundle specifies the helper and guest account. Omit --linux-helper and --linux-user")
 	}
 	return nil
+}
+
+func linuxZIP(path string) bool {
+	return strings.EqualFold(filepath.Ext(path), ".zip") || strings.Contains(path, "://")
+}
+
+func portableLinux(path string) bool {
+	return linuxZIP(path) || strings.EqualFold(filepath.Base(path), portableLinuxFile)
 }

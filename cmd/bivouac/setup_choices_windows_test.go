@@ -12,6 +12,7 @@ import (
 
 	"github.com/GomerPiles/bivouac/internal/config"
 	"github.com/GomerPiles/bivouac/internal/github"
+	"github.com/GomerPiles/bivouac/internal/guestagent"
 	"github.com/GomerPiles/bivouac/internal/setup"
 	"github.com/GomerPiles/bivouac/internal/vmhost"
 	"golang.org/x/sys/windows"
@@ -168,7 +169,7 @@ func TestWizardFlagConflicts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.windowsImage(vmhost.Info{Images: []string{"one", "two"}}, setup.Sizing{}); err == nil || !strings.Contains(err.Error(), "--windows-image") {
+	if _, err := w.windowsImage(vmhost.Info{Images: []string{"one", "two"}, MaxCPU: 8, MaxMemoryMB: 8192, ImageContracts: map[string]int{"one": guestagent.WindowsContract, "two": guestagent.WindowsContract}, ImageGuests: map[string]vmhost.ImageGuest{"one": {Name: "first", User: "runner"}, "two": {Name: "second", User: "runner"}}}, setup.Sizing{CPU: 8, MemoryGB: 8}); err == nil || !strings.Contains(err.Error(), "--windows-image") {
 		t.Fatal("ambiguous image", err)
 	}
 }

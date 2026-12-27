@@ -49,6 +49,8 @@ Setup:
   setup --windows hcs use a prepared Windows image instead of Sandbox
   setup --plan        check Windows prerequisites without making changes
   setup --check-sandbox  test an offline Windows guest without joining a pool
+  setup --check-linux    prepare and test Linux without joining a pool
+  setup --pack-linux ZIP export a private Linux bundle from a configured host
   setup --export-pool FILE  save shared pool settings without credentials
   setup --export-linux DIR  hash prepared Linux assets for transfer
   doctor              check host, config, credentials, engines
