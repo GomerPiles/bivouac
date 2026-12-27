@@ -52,7 +52,7 @@ func TestProtectedImageContractFacts(t *testing.T) {
 				}
 			}
 			checks := 0
-			got := imageContract(image, func(string) error {
+			got, guest := imageFacts(image, func(string) error {
 				checks++
 				if mode == "unprotected" {
 					return errors.New("unprotected")
@@ -66,7 +66,7 @@ func TestProtectedImageContractFacts(t *testing.T) {
 			if mode == "future" {
 				want = guestagent.WindowsContract + 1
 			}
-			if got != want || checks == 0 {
+			if got != want || checks == 0 || guest != (ImageGuest{}) {
 				t.Fatal("image contract did not fail closed", got)
 			}
 		})
@@ -77,12 +77,15 @@ func TestInfoReportsEachConfiguredImageContract(t *testing.T) {
 	server, _ := serverFixture(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "disk.vhdx")
-	data, _ := json.Marshal(map[string]any{"windows_contract": guestagent.WindowsContract, "output": path, "agent_task": validTaskFixture(), "runner_task": validTaskFixture(), "autologon_account_matches": true})
+	data, _ := json.Marshal(map[string]any{"windows_contract": guestagent.WindowsContract, "output": path, "guest_name": "ci-image", "guest_user": "ciuser", "agent_task": validTaskFixture(), "runner_task": validTaskFixture(), "autologon_account_matches": true})
 	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
 	server.cfg.Images = map[string]string{"new": path, "old": filepath.Join(t.TempDir(), "old.vhdx")}
 	info := server.info()
+	if info.ImageGuests["new"] != (ImageGuest{Name: "ci-image", User: "ciuser"}) || info.ImageGuests["old"] != (ImageGuest{}) {
+		t.Fatal("unexpected guest identity")
+	}
 	if info.ImageContracts["new"] != guestagent.WindowsContract || info.ImageContracts["old"] != 0 || len(info.Images) != 2 {
 		t.Fatal("missing image contract facts")
 	}

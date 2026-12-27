@@ -505,6 +505,8 @@ connection (info, create, status, destroy, list):
   SeRestorePrivilege) can assign that owner.
 - Each guest belongs to its creating account; status, destroy and list see
   only that account's guests. A create names a configured image, not a path.
+  Info exposes the guest computer name and account from the protected
+  image manifest for setup. Image paths stay on the VM host.
 - Instance, CPU and memory are reserved against the VM host's limits before
   any HCS call, and Info reports shared totals so every manager budgets against
   one host. An unknown create outcome or unfinished cleanup keeps its
