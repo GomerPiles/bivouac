@@ -2,8 +2,10 @@ package rootnet
 
 import (
 	"errors"
+	"io"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -30,11 +32,7 @@ func (n *Network) Serve(link net.Conn) error {
 				errorsOut <- net.ErrClosed
 				return
 			}
-			if err := link.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
-				errorsOut <- err
-				return
-			}
-			if _, err := link.Write(b); err != nil {
+			if err := n.writeFrame(link, b); err != nil {
 				errorsOut <- err
 				return
 			}
@@ -49,4 +47,30 @@ func (n *Network) Serve(link net.Conn) error {
 	_ = link.Close()
 	wg.Wait()
 	return errors.New("isolated network attachment ended")
+}
+
+// Darwin can report ENOBUFS instead of waiting for datagram space. Keep the
+// frame at the FIFO head and share the original deadline across attempts.
+func (n *Network) writeFrame(link net.Conn, frame []byte) error {
+	deadline := time.Now().Add(5 * time.Second)
+	if err := link.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	for {
+		written, err := link.Write(frame)
+		if err == nil && written != len(frame) {
+			return io.ErrShortWrite
+		}
+		if written != 0 || !errors.Is(err, syscall.ENOBUFS) {
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			return err
+		}
+		select {
+		case <-n.ctx.Done():
+			return n.ctx.Err()
+		case <-time.After(time.Millisecond):
+		}
+	}
 }
