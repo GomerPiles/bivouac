@@ -128,5 +128,8 @@ func saveSetup(ctx context.Context, l paths.Layout, data []byte, name string, ke
 	if err = publishNew(l.Config, data); err != nil {
 		return errors.Join(err, store.Delete(context.WithoutCancel(ctx), name))
 	}
+	if err = writeSetupReceipt(l, data); err != nil {
+		return errors.New("settings saved but setup cannot resume. Run bivouac doctor before enrollment")
+	}
 	return nil
 }
