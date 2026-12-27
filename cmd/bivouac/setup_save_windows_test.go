@@ -38,7 +38,7 @@ func TestSetupOnPreparedHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := wizard{bufio.NewScanner(strings.NewReader("n\n")), io.Discard}
+	w := wizard{in: bufio.NewScanner(strings.NewReader("n\n")), out: io.Discard}
 	info := vmhost.Info{Images: []string{"windows"}, ImageContracts: map[string]int{"windows": guestagent.WindowsContract}, ImageGuests: map[string]vmhost.ImageGuest{"windows": {Name: "ci-image", User: "ciuser"}}, MaxCPU: 8, MaxMemoryMB: 8192}
 	h, err := w.windowsImage(info, sizing)
 	if err != nil {
@@ -140,7 +140,7 @@ func TestSetupEnrollment(t *testing.T) {
 	gh := github.NewFake()
 	connected := false
 	connect := func() (github.ScaleSets, error) { connected = true; return gh, nil }
-	w := wizard{bufio.NewScanner(strings.NewReader("\ny\nyes\ny\n")), io.Discard}
+	w := wizard{in: bufio.NewScanner(strings.NewReader("\ny\nyes\ny\n")), out: io.Discard}
 	if ok, err := w.enroll(ctx, c, connect); err != nil || connected || ok {
 		t.Fatal("default contacted GitHub")
 	}
@@ -164,7 +164,7 @@ func TestSetupStartupRequiresSeparateConsent(t *testing.T) {
 	for _, tc := range []struct{ input, want string }{
 		{"", ""}, {"n\ny\n", ""}, {"yes\n", "install"}, {"y\nn\n", "install"}, {"yes\ny\n", "install,start"},
 	} {
-		w := wizard{bufio.NewScanner(strings.NewReader(tc.input)), io.Discard}
+		w := wizard{in: bufio.NewScanner(strings.NewReader(tc.input)), out: io.Discard}
 		var calls string
 		err := w.startup(t.Context(), func(context.Context) error { calls += "install"; return nil }, func(context.Context) error { calls += ",start"; return nil })
 		if err != nil || calls != tc.want {

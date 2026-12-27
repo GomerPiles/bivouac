@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -29,20 +28,15 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 	if len(args) > 0 && (args[0] == repairWindows || args[0] == repairSandbox || args[0] == installHost) {
 		return setupAdmin(ctx, args)
 	}
-	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
-	fs.SetOutput(out)
-	plan := fs.Bool("plan", false, "check host prerequisites without making changes")
-	probe := fs.Bool("check-sandbox", false, "test an offline Sandbox without Linux assets or pool credentials")
-	backend := fs.String("windows", "", "Windows backend for a new host (sandbox by default, or hcs)")
-	export := fs.String("export-pool", "", "export shared settings to a new file")
-	assets := fs.String("export-linux", "", "write a portable manifest in a prepared Linux asset directory")
-	poolPath := fs.String("pool", "", "trusted pool settings from another host")
-	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+	w, err := parseWizard(args, in, out)
+	if errors.Is(err, flag.ErrHelp) {
 		return nil
-	} else if err != nil || fs.NArg() != 0 || ((*probe || *export != "" || *assets != "") && fs.NFlag() != 1) {
-		return errUsage
 	}
-	if *export != "" || *assets != "" {
+	if err != nil {
+		return err
+	}
+	export, assets, poolPath := w.flags["export-pool"], w.flags["export-linux"], w.flags["pool"]
+	if export != "" || assets != "" {
 		layout, err := paths.Resolve()
 		if err != nil {
 			return err
@@ -51,8 +45,8 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		if err != nil {
 			return errors.New("cannot load the source config. Check BIVOUAC_HOME and run bivouac config validate")
 		}
-		if *assets != "" {
-			return exportLinux(c, *assets, out)
+		if assets != "" {
+			return exportLinux(c, assets, out)
 		}
 		pool, err := setup.PoolFromConfig(c)
 		if err != nil {
@@ -62,7 +56,7 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		if err != nil {
 			return err
 		}
-		if err = publishNew(*export, data); err != nil {
+		if err = publishNew(export, data); err != nil {
 			return err
 		}
 		_, _ = fmt.Fprintln(out, "Pool settings exported without credentials. Share this file only with trusted hosts.")
@@ -80,9 +74,9 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 	}
 	var pool setup.Pool
 	var requested *setup.Pool
-	if *poolPath != "" {
+	if poolPath != "" {
 		var err error
-		pool, err = readPool(*poolPath)
+		pool, err = readPool(poolPath)
 		if err != nil {
 			return err
 		}
@@ -96,7 +90,7 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		return err
 	}
 	var saved *config.Config
-	if *plan {
+	if w.on("plan") {
 		saved, _ = config.Load(layout.Config)
 	} else {
 		if windows.GetCurrentProcessToken().IsElevated() {
@@ -112,12 +106,24 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 			}
 		}
 	}
-	sandbox, err := sandboxSelected(*backend, saved)
+	backend := w.flags["windows"]
+	if saved == nil {
+		backend, err = w.backend()
+		if err != nil {
+			return err
+		}
+	}
+	sandbox, err := sandboxSelected(backend, saved)
 	if err != nil {
 		return err
 	}
+	if !w.on("plan") && !w.on("check-sandbox") {
+		if err := w.validate(sandbox, saved != nil); err != nil {
+			return err
+		}
+	}
 	host := hostinfo.Get()
-	if *probe {
+	if w.on("check-sandbox") {
 		if !sandbox {
 			return errors.New("this home is configured for HCS")
 		}
@@ -125,7 +131,6 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		if err != nil {
 			return err
 		}
-		w := wizard{bufio.NewScanner(in), out}
 		if !sandboxAvailable(ctx) {
 			return errors.New("cannot access Windows Sandbox CLI. Run setup for guided repair or check the wsb.exe app alias")
 		}
@@ -145,15 +150,14 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 	if sizeErr != nil {
 		return sizeErr
 	}
-	if *plan {
+	if w.on("plan") {
 		_, _ = fmt.Fprintln(out, "No changes made. Guest images and GitHub access were not checked.")
 		if blocked {
 			return errors.New("resolve the marked prerequisites or run bivouac setup for guided repair")
 		}
 		return nil
 	}
-	w := wizard{bufio.NewScanner(in), out}
-	if saved == nil && *poolPath == "" {
+	if saved == nil && poolPath == "" {
 		_, _ = fmt.Fprintln(out, "On a configured host, run bivouac setup --export-pool pool.toml and bring that file here.")
 		path, err := w.ask("Trusted pool file", "pool.toml")
 		if err != nil {
@@ -178,12 +182,28 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		}
 	}
 	if blocked {
+		if w.on("non-interactive") {
+			return errors.New("prerequisites missing. Run interactive setup for administrator-approved repairs, then retry")
+		}
 		if err = w.repair(ctx, checks, elevateSetup, inspect); err != nil {
 			return err
 		}
 	}
 	sizing, err := setup.Size(host)
 	if err != nil {
+		return err
+	}
+	// Check Linux assets before downloading a runner or starting a VM host.
+	var linux config.Crosvm
+	if saved != nil {
+		linux = *saved.Providers["linux"].Crosvm
+	} else {
+		linux, err = w.linuxImage(layout)
+		if err != nil {
+			return err
+		}
+	}
+	if err = setup.CheckLinux(linux); err != nil {
 		return err
 	}
 	var win config.Provider
@@ -207,17 +227,7 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 	}
 	if saved != nil {
 		_, _ = fmt.Fprintln(out, "Resuming the saved configuration. CI is off.")
-		if err = setup.CheckLinux(*saved.Providers["linux"].Crosvm); err != nil {
-			return err
-		}
 		return w.verifyAndEnroll(ctx, layout, saved)
-	}
-	linux, err := w.linuxImage(layout)
-	if err != nil {
-		return err
-	}
-	if err = setup.CheckLinux(linux); err != nil {
-		return err
 	}
 	if sandbox {
 		if err := w.probeSandbox(ctx, layout, win.WinSandbox, sizing.MemoryGB); err != nil {
@@ -258,20 +268,22 @@ func (w wizard) verifyAndEnroll(ctx context.Context, layout paths.Layout, c *con
 }
 
 func (w wizard) startup(ctx context.Context, install, start func(context.Context) error) error {
-	if _, err := fmt.Fprint(w.out, "Start the manager at login from this folder? [y/N]> "); err != nil {
+	installLogin, err := w.confirm("start-at-login", "Start the manager at sign-in? Choose yes for a dedicated PC, no for manual runs.", false)
+	if err != nil {
 		return err
 	}
-	if !w.in.Scan() || !affirmative(w.in.Text()) {
+	if !installLogin {
 		_, _ = fmt.Fprintln(w.out, "CI stays off. For foreground use, run bivouac on and then bivouac run.")
 		return nil
 	}
 	if err := install(ctx); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprint(w.out, "Accept jobs now and after login? [y/N]> "); err != nil {
+	accept, err := w.confirm("accept-jobs", "Accept jobs now and at future sign-ins? Choose no to review routing first.", false)
+	if err != nil {
 		return err
 	}
-	if !w.in.Scan() || !affirmative(w.in.Text()) {
+	if !accept {
 		_, _ = fmt.Fprintln(w.out, "CI stays off. Run bivouac on when ready.")
 		return nil
 	}
@@ -279,11 +291,12 @@ func (w wizard) startup(ctx context.Context, install, start func(context.Context
 }
 
 func (w wizard) enroll(ctx context.Context, c *config.Config, connect func() (github.ScaleSets, error)) (bool, error) {
-	if _, err := fmt.Fprintf(w.out, "Create and verify two scale sets in %s for group %q? [y/N]> ", c.GitHub.URL, c.GitHub.RunnerGroup); err != nil {
+	enroll, err := w.confirm("enroll", fmt.Sprintf("Join %s in group %q? This creates or verifies both scale sets. CI stays off until enabled.", c.GitHub.URL, c.GitHub.RunnerGroup), false)
+	if err != nil {
 		return false, err
 	}
-	if !w.in.Scan() || !affirmative(w.in.Text()) {
-		_, _ = fmt.Fprintln(w.out, "Skipped enrollment. Run bivouac doctor --github when ready.")
+	if !enroll {
+		_, _ = fmt.Fprintln(w.out, "Saved locally. Run bivouac setup again to enroll.")
 		return false, nil
 	}
 	gh, err := connect()
@@ -305,11 +318,6 @@ func (w wizard) enroll(ctx context.Context, c *config.Config, connect func() (gi
 	return true, nil
 }
 
-func affirmative(answer string) bool {
-	answer = strings.TrimSpace(answer)
-	return strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes")
-}
-
 func previewSetup(host hostinfo.Info, out io.Writer, sandbox bool) error {
 	s, err := setup.Size(host)
 	if err != nil {
@@ -329,11 +337,6 @@ func previewSetup(host hostinfo.Info, out io.Writer, sandbox bool) error {
 	return err
 }
 
-type wizard struct {
-	in  *bufio.Scanner
-	out io.Writer
-}
-
 func (w wizard) ask(prompt, fallback string) (string, error) {
 	if fallback != "" {
 		prompt += " [" + fallback + "]"
@@ -341,7 +344,7 @@ func (w wizard) ask(prompt, fallback string) (string, error) {
 	if _, err := fmt.Fprint(w.out, prompt, "> "); err != nil {
 		return "", err
 	}
-	if !w.in.Scan() {
+	if w.in == nil || !w.in.Scan() {
 		return "", errors.New("setup cancelled before saving")
 	}
 	v := strings.TrimSpace(w.in.Text())
@@ -363,9 +366,9 @@ func (w wizard) windowsImage(info vmhost.Info, s setup.Sizing) (config.HCS, erro
 		return h, errors.New("no Windows images on VM host")
 	}
 	name := info.Images[0]
-	if len(info.Images) > 1 {
+	if len(info.Images) > 1 || w.flags["windows-image"] != "" {
 		var err error
-		name, err = w.ask("Windows image ("+strings.Join(info.Images, ", ")+")", "")
+		name, err = w.value("windows-image", "Windows image ("+strings.Join(info.Images, ", ")+")", "")
 		if err != nil {
 			return h, err
 		}
@@ -422,8 +425,14 @@ func (w wizard) linuxImage(layout paths.Layout) (config.Crosvm, error) {
 	if _, err := os.Stat(portableLinuxFile); err == nil {
 		fallback = portableLinuxFile
 	}
-	path, err := w.ask("Trusted bivouac-linux.json or prepared Crosvm options", fallback)
+	if !w.on("non-interactive") && w.flags["linux"] == "" {
+		_, _ = fmt.Fprintln(w.out, "For a new PC, prefer bivouac-linux.json. It verifies the disk and tools. Prepared options reuse local files and check disk size only.")
+	}
+	path, err := w.value("linux", "Linux manifest or prepared options", fallback)
 	if err != nil {
+		return l, err
+	}
+	if err := w.checkLinuxFlags(path); err != nil {
 		return l, err
 	}
 	if strings.EqualFold(filepath.Base(path), portableLinuxFile) {
@@ -441,7 +450,7 @@ func (w wizard) linuxImage(layout paths.Layout) (config.Crosvm, error) {
 			return l, err
 		}
 		l.Root = filepath.Join(layout.VMs, "linux")
-		l.SSHKey, err = w.ask("Absolute path to the guest SSH key file", "")
+		l.SSHKey, err = w.value("ssh-key", "Absolute path to the dedicated Linux guest SSH key", "")
 		return l, err
 	}
 	o, err := readCrosvmOptions(path)
@@ -458,13 +467,13 @@ func (w wizard) linuxImage(layout paths.Layout) (config.Crosvm, error) {
 		}
 		helper = filepath.Join(filepath.Dir(exe), "bivouac-linux-amd64")
 	}
-	if l.Helper, err = w.ask("Absolute path to the Linux guest helper", helper); err != nil {
+	if l.Helper, err = w.value("linux-helper", "Absolute path to the Linux guest helper", helper); err != nil {
 		return l, err
 	}
-	if l.SSHKey, err = w.ask("Absolute path to the guest SSH key file", ""); err != nil {
+	if l.SSHKey, err = w.value("ssh-key", "Absolute path to the dedicated Linux guest SSH key", ""); err != nil {
 		return l, err
 	}
-	l.User, err = w.ask("Linux guest account", "ciuser")
+	l.User, err = w.value("linux-user", "Linux account configured in this image", "ciuser")
 	return l, err
 }
 

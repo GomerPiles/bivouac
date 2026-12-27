@@ -56,8 +56,11 @@ func (w wizard) trustSandbox() error {
 	if _, err := fmt.Fprintln(w.out, "Windows Sandbox jobs can reach this PC and your LAN. Use only a trusted pool that excludes untrusted pull requests.\nFirst setup opens one offline Sandbox to test the Windows runner before saving credentials."); err != nil {
 		return err
 	}
-	answer, err := w.ask("Do you trust every job that can reach these Windows runners? (y/N)", "n")
-	if err != nil || !affirmative(answer) {
+	trust, err := w.confirm("trust-sandbox", "Do you trust every job that can reach these Windows runners?", false)
+	if err != nil {
+		return err
+	}
+	if !trust {
 		return errors.New("declined Windows Sandbox. For isolated Windows guests use bivouac setup --windows hcs in a fresh home")
 	}
 	return nil
@@ -119,9 +122,12 @@ func (w wizard) sandboxRunner(ctx context.Context, l paths.Layout, saved *config
 	if !errors.Is(err, os.ErrNotExist) || cfg.RunnerArchive != path || cfg.RunnerSHA256 != runnerDigest {
 		return nil, errors.New("restore the saved Windows runner ZIP before retrying setup")
 	}
-	answer, err := w.ask("Download and verify GitHub Actions runner "+runnerVersion+" from github.com (75 MB)? (y/N)", "n")
-	if err != nil || !affirmative(answer) {
-		return nil, fmt.Errorf("download skipped. For offline setup place %s in the baseline-inputs directory of the local bivouac home", runnerFile)
+	download, err := w.confirm("download-runner", "Download and verify GitHub Actions runner "+runnerVersion+" from github.com (75 MB)?", true)
+	if err != nil {
+		return nil, err
+	}
+	if !download {
+		return nil, fmt.Errorf("use --download-runner or place %s in the baseline-inputs directory of the local bivouac home", runnerFile)
 	}
 	client := &http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) > 5 || req.URL.Scheme != "https" || req.URL.User != nil ||

@@ -45,6 +45,7 @@ Daemon:
 
 Setup:
   setup [--pool FILE] configure Windows Sandbox and Linux on Windows x64
+  setup --help        show all setup choices and a non-interactive example
   setup --windows hcs use a prepared Windows image instead of Sandbox
   setup --plan        check Windows prerequisites without making changes
   setup --check-sandbox  test an offline Windows guest without joining a pool

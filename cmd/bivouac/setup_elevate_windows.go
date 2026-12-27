@@ -37,8 +37,8 @@ func (w wizard) repair(ctx context.Context, checks []setup.Check, run func(conte
 	if _, err := fmt.Fprintln(w.out, "Proposed Windows changes\n  "+strings.Join(changes, "\n  ")); err != nil {
 		return err
 	}
-	answer, err := w.ask("Apply these changes with administrator approval? Windows will not restart automatically (y/N)", "n")
-	if err != nil || !affirmative(answer) {
+	answer, err := w.confirm("", "Apply these changes with administrator approval? Windows will not restart automatically.", false)
+	if err != nil || !answer {
 		return errors.New("skipped prerequisite repair")
 	}
 	operation := repairWindows

@@ -160,23 +160,26 @@ func (w wizard) ensureHost(ctx context.Context) (vmhost.Info, error) {
 		return vmhost.Info{}, errors.New("the existing VM host is unavailable. Check its status and account permissions")
 	}
 	if !installed {
+		if w.on("non-interactive") {
+			return vmhost.Info{}, errors.New("install the HCS VM host with interactive setup before running unattended")
+		}
 		if bundledVMHostSHA256 == "" {
 			return vmhost.Info{}, errors.New("use the Windows download or install the VM host manually")
 		}
 		if _, err := fmt.Fprintln(w.out, "Setup uses one protected factory image under %ProgramFiles%\\bivouac\\vmhost\\images. If absent, it imports a trusted copy from the adjacent incoming folder."); err != nil {
 			return vmhost.Info{}, err
 		}
-		answer, err := w.ask("Install and start the VM host service for this account? (y/N)", "n")
-		if err != nil || !affirmative(answer) {
+		answer, err := w.confirm("", "Install and start the VM host service for this account?", false)
+		if err != nil || !answer {
 			return vmhost.Info{}, errors.New("setup requires a VM host")
 		}
 		if err = elevateSetup(ctx, installHost); err != nil {
 			return vmhost.Info{}, err
 		}
 	} else {
-		answer, err := w.ask("Start the installed VM host service? (y/N)", "n")
-		if err != nil || !affirmative(answer) {
-			return vmhost.Info{}, errors.New("setup requires the VM host to be running")
+		answer, err := w.confirm("start-vmhost", "Start the installed VM host service?", false)
+		if err != nil || !answer {
+			return vmhost.Info{}, errors.New("start the installed VM host or supply --start-vmhost")
 		}
 	}
 	start, cancel := context.WithTimeout(ctx, 3*time.Minute)

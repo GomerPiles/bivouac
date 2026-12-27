@@ -50,7 +50,7 @@ func TestSandboxCheckIsStandalone(t *testing.T) {
 func TestSandboxSetupConsent(t *testing.T) {
 	for _, reply := range []string{"", "\n", "no\n", "yes\n"} {
 		var out strings.Builder
-		w := wizard{bufio.NewScanner(strings.NewReader(reply)), &out}
+		w := wizard{in: bufio.NewScanner(strings.NewReader(reply)), out: &out}
 		if err := w.trustSandbox(); (err == nil) != (reply == "yes\n") || !strings.Contains(out.String(), "LAN") {
 			t.Errorf("reply %q err %v", reply, err)
 		}

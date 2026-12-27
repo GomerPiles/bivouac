@@ -186,8 +186,13 @@ configured host. Transfer pool.toml privately to this folder, then run
 
     .\bivouac.exe setup --pool pool.toml
 
-Review Windows feature changes and approve the pinned runner ZIP download
-for Sandbox. Restart if prompted and repeat the setup command.
+Press Enter for the choice in brackets. Select Sandbox for trusted jobs
+or HCS for a prepared image with guarded networking and shared caching.
+Review Windows feature changes. Restart if prompted and repeat setup.
+
+Run .\bivouac.exe setup --help for flags that skip individual questions
+and an example using --non-interactive on a prepared PC. Enrollment,
+login startup and accepting jobs require separate approval.
 
 Both backends need a prepared Linux image, patched Crosvm, qemu-img and
 a trusted bivouac-linux.json or prepared-options.json. Keep the guest SSH

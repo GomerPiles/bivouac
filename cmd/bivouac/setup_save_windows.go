@@ -81,14 +81,14 @@ func (w wizard) finish(ctx context.Context, l paths.Layout, data []byte, store s
 	if _, err := fmt.Fprintln(w.out, "Setup will save a new configuration and store the GitHub App key in Windows Credential Manager. CI will stay off."); err != nil {
 		return err
 	}
-	confirm, err := w.ask("Continue? (y/N)", "n")
+	confirm, err := w.confirm("save", "Save these settings and the App credential?", false)
 	if err != nil {
 		return err
 	}
-	if !affirmative(confirm) {
+	if !confirm {
 		return errors.New("setup cancelled before saving")
 	}
-	path, err := w.ask("GitHub App PEM file path (do not paste the key)", "")
+	path, err := w.value("app-key-file", "GitHub App PEM file path (do not paste the key)", "")
 	if err != nil {
 		return err
 	}

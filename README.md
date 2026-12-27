@@ -27,6 +27,8 @@ and run `.\bivouac.exe setup --plan` in a normal PowerShell window.
 Windows and Linux. The default Sandbox can reach the host and LAN.
 Use it only for trusted jobs. Choose `setup --windows hcs` for HCS.
 Both paths need a prepared Linux image and patched Crosvm runtime.
+Run `.\bivouac.exe setup` for guided choices or see
+[unattended Windows setup](docs/operations.md#unattended-windows-setup).
 
 ```bash
 go build -o bin/bivouac ./cmd/bivouac

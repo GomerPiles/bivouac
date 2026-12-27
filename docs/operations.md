@@ -678,16 +678,20 @@ the shared cache for both providers.
    `prepared-options.json` or transfer a verified directory as described
    below. The options route checks disk size only.
 4. Run `.\bivouac.exe setup --pool pool.toml` or omit `--pool` to be prompted.
+   Press Enter for Sandbox or choose HCS for guarded networking, shared
+   caching or preinstalled tools. Supply `--windows sandbox` or `--windows hcs`
+   to skip that question. Any supplied flag skips its matching prompt.
    Confirm job trust for Sandbox. Review proposed prerequisite changes
    before approving elevation. If Windows needs a restart, restart and
    repeat the command. If `wsb.exe` remains unavailable, update Windows
    Sandbox in Microsoft Store and check its app execution alias.
-5. Approve the pinned GitHub Actions runner ZIP download for Sandbox.
-   Supply Linux inputs and the absolute path to the dedicated guest SSH key.
+5. Supply Linux inputs and the absolute path to the dedicated guest SSH key.
+   Enter approves the pinned runner ZIP download for Sandbox. Trust, saving
+   credentials, enrollment, startup and accepting jobs each default to no.
    Setup opens one offline Sandbox to verify desktop access, hardware D3D12,
    encrypted delivery and listener startup before requesting the GitHub App PEM file.
-   Choose whether to enroll, install login
-   startup and accept jobs. With CI off and the manager stopped, rerun
+   Choose whether to enroll, install login startup and accept jobs.
+   With CI off and the manager stopped, rerun
    setup to resume an unchanged wizard configuration with its saved backend.
 
 To test Windows alone, run `.\bivouac.exe setup --check-sandbox` from a
@@ -708,6 +712,32 @@ outside that tree. Transfer the resulting `bivouac-linux.json` through a
 trusted channel and copy only the listed files at their relative paths.
 Select that manifest when prompted. It pins the disk, factory manifest,
 runtime, adjacent DLLs, kernel, initrd and helper. Keep factory files private.
+
+### Unattended Windows setup
+
+Use a normal signed-in session on a prepared host. `--non-interactive`
+never reads stdin or requests elevation. Run `setup --plan` first and use
+interactive setup for missing Windows features or VM host installation.
+This PowerShell example saves a new trusted Sandbox configuration locally.
+Use file paths for keys and keep both keys outside the asset directory.
+
+```powershell
+.\bivouac.exe setup --non-interactive --pool .\pool.toml `
+  --trust-sandbox --download-runner --linux .\bivouac-linux.json `
+  --ssh-key D:\Keys\guest --app-key-file D:\Keys\app.pem --save
+```
+
+Add `--enroll` to create or verify the two scale sets. For a dedicated
+host, also add `--start-at-login` and, once routing is verified,
+`--accept-jobs`. To enroll an unchanged saved Sandbox setup later, use
+`setup --non-interactive --trust-sandbox --enroll` with CI off and the
+manager stopped. Omit first-install paths on resume.
+
+For HCS, replace `--trust-sandbox --download-runner` with `--windows hcs`.
+Use `--windows-image NAME` if multiple images exist and `--start-vmhost`
+to allow starting a stopped service. For prepared Linux options, use
+`--linux-user` and `--linux-helper` to override the defaults. The portable
+manifest supplies both. See `setup --help` for all flags.
 
 ### Portable operation
 
