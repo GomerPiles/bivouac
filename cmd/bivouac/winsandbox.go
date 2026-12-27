@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/GomerPiles/bivouac/internal/command"
@@ -13,21 +14,19 @@ import (
 	"github.com/GomerPiles/bivouac/internal/wsb"
 )
 
-// errWinSandboxRefused keeps the daemon from churning sandbox sessions and
-// GitHub registrations until the runner transport exists.
-func errWinSandboxRefused(name string) error {
-	return fmt.Errorf("provider %q: winsandbox cannot run jobs until the runner transport lands", name)
-}
-
 // buildWinSandboxProvider keeps ownership records beside the state file. It
-// does not call wsb. The daemon refuses the type until the runner transport
-// exists.
+// does not call wsb.
 func buildWinSandboxProvider(name string, cfg config.WinSandbox, store *state.Store) (*winsandbox.Provider, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
 	warn, limit := cfg.KernelPoolPercents()
 	return winsandbox.New(winsandbox.Options{
 		Name: name, ControllerID: store.ControllerID(), Dir: filepath.Join(filepath.Dir(store.Path()), "winsandbox", name),
 		MemoryMB: cfg.MemoryGB * 1024, GPU: cfg.GPU, Limits: winsandbox.Limits{WarnPercent: warn, LimitPercent: limit},
 		Resolve: resolveWSB, ReadPool: winsandbox.ReadPool,
+		Executable: exe, Trusted: cfg.Trusted, RunnerArchive: cfg.RunnerArchive, RunnerSHA256: cfg.RunnerSHA256,
 	})
 }
 
@@ -57,7 +56,12 @@ func doctorWinSandbox(ctx context.Context, name string, cfg config.WinSandbox, h
 	} else {
 		add("PASS", "kernel pool "+name, fmt.Sprintf("%.1f%% of physical memory (warn %d%%, limit %d%%)", pool.Percent(), warn, limit))
 	}
-	add("FAIL", "Windows Sandbox", errWinSandboxRefused(name).Error()+"; the daemon refuses this type for now")
+	if err := winsandbox.CheckArchive(cfg.RunnerArchive, cfg.RunnerSHA256); err != nil {
+		add("FAIL", "Sandbox runner", err.Error())
+	} else {
+		add("PASS", "Sandbox runner", "pinned Windows runner archive")
+	}
+	add("WARN", "Windows Sandbox", "trusted jobs only. Sandbox can reach the host and LAN, and repeated launches consume kernel memory until reboot")
 	if gb := int(host.MemoryBytes >> 30); gb > 0 && cfg.MemoryGB > gb-budget.ReserveMemoryGB {
 		add("FAIL", "budget "+name, "guest memory exceeds host capacity after reservations")
 	}

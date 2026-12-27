@@ -24,6 +24,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/linuxguest"
 	"github.com/GomerPiles/bivouac/internal/paths"
 	"github.com/GomerPiles/bivouac/internal/provider/vz"
+	"github.com/GomerPiles/bivouac/internal/provider/winsandbox"
 	"github.com/GomerPiles/bivouac/internal/vm"
 	"github.com/GomerPiles/bivouac/internal/winrunner"
 )
@@ -43,8 +44,10 @@ Daemon:
   uninstall remove the login item
 
 Setup:
-  setup [--pool FILE] configure a Windows x64 host with prepared guests
+  setup [--pool FILE] configure Windows Sandbox and Linux on Windows x64
+  setup --windows hcs use a prepared Windows image instead of Sandbox
   setup --plan        check Windows prerequisites without making changes
+  setup --check-sandbox  test an offline Windows guest without joining a pool
   setup --export-pool FILE  save shared pool settings without credentials
   setup --export-linux DIR  hash prepared Linux assets for transfer
   doctor              check host, config, credentials, engines
@@ -84,6 +87,13 @@ func run() int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if len(os.Args) >= 3 && os.Args[1] == "guest" && os.Args[2] == "sandbox" {
+		code, err := winsandbox.Guest(ctx, os.Args[3:])
+		if err != nil {
+			return 1
+		}
+		return int(code)
+	}
 	if err := dispatch(ctx, os.Args[1], os.Args[2:]); err != nil {
 		if errors.Is(err, errUsage) {
 			fmt.Fprint(os.Stderr, usage)

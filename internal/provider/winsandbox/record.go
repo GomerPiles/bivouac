@@ -14,9 +14,18 @@ import (
 
 // record is <Dir>/<instance name>.json.
 type record struct {
-	Name      string            `json:"name"`
-	SandboxID string            `json:"sandbox_id"`
-	Meta      provider.Metadata `json:"meta"`
+	Name         string            `json:"name"`
+	SandboxID    string            `json:"sandbox_id"`
+	Staged       bool              `json:"staged"`
+	StartPending bool              `json:"start_pending"`
+	Meta         provider.Metadata `json:"meta"`
+}
+
+// An interrupted wsb start can take effect after teardown observed an
+// empty slot. Keep its GUID after unstaging and expose it again only if
+// listed. No elapsed timeout proves the request can no longer complete.
+func (r record) visible(running bool) bool {
+	return !r.StartPending || r.Staged || running
 }
 
 const maxRecord = 4096

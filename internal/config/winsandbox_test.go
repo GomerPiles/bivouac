@@ -20,6 +20,9 @@ idle_pool = 1
 experimental = true
 memory_gb = 8
 gpu = true
+trusted = true
+runner_archive = 'D:\Inputs\runner.zip'
+runner_sha256 = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 `
 
 func TestWinSandboxConfig(t *testing.T) {
@@ -28,7 +31,7 @@ func TestWinSandboxConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := c.Providers["sandbox"].WinSandbox
-	if w == nil || w.MemoryGB != 8 || !w.GPU {
+	if w == nil || w.MemoryGB != 8 || !w.GPU || !w.Trusted || w.RunnerArchive == "" || len(w.RunnerSHA256) != 64 {
 		t.Fatal("winsandbox settings not parsed", w)
 	}
 	if warn, limit := w.KernelPoolPercents(); warn != 25 || limit != 50 {
@@ -41,6 +44,10 @@ func TestWinSandboxConfig(t *testing.T) {
 		t.Fatal("explicit kernel pool thresholds", warn, limit)
 	}
 	for name, text := range map[string]string{
+		"untrusted":        strings.Replace(winSandboxExample, "trusted = true", "trusted = false", 1),
+		"no consent":       strings.Replace(winSandboxExample, "trusted = true", "", 1),
+		"relative runner":  strings.Replace(winSandboxExample, `D:\Inputs\`, "", 1),
+		"bad pin":          strings.Replace(winSandboxExample, "aaaa", "zzzz", 1),
 		"not experimental": strings.Replace(winSandboxExample, "experimental = true", "experimental = false", 1),
 		"memory missing":   strings.Replace(winSandboxExample, "memory_gb = 8", "", 1),
 		"memory low":       strings.Replace(winSandboxExample, "memory_gb = 8", "memory_gb = 1", 1),

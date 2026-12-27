@@ -194,10 +194,12 @@ func buildProviders(ctx context.Context, cfg *config.Config, store *state.Store,
 				closeProviders(out)
 				return nil, fmt.Errorf("provider %q: type %q not implemented on this host", name, p.Type)
 			}
-			// Without a runner, every guest would fail after its JIT
-			// registration and leak kernel pool until the host reboots.
-			closeProviders(out)
-			return nil, errWinSandboxRefused(name)
+			sandbox, err := buildWinSandboxProvider(name, *p.WinSandbox, store)
+			if err != nil {
+				closeProviders(out)
+				return nil, err
+			}
+			out[name] = sandbox
 		case "vz":
 			count := cfg.Budget.MaxInstances
 			if err := vm.EnsureNetworkFDs(count*(max(256, cfg.Cache.MaxConnections)+32) + 256); err != nil {

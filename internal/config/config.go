@@ -144,11 +144,14 @@ type HCS struct {
 // reboot, so admission warns, then stops, at these percentages of physical
 // memory (0 selects 25 and 50).
 type WinSandbox struct {
-	Experimental           bool `toml:"experimental"`
-	MemoryGB               int  `toml:"memory_gb"`
-	GPU                    bool `toml:"gpu"`
-	KernelPoolWarnPercent  int  `toml:"kernel_pool_warn_percent"`
-	KernelPoolLimitPercent int  `toml:"kernel_pool_limit_percent"`
+	Trusted                bool   `toml:"trusted"`
+	RunnerArchive          string `toml:"runner_archive"`
+	RunnerSHA256           string `toml:"runner_sha256"`
+	Experimental           bool   `toml:"experimental"`
+	MemoryGB               int    `toml:"memory_gb"`
+	GPU                    bool   `toml:"gpu"`
+	KernelPoolWarnPercent  int    `toml:"kernel_pool_warn_percent"`
+	KernelPoolLimitPercent int    `toml:"kernel_pool_limit_percent"`
 }
 
 // KernelPoolPercents returns the effective warn and limit thresholds.
@@ -626,7 +629,13 @@ func (c *Config) Validate() error {
 			}
 			w := p.WinSandbox
 			if !w.Experimental {
-				errs = append(errs, fmt.Errorf("provider %q: winsandbox requires experimental = true until its runner transport is built", name))
+				errs = append(errs, fmt.Errorf("provider %q: winsandbox requires experimental = true", name))
+			}
+			if !w.Trusted {
+				errs = append(errs, fmt.Errorf("provider %q: winsandbox requires trusted = true because jobs can reach the host and LAN", name))
+			}
+			if !windowsPath(w.RunnerArchive) || len(w.RunnerSHA256) != 64 || strings.Trim(w.RunnerSHA256, "0123456789abcdefABCDEF") != "" {
+				errs = append(errs, fmt.Errorf("provider %q: winsandbox requires an absolute local runner_archive and runner_sha256", name))
 			}
 			if w.MemoryGB < 2 || w.MemoryGB > 64 {
 				errs = append(errs, fmt.Errorf("provider %q: winsandbox requires memory_gb in 2..64", name))
