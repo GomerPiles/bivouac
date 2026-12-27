@@ -12,7 +12,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/config"
 )
 
-// Pool contains only the routing settings shared by hosts. Scale set names
+// Pool contains shared routing settings and an optional Linux ZIP digest. Scale set names
 // are also labels, but each listener needs its own set and session.
 type Pool struct {
 	URL               string   `toml:"url"`
@@ -21,6 +21,7 @@ type Pool struct {
 	RunnerGroup       string   `toml:"runner_group"`
 	WindowsLabels     []string `toml:"windows_labels"`
 	LinuxLabels       []string `toml:"linux_labels"`
+	LinuxSHA256       string   `toml:"linux_sha256,omitempty"`
 }
 
 func PoolFromConfig(c *config.Config) (Pool, error) {
@@ -52,6 +53,9 @@ func PoolFromConfig(c *config.Config) (Pool, error) {
 }
 
 func (p Pool) validate(names ...string) error {
+	if p.LinuxSHA256 != "" && (len(p.LinuxSHA256) != 64 || strings.Trim(p.LinuxSHA256, "0123456789abcdefABCDEF") != "") {
+		return errors.New("invalid Linux ZIP SHA-256 in pool file")
+	}
 	// Imported profiles must never redirect App authentication to another host.
 	if ok, _ := regexp.MatchString(`^https://github\.com/[a-zA-Z0-9-]+(/[a-zA-Z0-9_.-]*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)?/?$`, p.URL); !ok {
 		return errors.New("pool URL must identify a github.com organization or repository")

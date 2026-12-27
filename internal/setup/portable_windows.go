@@ -2,6 +2,7 @@ package setup
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -47,7 +48,7 @@ func ExportLinux(c config.Crosvm, dir string) ([]byte, error) {
 		}
 		*field = filepath.ToSlash(rel)
 	}
-	hashes, err := m.hashes(dir)
+	hashes, err := m.hashes(context.Background(), dir)
 	if err != nil {
 		return nil, err
 	}
@@ -65,13 +66,17 @@ func ExportLinux(c config.Crosvm, dir string) ([]byte, error) {
 // ImportLinux checks local files against a trusted manifest. The manifest
 // must come from the operator, since its digests cannot authenticate itself.
 func ImportLinux(data []byte, dir string) (config.Crosvm, error) {
+	return importLinux(context.Background(), data, dir)
+}
+
+func importLinux(ctx context.Context, data []byte, dir string) (config.Crosvm, error) {
 	var m linuxManifest
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
 	if len(data) > portableLimit || d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || len(m.SHA256) == 0 {
 		return config.Crosvm{}, errors.New("invalid portable Linux manifest")
 	}
-	hashes, err := m.hashes(dir)
+	hashes, err := m.hashes(ctx, dir)
 	if err != nil {
 		return config.Crosvm{}, err
 	}
@@ -87,7 +92,7 @@ func ImportLinux(data []byte, dir string) (config.Crosvm, error) {
 	}, nil
 }
 
-func (m linuxManifest) hashes(dir string) (map[string]string, error) {
+func (m linuxManifest) hashes(ctx context.Context, dir string) (map[string]string, error) {
 	if ok, _ := regexp.MatchString(`^[a-z0-9][a-z0-9-]{0,30}$`, m.User); !ok || path.Base(m.Disk) != "disk.raw" {
 		return nil, errors.New("expected a Linux guest account and prepared disk.raw")
 	}
@@ -140,9 +145,9 @@ func (m linuxManifest) hashes(dir string) (map[string]string, error) {
 			return nil, errors.New("cannot open Linux asset")
 		}
 		h := sha256.New()
-		n, err := io.Copy(h, f)
+		n, err := io.Copy(h, zipInput{ctx, f})
 		if err = errors.Join(err, f.Close()); err != nil || n == 0 {
-			return nil, errors.New("cannot hash Linux asset")
+			return nil, errors.Join(ctx.Err(), errors.New("cannot hash Linux asset"))
 		}
 		hashes[file] = hex.EncodeToString(h.Sum(nil))
 	}
