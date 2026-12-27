@@ -10,7 +10,15 @@ import (
 	"strings"
 
 	"github.com/GomerPiles/bivouac/internal/guestagent"
+	"github.com/GomerPiles/bivouac/internal/winhost"
 )
+
+// SetupImage accepts only images whose protected manifest supplies the
+// current agent contract and both fields required by the manager.
+func SetupImage(path string) bool {
+	contract, guest := imageFacts(path, winhost.CheckProtected)
+	return contract == guestagent.WindowsContract && guest.Name != "" && guest.User != ""
+}
 
 // Missing, unprotected, malformed and legacy manifests all report contract 0.
 // The serving host can read protected image directories; the manager cannot.
