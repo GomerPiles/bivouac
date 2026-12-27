@@ -4,4 +4,5 @@ package setup
 type Check struct {
 	Name, Detail string
 	Blocked      bool
+	repair       string
 }

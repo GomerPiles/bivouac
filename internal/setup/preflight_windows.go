@@ -47,7 +47,7 @@ func hypervisorCheck(present, firmware bool) Check {
 	if !firmware {
 		detail = "CPU virtualization in firmware, " + detail
 	}
-	return Check{Name: name, Detail: "cannot confirm an active hypervisor. Check " + detail + " and restart after changes", Blocked: true}
+	return Check{Name: name, Detail: "cannot confirm an active hypervisor. Check " + detail + " and restart after changes", Blocked: true, repair: enableVirtualization}
 }
 
 func serviceCheck(name string) Check {
@@ -78,11 +78,13 @@ func serviceState(name string) (uint32, error) {
 func describeService(name string, state uint32, err error) Check {
 	switch {
 	case errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST):
-		return Check{Name: name, Detail: "service missing. Enable Hyper-V and restart", Blocked: true}
+		return Check{Name: name, Detail: "service missing. Enable Hyper-V and restart", Blocked: true, repair: enableVirtualization}
 	case err != nil:
 		return Check{Name: name, Detail: "cannot query service status. Check service permissions", Blocked: true}
+	case state == windows.SERVICE_STOPPED:
+		return Check{Name: name, Detail: "start this service before running Windows guests", Blocked: true, repair: "Start " + name}
 	case state != windows.SERVICE_RUNNING:
-		return Check{Name: name, Detail: "start this service before running Windows guests", Blocked: true}
+		return Check{Name: name, Detail: "service is transitioning or paused. Wait for it to run and retry", Blocked: true}
 	default:
 		return Check{Name: name, Detail: "service running"}
 	}
@@ -95,7 +97,7 @@ func regularFile(path string) bool {
 
 func sshCheck(installed bool) Check {
 	if !installed {
-		return Check{Name: "OpenSSH", Detail: "install OpenSSH Client in Windows Optional features", Blocked: true}
+		return Check{Name: "OpenSSH", Detail: "install OpenSSH Client in Windows Optional features", Blocked: true, repair: installOpenSSH}
 	}
 	return Check{Name: "OpenSSH", Detail: "system ssh and scp found"}
 }
