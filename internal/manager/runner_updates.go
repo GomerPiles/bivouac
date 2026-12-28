@@ -4,6 +4,8 @@ import (
 	"context"
 	"math/rand/v2"
 	"time"
+
+	"github.com/GomerPiles/bivouac/internal/config"
 )
 
 // Runs with the manager lifetime. Downloads never take the admission lock.
@@ -50,7 +52,8 @@ func (m *Manager) collectRunners(name string) {
 // A probe consumes normal host capacity but never opens a runner registration.
 // Run at most one probe at a time, including across a shared Windows/Linux slot.
 func (m *Manager) validatePendingRunner(ctx context.Context) {
-	if len(m.o.Runners) == 0 || time.Now().Before(m.nextProbe) {
+	// A fixed idle pool can reclaim a free slot in the same tick.
+	if len(m.o.Runners) == 0 || (m.o.Config.GitHub.Demand != config.DemandJIT && time.Now().Before(m.nextProbe)) {
 		return
 	}
 	m.nextProbe = time.Now().Add(5 * time.Second)

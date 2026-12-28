@@ -27,7 +27,7 @@ func validRuntime(a runner.Archive) bool {
 }
 
 // DeliverRunner streams the same header and tarball over SSH or the VZ agent.
-// The guest receives no host paths. Only explicit archive failures trigger rollback.
+// The guest receives no host paths. Archive failures back off longer than transport failures.
 func DeliverRunner(a runner.Archive, send func(io.Reader) ([]byte, error)) error {
 	if !validRuntime(a) {
 		return runner.Invalid(errors.New("invalid runner archive metadata"))
