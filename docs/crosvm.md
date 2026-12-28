@@ -208,8 +208,9 @@ and each overlay's exact backing metadata; the image contents are never hashed
 by the provider, including at clone creation, supervisor startup or doctor.
 The manager and supervisor recheck the DLL at creation and launch. The pin
 is required even with GPU disabled because the Windows binary imports it.
-Before upgrading, drain with `off`, confirm empty journals and add
-`gfxstream_sha256` to TOML and native options JSON using the verified bundle.
+Before upgrading, drain with `off`, confirm empty journals and update both
+`binary_sha256` and `gfxstream_sha256` in TOML and native options JSON using
+the [rebuilt bundle](../tools/crosvm/README.md).
 `on` records mode; run the ordinary controller
 with `bivouac run`. `off` drains and exits, including the cache service. The
 optional ordinary-user Windows login task is explicitly installed; privileged
@@ -226,11 +227,22 @@ the native fields above plus `name` and the isolated `controller_id`:
 
 ```text
 bivouac crosvm validate --options native-options.json --helper D:\RunnerTools\bivouac-linux-amd64 --cpu 2 --memory-mb 2048 --exercise-recovery
+# GPU runtime regression and recovery in a disposable clone:
+bivouac crosvm validate --options native-options.json --helper D:\RunnerTools\bivouac-linux-amd64 --memory-mb 3072 --exercise-gpu --exercise-recovery
 # Optional separate factory/reuse trial; no image is published:
 bivouac crosvm validate --options native-options.json --helper D:\RunnerTools\bivouac-linux-amd64 --cpu 2 --memory-mb 2048 --exercise-prepared-image
 ```
 
-It creates one recorded clone, proves generic guest/GPU readiness, reopens and
+`--exercise-gpu` requires `gpu = true`, the runner's bundled Node 24,
+the Linux/amd64 Vulkan loader, curl, GNU tar and access to registry.npmjs.org.
+The clone verifies a pinned WebGPU archive and builds a scratch container
+from guest files. With networking off and the driver supplied by CDI, it
+checks compute readback, kills a child with the readback still mapped,
+then repeats transfers from 256 bytes to 4 MiB across three devices.
+It verifies every output word and removes its files and image on exit.
+Normal readiness and image builds never download or run this probe.
+
+`--exercise-recovery` creates one recorded clone, proves generic guest/GPU readiness, reopens and
 adopts its provider, intentionally kills only the recorded supervisor, then
 confirms teardown. `crosvm cleanup --options native-options.json --name
 bivouac-linux-1234abcd` retries an exact retained native validation instance.
