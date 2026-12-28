@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/GomerPiles/bivouac/internal/runner"
 	"golang.org/x/sys/windows"
 )
 
@@ -41,10 +42,17 @@ func Bootstrap(ctx context.Context) error {
 		return bootstrapFailure(11)
 	}
 	if err := prepareRunner(ctx, inputDir, filepath.Dir(guestCLI), `C:\actions-runner`); err != nil {
+		if runner.IsInvalid(err) {
+			return bootstrapFailure(invalidRunnerCode)
+		}
 		return bootstrapFailure(12)
 	}
 	cmd := exec.CommandContext(ctx, `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, "-NoProfile", "-NonInteractive", "-Command", registerListener)
 	if err := cmd.Run(); err != nil {
+		// The task can exit before the first scheduler poll.
+		if _, err := os.Stat(filepath.Join(receiptDir, "runner.invalid")); err == nil {
+			return bootstrapFailure(invalidRunnerCode)
+		}
 		if code := cmd.ProcessState.ExitCode(); code >= 14 && code <= 16 {
 			return bootstrapFailure(code)
 		}
@@ -76,6 +84,7 @@ $deadline = [DateTime]::UtcNow.AddSeconds(15)
 do {
     Start-Sleep -Milliseconds 200
     if (Test-Path -LiteralPath 'C:\ProgramData\Bivouac\Delivery\failed') { exit 16 }
+    if (Test-Path -LiteralPath 'C:\ProgramData\Bivouac\Delivery\runner.invalid') { exit 16 }
     if ((Get-ScheduledTask -TaskName $name -TaskPath '\').State -eq 'Running') { exit 0 }
 } while ([DateTime]::UtcNow -lt $deadline)
 if ((Get-ScheduledTaskInfo -TaskName $name).LastTaskResult -eq 1) { exit 16 }

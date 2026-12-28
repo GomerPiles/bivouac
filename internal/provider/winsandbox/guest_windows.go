@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/GomerPiles/bivouac/internal/runner"
 	"github.com/GomerPiles/bivouac/internal/winrunner"
 )
 
@@ -48,7 +49,7 @@ func Guest(ctx context.Context, args []string) (uint32, error) {
 			for _, v := range []struct {
 				file string
 				code uint32
-			}{{"failed", failedCode}, {"smoke", smokeCode}, {"accepted", acceptedCode}, {"public", readyCode}} {
+			}{{"runner.invalid", invalidRunnerCode}, {"failed", failedCode}, {"smoke", smokeCode}, {"accepted", acceptedCode}, {"public", readyCode}} {
 				if _, err := os.Stat(filepath.Join(receiptDir, v.file)); err == nil {
 					if v.code == readyCode {
 						if _, err := os.Stat(filepath.Join(receiptDir, "hardware")); errors.Is(err, os.ErrNotExist) {
@@ -105,10 +106,18 @@ func listen(ctx context.Context) (err error) {
 	}
 	defer func() {
 		if err != nil {
-			_ = os.WriteFile(filepath.Join(receiptDir, "failed"), nil, 0600)
+			marker := "failed"
+			if runner.IsInvalid(err) {
+				marker = "runner.invalid"
+			}
+			_ = os.WriteFile(filepath.Join(receiptDir, marker), nil, 0600)
 		}
 	}()
-	if err = winrunner.SandboxReady(); err != nil {
+	version, err := readBounded(filepath.Join(inputDir, "runner.version"), 32)
+	if err != nil {
+		return err
+	}
+	if err = winrunner.SandboxReady(ctx, string(version)); err != nil {
 		return err
 	}
 	if winrunner.SandboxGPU() {

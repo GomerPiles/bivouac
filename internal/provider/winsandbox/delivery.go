@@ -11,26 +11,28 @@ import (
 	"time"
 
 	"github.com/GomerPiles/bivouac/internal/provider"
+	"github.com/GomerPiles/bivouac/internal/runner"
 	"github.com/GomerPiles/bivouac/internal/wsb"
 )
 
 const (
-	guestCLI      = "C:\\Program Files\\Bivouac\\bivouac.exe"
-	inputDir      = "C:\\BivouacInput"
-	maxJIT        = 128 << 10
-	deliveryInfo  = "bivouac sandbox delivery"
-	readyCode     = 0x12000001
-	waitingCode   = 0x12000002
-	acceptedCode  = 0x12000003
-	smokeCode     = 0x12000004
-	failedCode    = 0x12000005
-	softwareCode  = 0x12000006
-	keyTag        = 0x31000000
-	absentCode    = 0x41000000
-	startingCode  = 0x42000000
-	listeningCode = 0x43000000
-	runningCode   = 0x44000000
-	exitTag       = 0x45000000
+	guestCLI          = "C:\\Program Files\\Bivouac\\bivouac.exe"
+	inputDir          = "C:\\BivouacInput"
+	maxJIT            = 128 << 10
+	deliveryInfo      = "bivouac sandbox delivery"
+	readyCode         = 0x12000001
+	waitingCode       = 0x12000002
+	acceptedCode      = 0x12000003
+	smokeCode         = 0x12000004
+	failedCode        = 0x12000005
+	softwareCode      = 0x12000006
+	invalidRunnerCode = 0x12000007
+	keyTag            = 0x31000000
+	absentCode        = 0x41000000
+	startingCode      = 0x42000000
+	listeningCode     = 0x43000000
+	runningCode       = 0x44000000
+	exitTag           = 0x45000000
 )
 
 func guestCommand(mode string) []string { return []string{guestCLI, "guest", "sandbox", mode} }
@@ -134,6 +136,9 @@ func (p *Provider) waitGuest(ctx context.Context, c Client, id string, want uint
 		code, err := c.Exec(ctx, id, guestCommand("delivery"))
 		if errors.Is(err, wsb.ErrNotRunning) {
 			return err
+		}
+		if err == nil && code == invalidRunnerCode {
+			return runner.Invalid(errors.New("sandbox listener version check failed"))
 		}
 		if err == nil && code == softwareCode {
 			if p.opts.GPU {

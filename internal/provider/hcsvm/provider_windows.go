@@ -31,6 +31,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/diag"
 	"github.com/GomerPiles/bivouac/internal/guestagent"
 	"github.com/GomerPiles/bivouac/internal/provider"
+	"github.com/GomerPiles/bivouac/internal/runner"
 	"github.com/GomerPiles/bivouac/internal/vmhost"
 	"github.com/GomerPiles/bivouac/internal/winhost"
 	"github.com/GomerPiles/bivouac/internal/winrunner"
@@ -271,8 +272,15 @@ func (p *Provider) run(ctx context.Context, name string, argv []string, stdin []
 	return out, err
 }
 
-func (p *Provider) config(g vmhost.GuestInfo) ([]byte, error) {
-	c := winrunner.Config{NativeName: p.opts.GuestName, RunnerName: g.Name, ControllerID: p.opts.ControllerID, User: p.opts.GuestUser, RunnerDir: p.opts.RunnerDir, Archive: p.opts.RunnerArchive != "", ArchiveSHA256: p.opts.RunnerSHA256}
+func (p *Provider) config(g vmhost.GuestInfo, archive runner.Archive) ([]byte, error) {
+	c := winrunner.Config{NativeName: p.opts.GuestName, RunnerName: g.Name, ControllerID: p.opts.ControllerID, User: p.opts.GuestUser, RunnerDir: p.opts.RunnerDir, Archive: archive.Path != "", ArchiveSHA256: archive.SHA256}
+	// Existing images may already contain an unconfigured runner. Never
+	// merge two versions or replace files from the image.
+	if archive.Version != "" {
+		c.RunnerVersion = archive.Version
+		c.ImageRunnerDir = c.RunnerDir
+		c.RunnerDir = `C:\bivouac-runner`
+	}
 	if g.Network != nil {
 		c.Address, c.Gateway, c.Prefix, c.MAC = g.Network.Address, g.Network.Gateway, g.Network.Prefix, g.Network.MAC
 	}
@@ -320,7 +328,11 @@ func (p *Provider) ready(ctx context.Context, name string, t *timing) error {
 		return err
 	}
 	t.begin(stepConfig)
-	config, err := p.config(g)
+	archive, err := winrunner.SelectArchive(ctx, p.opts.RunnerArchive, p.opts.RunnerSHA256)
+	if err != nil {
+		return err
+	}
+	config, err := p.config(g, archive)
 	if err != nil {
 		return err
 	}
@@ -329,12 +341,12 @@ func (p *Provider) ready(ctx context.Context, name string, t *timing) error {
 		return err
 	}
 	t.begin(stepDeliveryHelper)
-	if err := sendFile(ctx, s, p.opts.Helper, "bivouac-helper.exe", ""); err != nil {
+	if err := sendFile(ctx, s, p.opts.Helper, "bivouac-helper.exe", "", 0); err != nil {
 		return err
 	}
-	if p.opts.RunnerArchive != "" {
+	if archive.Path != "" {
 		t.begin(stepDeliveryRunner)
-		if err := sendFile(ctx, s, p.opts.RunnerArchive, "bivouac-runner.zip", p.opts.RunnerSHA256); err != nil {
+		if err := sendFile(ctx, s, archive.Path, "bivouac-runner.zip", archive.SHA256, archive.Size); err != nil {
 			return err
 		}
 	}
@@ -358,12 +370,23 @@ func (p *Provider) ready(ctx context.Context, name string, t *timing) error {
 	}
 	t.begin(stepDesktopProof)
 	var desktop struct {
-		Ready   bool   `json:"ready"`
-		Session uint32 `json:"session"`
-		Desktop string `json:"desktop"`
+		Ready         bool   `json:"ready"`
+		Session       uint32 `json:"session"`
+		Desktop       string `json:"desktop"`
+		RunnerVersion string `json:"runner_version"`
+		RunnerInvalid bool   `json:"runner_invalid"`
 	}
-	if json.Unmarshal(out, &desktop) != nil || !desktop.Ready || desktop.Session == 0 || desktop.Desktop != "Default" {
+	if json.Unmarshal(out, &desktop) != nil {
+		return errors.New("invalid guest readiness response")
+	}
+	if desktop.RunnerInvalid {
+		return runner.Invalid(errors.New("guest failed to install or verify the selected Windows runner"))
+	}
+	if !desktop.Ready || desktop.Session == 0 || desktop.Desktop != "Default" {
 		return errors.New("guest interactive desktop readiness was not proven")
+	}
+	if desktop.RunnerVersion != archive.Version {
+		return runner.Invalid(errors.New("guest listener version differs from the selected Windows runner"))
 	}
 	if p.opts.GPU {
 		t.begin(stepGPUProof)
@@ -408,12 +431,7 @@ func (p *Provider) syncClock(ctx context.Context, s Session) error {
 	return nil
 }
 
-func sendFile(ctx context.Context, s Session, path, name, expected string) error {
-	if expected != "" {
-		if err := winrunner.VerifyArchive(path, expected); err != nil {
-			return err
-		}
-	}
+func sendFile(ctx context.Context, s Session, path, name, expected string, size int64) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -423,6 +441,9 @@ func sendFile(ctx context.Context, s Session, path, name, expected string) error
 	if err != nil || !info.Mode().IsRegular() {
 		return errors.New("guest transfer source is not a regular file")
 	}
+	if expected != "" && (info.Size() < 1 || info.Size() > 512<<20 || size != 0 && info.Size() != size) {
+		return runner.Invalid(errors.New("unexpected runner archive size"))
+	}
 	hash := sha256.New()
 	n, err := io.Copy(hash, io.LimitReader(f, 1<<30+1))
 	if err != nil || n != info.Size() || n > 1<<30 {
@@ -430,7 +451,7 @@ func sendFile(ctx context.Context, s Session, path, name, expected string) error
 	}
 	digest := hex.EncodeToString(hash.Sum(nil))
 	if expected != "" && !strings.EqualFold(expected, digest) {
-		return errors.New("runner archive hash differs")
+		return runner.Invalid(errors.New("runner archive hash differs"))
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err

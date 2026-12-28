@@ -8,27 +8,47 @@
 package winrunner
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
+
+	"github.com/GomerPiles/bivouac/internal/runner"
 )
 
 // Config is the per-instance guest configuration, delivered as JSON.
 type Config struct {
-	NativeName    string `json:"native_name"`
-	RunnerName    string `json:"runner_name"`
-	ControllerID  string `json:"controller_id"`
-	User          string `json:"user"`
-	RunnerDir     string `json:"runner_dir"`
-	Address       string `json:"address"`
-	Gateway       string `json:"gateway"`
-	Prefix        int    `json:"prefix"`
-	MAC           string `json:"mac"`
-	Archive       bool   `json:"archive"`
-	ArchiveSHA256 string `json:"archive_sha256"`
+	NativeName     string `json:"native_name"`
+	RunnerName     string `json:"runner_name"`
+	ControllerID   string `json:"controller_id"`
+	User           string `json:"user"`
+	RunnerDir      string `json:"runner_dir"`
+	ImageRunnerDir string `json:"image_runner_dir,omitempty"`
+	RunnerVersion  string `json:"runner_version,omitempty"`
+	Address        string `json:"address"`
+	Gateway        string `json:"gateway"`
+	Prefix         int    `json:"prefix"`
+	MAC            string `json:"mac"`
+	Archive        bool   `json:"archive"`
+	ArchiveSHA256  string `json:"archive_sha256"`
+}
+
+// SelectArchive preserves the configured ZIP or preinstalled runner when
+// the manager has no selection for this guest.
+func SelectArchive(ctx context.Context, path, digest string) (runner.Archive, error) {
+	a, ok := runner.FromContext(ctx)
+	if !ok {
+		return runner.Archive{Path: path, SHA256: digest}, nil
+	}
+	if !filepath.IsAbs(a.Path) || !runner.ValidVersion(a.Version) || a.Size < 1 || a.Size > 512<<20 ||
+		len(a.SHA256) != 64 || strings.Trim(a.SHA256, "0123456789abcdefABCDEF") != "" {
+		return runner.Archive{}, runner.Invalid(errors.New("invalid Windows runner selection"))
+	}
+	return a, nil
 }
 
 // ValidRunnerDir restricts the runner to a dedicated directory on the guest's

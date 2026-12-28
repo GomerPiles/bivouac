@@ -140,6 +140,64 @@ func installGuestFile(root *os.Root, source, target string, limit int64) error {
 	return root.Rename(temporary, target)
 }
 
+func unconfigured(dir string) error {
+	for _, name := range []string{".runner", ".credentials", ".credentials_rsaparams"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("expected an unconfigured runner")
+		}
+	}
+	return nil
+}
+
+type versionOutput struct{ strings.Builder }
+
+func (v *versionOutput) Write(b []byte) (int, error) {
+	if len(b) > 128-v.Len() {
+		return 0, errors.New("oversized listener version")
+	}
+	return v.Builder.Write(b)
+}
+
+// Probe the actual guest executable before registration. Never return guest
+// output as diagnostics or accept a version reported by the archive name.
+func checkListener(ctx context.Context, dir, expected string) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(dir, "bin", "Runner.Listener.exe"), "--version")
+	cmd.Dir = dir
+	cmd.WaitDelay = 2 * time.Second
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	var version versionOutput
+	cmd.Stdout = &version
+	if cmd.Run() != nil || (expected != "" && strings.TrimSpace(version.String()) != expected) {
+		return errors.New("guest listener version check failed")
+	}
+	return nil
+}
+
+func installRunner(ctx context.Context, cfg Config) error {
+	if cfg.Archive {
+		archive := filepath.Join(guestBase, "bivouac-runner.zip")
+		if err := VerifyArchive(archive, cfg.ArchiveSHA256); err != nil {
+			return err
+		}
+		if err := ExtractRunner(ctx, archive, cfg.RunnerDir); err != nil {
+			return err
+		}
+	}
+	listener, err := os.Lstat(filepath.Join(cfg.RunnerDir, "bin", "Runner.Listener.exe"))
+	if err != nil || !listener.Mode().IsRegular() || listener.Size() == 0 {
+		return errors.New("generic official runner is not installed")
+	}
+	if err := unconfigured(cfg.RunnerDir); err != nil {
+		return err
+	}
+	if cfg.RunnerVersion != "" {
+		return checkListener(ctx, cfg.RunnerDir, cfg.RunnerVersion)
+	}
+	return nil
+}
+
 func guestPrepare(ctx context.Context, out io.Writer) error {
 	if err := checkGuestExecutable(); err != nil {
 		return err
@@ -196,25 +254,22 @@ func guestPrepare(ctx context.Context, out io.Writer) error {
 			return errors.New("configure static guest IPv4 network")
 		}
 	}
+	if cfg.RunnerVersion != "" {
+		if !cfg.Archive || !ValidRunnerDir(cfg.ImageRunnerDir) || unconfigured(cfg.ImageRunnerDir) != nil {
+			return errors.New("expected an unconfigured image runner directory")
+		}
+	}
+	if err := installRunner(ctx, cfg); err != nil {
+		if cfg.RunnerVersion != "" && ctx.Err() == nil {
+			return json.NewEncoder(out).Encode(struct {
+				Invalid bool `json:"runner_invalid"`
+			}{true})
+		}
+		return err
+	}
 	if cfg.Archive {
-		archive := filepath.Join(guestBase, "bivouac-runner.zip")
-		if err := VerifyArchive(archive, cfg.ArchiveSHA256); err != nil {
-			return err
-		}
-		if err := ExtractRunner(ctx, archive, cfg.RunnerDir); err != nil {
-			return err
-		}
 		if err := root.Remove("bivouac-runner.zip"); err != nil {
 			return err
-		}
-	}
-	listener, err := os.Lstat(filepath.Join(cfg.RunnerDir, "bin", "Runner.Listener.exe"))
-	if err != nil || !listener.Mode().IsRegular() {
-		return errors.New("generic official runner is not installed")
-	}
-	for _, name := range []string{".runner", ".credentials"} {
-		if _, err := os.Lstat(filepath.Join(cfg.RunnerDir, name)); !errors.Is(err, os.ErrNotExist) {
-			return errors.New("baseline contains a configured runner")
 		}
 	}
 	// This command already runs in the agent's console session; no probe task.
@@ -226,7 +281,10 @@ func guestPrepare(ctx context.Context, out io.Writer) error {
 	if err := writeGuestJSON("desktop.json", proof); err != nil {
 		return err
 	}
-	return json.NewEncoder(out).Encode(proof)
+	return json.NewEncoder(out).Encode(struct {
+		desktopProof
+		Version string `json:"runner_version,omitempty"`
+	}{proof, cfg.RunnerVersion})
 }
 
 func guestStart(ctx context.Context, cfg Config) error {

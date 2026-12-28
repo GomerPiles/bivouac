@@ -7,12 +7,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +22,41 @@ import (
 	"github.com/GomerPiles/bivouac/internal/guestagent"
 	"golang.org/x/sys/windows"
 )
+
+func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "--version" && filepath.Base(os.Args[0]) == "Runner.Listener.exe" {
+		fmt.Println(os.Getenv("BIVOUAC_TEST_LISTENER_VERSION"))
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func TestCheckListener(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "Runner.Listener.exe"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	const want = "2.345.1"
+	for _, reported := range []string{want, "", "2.345.11", "unexpected output", want + strings.Repeat(" ", 128)} {
+		t.Setenv("BIVOUAC_TEST_LISTENER_VERSION", reported)
+		err := checkListener(t.Context(), dir, want)
+		if (err == nil) != (reported == want) || err != nil && strings.Contains(err.Error(), "unexpected output") {
+			t.Fatal("invalid listener version verdict", err)
+		}
+	}
+}
 
 func TestGuestListenerRefusesExistingCancellation(t *testing.T) {
 	root := guestTestRoot(t)

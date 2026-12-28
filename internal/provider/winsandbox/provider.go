@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/GomerPiles/bivouac/internal/provider"
+	"github.com/GomerPiles/bivouac/internal/runner"
+	"github.com/GomerPiles/bivouac/internal/winrunner"
 	"github.com/GomerPiles/bivouac/internal/wsb"
 )
 
@@ -175,7 +177,11 @@ func (p *Provider) Start(ctx context.Context, name string, launchLog io.Writer) 
 		return fmt.Errorf("winsandbox start: %w", wsb.ErrSlotBusy)
 	}
 	dir := p.input(name)
-	if err = stage(dir, p.opts.Executable, p.opts.RunnerArchive, p.opts.RunnerSHA256); err != nil {
+	archive, err := winrunner.SelectArchive(ctx, p.opts.RunnerArchive, p.opts.RunnerSHA256)
+	if err != nil {
+		return err
+	}
+	if err = stage(dir, p.opts.Executable, archive); err != nil {
 		return err
 	}
 	rec.Staged = true
@@ -229,6 +235,9 @@ func (p *Provider) WaitReady(ctx context.Context, name string) error {
 		return fmt.Errorf("sandbox bootstrap: %w", err)
 	}
 	if code != 0 {
+		if code == invalidRunnerCode {
+			return runner.Invalid(errors.New("sandbox rejected the runner archive"))
+		}
 		return bootstrapFailure(code)
 	}
 	return p.waitGuest(ctx, c, id, readyCode)
