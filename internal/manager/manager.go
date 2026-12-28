@@ -23,6 +23,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/github"
 	"github.com/GomerPiles/bivouac/internal/hostinfo"
 	"github.com/GomerPiles/bivouac/internal/perf"
+	"github.com/GomerPiles/bivouac/internal/presence"
 	"github.com/GomerPiles/bivouac/internal/provider"
 	"github.com/GomerPiles/bivouac/internal/runner"
 	"github.com/GomerPiles/bivouac/internal/state"
@@ -40,6 +41,7 @@ type Options struct {
 	GitHub       github.ScaleSets
 	JIT          github.JITRunners
 	Host         hostinfo.Info
+	Presence     presence.Sampler
 	Log          *slog.Logger
 	// LogDir receives per-instance launch logs; DiagDir the diagnostics.
 	LogDir  string
@@ -86,21 +88,23 @@ type Options struct {
 type Manager struct {
 	o Options
 
-	admissionMu  sync.Mutex // capacity check and durable reservation across pollers
-	mu           sync.Mutex
-	root         context.Context // Run's context; instance lifecycles hang off it, not off a poller
-	accepting    atomic.Bool     // mode is on: capacity may be offered and guests launched
-	runs         map[string]*run // active instance goroutines by instance ID
-	pollers      map[string]*poller
-	events       chan struct{}
-	phase        string
-	wg           sync.WaitGroup
-	launchRetry  map[string]time.Time    // guarded by mu; after a failed instance, when launches may retry without a fresh demand signal
-	runtimes     map[string]runtimeState // guarded by mu; separate from pool retries
-	previousMode control.Mode            // guarded by mu; last mode observed by the loop
-	nextProbe    time.Time               // owned by the control loop
-	lastCapacity map[string]int          // last published slots, owned by the control loop
-	admissions   map[string]admission    // guarded by mu; last verdict of each provider.Admitter
+	admissionMu    sync.Mutex // capacity check and durable reservation across pollers
+	mu             sync.Mutex
+	root           context.Context // Run's context; instance lifecycles hang off it, not off a poller
+	accepting      atomic.Bool     // mode is on: capacity may be offered and guests launched
+	runs           map[string]*run // active instance goroutines by instance ID
+	pollers        map[string]*poller
+	events         chan struct{}
+	phase          string
+	wg             sync.WaitGroup
+	launchRetry    map[string]time.Time    // guarded by mu; after a failed instance, when launches may retry without a fresh demand signal
+	runtimes       map[string]runtimeState // guarded by mu; separate from pool retries
+	previousMode   control.Mode            // guarded by mu; last mode observed by the loop
+	nextProbe      time.Time               // owned by the control loop
+	lastCapacity   map[string]int          // last published slots, owned by the control loop
+	admissions     map[string]admission    // guarded by mu; last verdict of each provider.Admitter
+	presence       *presence.Tracker       // owned by the control loop when cfg.Presence.Enabled
+	presenceStatus *control.PresenceStatus // guarded by mu
 }
 
 type admission struct {
@@ -177,7 +181,18 @@ func New(o Options) (*Manager, error) {
 	if o.ProviderTimeout == 0 {
 		o.ProviderTimeout = 2 * time.Minute
 	}
-	return &Manager{o: o, runs: map[string]*run{}, pollers: map[string]*poller{}, events: make(chan struct{}, 1), launchRetry: map[string]time.Time{}, runtimes: map[string]runtimeState{}, admissions: map[string]admission{}}, nil
+	var tracker *presence.Tracker
+	if o.Config.Presence.Enabled {
+		if o.Presence == nil {
+			return nil, errors.New("manager: presence sampler required when presence is enabled")
+		}
+		tracker = presence.NewTracker(presence.Policy{
+			IdleAfter:    o.Config.Presence.IdleAfter.Duration,
+			ResumeOnLock: o.Config.Presence.ResumeOnLock,
+			LockGrace:    o.Config.Presence.LockGrace.Duration,
+		})
+	}
+	return &Manager{o: o, runs: map[string]*run{}, pollers: map[string]*poller{}, events: make(chan struct{}, 1), launchRetry: map[string]time.Time{}, runtimes: map[string]runtimeState{}, admissions: map[string]admission{}, presence: tracker}, nil
 }
 
 // Run executes the control loop until ctx is cancelled or the mode is off and
@@ -192,7 +207,7 @@ func (m *Manager) Run(ctx context.Context) error {
 	m.mu.Lock()
 	m.previousMode = mode
 	m.mu.Unlock()
-	m.accepting.Store(err == nil && mode == control.ModeOn)
+	m.accepting.Store(err == nil && mode == control.ModeOn && m.presence == nil)
 	if err := m.activateStartup(runCtx, mode); err != nil {
 		return err
 	}
@@ -264,15 +279,56 @@ func (m *Manager) Run(ctx context.Context) error {
 	}
 }
 
-// apply moves the daemon toward the mode. It reports whether the daemon
-// should exit.
+const presenceSampleTimeout = 5 * time.Second
+
+func (m *Manager) evaluatePresence(ctx context.Context, mode control.Mode) (effective control.Mode, paused bool) {
+	if m.presence == nil {
+		return mode, false
+	}
+	pctx, cancel := context.WithTimeout(ctx, presenceSampleTimeout)
+	sample, err := m.o.Presence.Sample(pctx)
+	cancel()
+	ev := m.presence.Evaluate(time.Now(), sample, err)
+	if ev.ErrorChanged {
+		if ev.Err != nil {
+			m.o.Log.Warn("presence check unavailable; pausing admission", "error", ev.Err)
+		} else {
+			m.o.Log.Info("presence check recovered")
+		}
+	}
+	if ev.Changed {
+		m.o.Log.Info("host presence", "state", ev.State, "reason", ev.Reason, "locked", sample.Locked, "busy", sample.Busy)
+	}
+	effective = mode
+	if mode == control.ModeOn && ev.State == presence.StateActive {
+		paused = true
+		if m.o.Config.Presence.OnActive == config.PresenceStop {
+			effective = control.ModeStop
+		} else {
+			effective = control.ModeDrain
+		}
+	}
+	status := &control.PresenceStatus{State: string(ev.State), Reason: ev.Reason, Paused: paused}
+	m.mu.Lock()
+	m.presenceStatus = status
+	m.mu.Unlock()
+	return effective, paused
+}
+
+// apply moves the daemon toward the mode (applying host-presence auto-pause
+// when enabled). It reports whether the daemon should exit.
 func (m *Manager) apply(ctx context.Context, mode control.Mode) bool {
+	mode, presencePaused := m.evaluatePresence(ctx, mode)
 	// Keep the session open in drain and stop. Local execution capacity is
 	// zero in those modes; assigned jobs wait for on. Only off closes it.
 	m.observeMode(mode)
 	if on := mode == control.ModeOn; m.accepting.Swap(on) != on && on {
 		// Assignments kept queued through drain or stop may launch now.
 		m.wakePollers()
+	}
+	idlePhase := "idle"
+	if presencePaused {
+		idlePhase = "paused"
 	}
 	switch mode {
 	case control.ModeOn:
@@ -296,7 +352,7 @@ func (m *Manager) apply(ctx context.Context, mode control.Mode) bool {
 		if m.activeCount() > 0 {
 			m.setPhase("draining")
 		} else {
-			m.setPhase("idle")
+			m.setPhase(idlePhase)
 		}
 	case control.ModeStop:
 		if m.o.Config.GitHub.Demand == config.DemandScaleSet {
@@ -306,7 +362,7 @@ func (m *Manager) apply(ctx context.Context, mode control.Mode) bool {
 			m.setPhase("stopping")
 			m.cancelRuns(true)
 		} else {
-			m.setPhase("idle")
+			m.setPhase(idlePhase)
 		}
 	case control.ModeOff:
 		// Count only after the pollers have stopped: a poller can be inside
@@ -1490,6 +1546,10 @@ func (m *Manager) writeStatus(ctx context.Context, mode control.Mode) {
 	}
 	s.LastErrors = errs
 	m.mu.Lock()
+	if m.presenceStatus != nil {
+		ps := *m.presenceStatus
+		s.Presence = &ps
+	}
 	for _, name := range names {
 		if e := m.runtimes[name].lastError; e.Message != "" {
 			s.LastErrors = append(s.LastErrors, e)
@@ -1527,6 +1587,16 @@ func Describe(s *control.Status, mode control.Mode, alive bool) string {
 		daemon = "not running (last snapshot " + s.UpdatedAt.Format(time.RFC3339) + ")"
 	}
 	fmt.Fprintf(&b, "mode: %s\ndaemon: %s\nphase: %s\n", mode, daemon, s.Phase)
+	if s.Presence != nil {
+		fmt.Fprintf(&b, "presence: %s", s.Presence.State)
+		if s.Presence.Reason != "" {
+			fmt.Fprintf(&b, " (%s)", s.Presence.Reason)
+		}
+		if s.Presence.Paused {
+			b.WriteString(" - CI paused while host is in use")
+		}
+		b.WriteString("\n")
+	}
 	fmt.Fprintf(&b, "guests: %d active of %d max", s.Budgets.Active, s.Budgets.MaxInstances)
 	if s.Budgets.Foreign > 0 {
 		fmt.Fprintf(&b, ", %d foreign running", s.Budgets.Foreign)

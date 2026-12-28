@@ -20,6 +20,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/hostinfo"
 	"github.com/GomerPiles/bivouac/internal/install"
 	"github.com/GomerPiles/bivouac/internal/macnetwork"
+	"github.com/GomerPiles/bivouac/internal/presence"
 	"github.com/GomerPiles/bivouac/internal/provider/vz"
 	"github.com/GomerPiles/bivouac/internal/provider/winsandbox"
 	"github.com/GomerPiles/bivouac/internal/secret"
@@ -150,6 +151,10 @@ func (e env) doctorTo(ctx context.Context, args []string, out io.Writer) error {
 
 	if cfg.Budget.ReserveCPU >= host.CPUs {
 		add("FAIL", "budget", "reserve_cpu leaves no CPUs for guests")
+	}
+
+	if cfg.Presence.Enabled {
+		doctorPresence(ctx, cfg.Presence, add)
 	}
 
 	plist, loaded, err := install.Installed(ctx)
@@ -325,6 +330,31 @@ func doctorDNS(ctx context.Context, name string, servers []string, allow func(ne
 	} else {
 		add("PASS", "DNS lookup "+name, "live lookup through the guest resolver path")
 	}
+}
+
+func doctorPresence(ctx context.Context, cfg config.Presence, add func(string, string, string)) {
+	sampler, err := presence.NewSampler()
+	if err != nil {
+		add("FAIL", "presence", err.Error())
+		return
+	}
+	if closer, ok := sampler.(io.Closer); ok {
+		defer func() { _ = closer.Close() }()
+	}
+	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	sample, err := sampler.Sample(pctx)
+	if err != nil {
+		add("FAIL", "presence", err.Error())
+		return
+	}
+	idle := "unknown"
+	if sample.IdleKnown {
+		idle = sample.Idle.Round(time.Second).String()
+	}
+	detail := fmt.Sprintf("locked=%v, idle=%s, busy=%v; on_active=%s, idle_after=%s, resume_on_lock=%v, lock_grace=%s",
+		sample.Locked, idle, sample.Busy, cfg.OnActive, cfg.IdleAfter, cfg.ResumeOnLock, cfg.LockGrace)
+	add("PASS", "presence", detail)
 }
 
 func doctorVZBaseline(store, name string, p config.Provider, guest vz.GuestRuntime, add func(string, string, string)) {

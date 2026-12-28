@@ -37,9 +37,32 @@ const (
 // Config is the whole file.
 type Config struct {
 	Cache     Cache               `toml:"cache"`
+	Presence  Presence            `toml:"presence"`
 	GitHub    GitHub              `toml:"github"`
 	Budget    Budget              `toml:"budget"`
 	Providers map[string]Provider `toml:"providers"`
+}
+
+// PresenceAction selects how the manager responds when interactive host use
+// resumes while operator mode is on.
+type PresenceAction string
+
+const (
+	// PresenceDrain stops new admissions, lets active jobs finish, disposes
+	// their guests, and pauses until the host is away again.
+	PresenceDrain PresenceAction = "drain"
+	// PresenceStop cancels active jobs and tears down guests immediately when
+	// interactive use resumes.
+	PresenceStop PresenceAction = "stop"
+)
+
+// Presence configures optional host-use auto-pause. Disabled by default.
+type Presence struct {
+	Enabled      bool           `toml:"enabled"`
+	IdleAfter    Duration       `toml:"idle_after"`
+	ResumeOnLock bool           `toml:"resume_on_lock"`
+	LockGrace    Duration       `toml:"lock_grace"`
+	OnActive     PresenceAction `toml:"on_active"`
 }
 
 // Cache configures the guest download accelerator. No credentials. Enabled,
@@ -369,10 +392,29 @@ func Parse(data []byte) (*Config, error) {
 	}
 	c.applyDefaults()
 	c.applyCacheDefaults(md)
+	c.applyPresenceDefaults(md)
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
 	return &c, nil
+}
+
+func (c *Config) applyPresenceDefaults(md toml.MetaData) {
+	if !c.Presence.Enabled {
+		return
+	}
+	if !md.IsDefined("presence", "resume_on_lock") {
+		c.Presence.ResumeOnLock = true
+	}
+	if !md.IsDefined("presence", "idle_after") {
+		c.Presence.IdleAfter = Duration{10 * time.Minute}
+	}
+	if !md.IsDefined("presence", "lock_grace") {
+		c.Presence.LockGrace = Duration{30 * time.Second}
+	}
+	if c.Presence.OnActive == "" {
+		c.Presence.OnActive = PresenceDrain
+	}
 }
 
 // applyCacheDefaults turns caching on unless the file says otherwise: guests
@@ -470,6 +512,23 @@ var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,30}$`)
 // Validate checks cross-field rules.
 func (c *Config) Validate() error {
 	var errs []error
+	if c.Presence.OnActive != "" && c.Presence.OnActive != PresenceDrain && c.Presence.OnActive != PresenceStop {
+		errs = append(errs, fmt.Errorf("presence.on_active must be %q or %q", PresenceDrain, PresenceStop))
+	}
+	if c.Presence.IdleAfter.Duration < 0 || c.Presence.IdleAfter.Duration > 24*time.Hour {
+		errs = append(errs, errors.New("presence.idle_after must be 0..24h"))
+	}
+	if c.Presence.LockGrace.Duration < 0 || c.Presence.LockGrace.Duration > time.Hour {
+		errs = append(errs, errors.New("presence.lock_grace must be 0..1h"))
+	}
+	if c.Presence.Enabled {
+		if c.Presence.IdleAfter.Duration == 0 && !c.Presence.ResumeOnLock {
+			errs = append(errs, errors.New("presence.enabled requires presence.idle_after > 0 or presence.resume_on_lock = true"))
+		}
+		if c.Presence.OnActive == "" {
+			errs = append(errs, fmt.Errorf("presence.on_active must be %q or %q", PresenceDrain, PresenceStop))
+		}
+	}
 	if c.Cache.ReleaseProxy && !c.Cache.Enabled {
 		errs = append(errs, errors.New("cache.release_proxy requires cache.enabled"))
 	}
@@ -865,6 +924,14 @@ foreign_slots = 1            # leave one macOS guest slot for Tartelet during va
 # max_connections = 256      # per-VM endpoint
 # enabled = false            # default on, with release_proxy and store_uploads
 # max_gb = 20
+
+# Optional auto-pause while the host is in interactive use (macOS and Windows).
+# [presence]
+# enabled = true
+# idle_after = "10m"         # 0s = lock-only
+# resume_on_lock = true
+# lock_grace = "30s"
+# on_active = "drain"        # "drain" (finish active job) or "stop" (cancel immediately)
 
 # Optional typed machine options; omitted values keep the baseline's.
 # [providers.macos.vz.machine]

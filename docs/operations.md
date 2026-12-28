@@ -29,6 +29,25 @@ caching is set up; diagnostics keep `guest/performance.json`. Controller cache
 counters reset at manager restart. Updating the binary needs the normal drain;
 existing clones keep their bootstrap.
 
+### Auto-pause while using the host
+
+Add `[presence]` to `config.toml` (macOS or Windows) and restart bivouac so
+jobs run only while the machine is idle or locked:
+
+```toml
+[presence]
+enabled = true
+idle_after = "10m"     # "0s" for lock-only
+resume_on_lock = true
+lock_grace = "30s"
+on_active = "drain"    # "drain" (finish active job) or "stop" (cancel now)
+```
+
+`bivouac doctor` verifies the host presence probe; `bivouac status` reports
+`presence:` and phase `paused` while held. Keep system sleep disabled while
+allowing the display to sleep so CI can run while locked or idle. Explicit
+`drain`, `stop`, and `off` override auto-resume.
+
 ## Actions runner updates
 
 Each GitHub.com host checks at startup in On mode and roughly every six

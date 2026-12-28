@@ -215,6 +215,35 @@ func TestStartDuringShutdown(t *testing.T) {
 	}
 }
 
+func TestStartAcceptsPresencePausedPhase(t *testing.T) {
+	e := newLifecycleTestEnv(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	launched := make(chan struct{}, 1)
+	prepare := func(context.Context) (backgroundLaunch, error) {
+		return func(context.Context) error { launched <- struct{}{}; return nil }, nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- e.manage(ctx, "start", false, prepare) }()
+	select {
+	case <-launched:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	fakeManager(t, e, 42)
+	if err := e.files.WriteStatus(&control.Status{
+		Mode:     control.ModeOn,
+		PID:      42,
+		Phase:    "paused",
+		Presence: &control.PresenceStatus{State: "active", Reason: "user active", Paused: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("start should accept presence-paused phase: %v", err)
+	}
+}
+
 func TestShutdownRecoveryAndRefusal(t *testing.T) {
 	e := newLifecycleTestEnv(t)
 	store, err := state.Open(e.files.Dir, func() string { return "test" })

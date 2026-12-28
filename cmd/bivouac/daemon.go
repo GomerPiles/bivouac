@@ -18,6 +18,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/github"
 	"github.com/GomerPiles/bivouac/internal/hostinfo"
 	"github.com/GomerPiles/bivouac/internal/manager"
+	"github.com/GomerPiles/bivouac/internal/presence"
 	"github.com/GomerPiles/bivouac/internal/provider"
 	"github.com/GomerPiles/bivouac/internal/provider/vz"
 	"github.com/GomerPiles/bivouac/internal/redact"
@@ -151,9 +152,20 @@ func (e env) run(ctx context.Context, args []string) error {
 		}
 	}()
 
+	var presenceSampler presence.Sampler
+	if cfg.Presence.Enabled {
+		presenceSampler, err = presence.NewSampler()
+		if err != nil {
+			return fail(fmt.Errorf("presence: %w", err))
+		}
+		if closer, ok := presenceSampler.(io.Closer); ok {
+			defer func() { _ = closer.Close() }()
+		}
+	}
+
 	m, err := manager.New(manager.Options{
 		Config: cfg, Store: store, Files: e.files, Providers: providers, GitHub: gh, JIT: jit,
-		Host: hostinfo.Get(), Log: log, LogDir: e.layout.Logs, DiagDir: e.layout.Diagnostics,
+		Host: hostinfo.Get(), Presence: presenceSampler, Log: log, LogDir: e.layout.Logs, DiagDir: e.layout.Diagnostics,
 		Wake: wake, NewID: newID,
 		Cache: cacheService, Runners: stores, RunnerSource: source,
 	})
