@@ -220,8 +220,8 @@ func TestStartAcceptsPresencePausedPhase(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	launched := make(chan struct{}, 1)
-	prepare := func(context.Context) (backgroundLaunch, error) {
-		return func(context.Context) error { launched <- struct{}{}; return nil }, nil
+	prepare := func(ctx context.Context) (backgroundLaunch, error) {
+		return func(ctx context.Context) error { launched <- struct{}{}; return ctx.Err() }, ctx.Err()
 	}
 	done := make(chan error, 1)
 	go func() { done <- e.manage(ctx, "start", false, prepare) }()
