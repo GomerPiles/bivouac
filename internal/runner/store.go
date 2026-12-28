@@ -144,6 +144,25 @@ func verified(a Archive) bool {
 	return err == nil && n == a.Size && hex.EncodeToString(h.Sum(nil)) == a.SHA256
 }
 
+// Seed records an archive already tested by first-time setup. A hard link
+// avoids a duplicate download, disk allocation and validation boot. Removing
+// an old store entry leaves the configured bootstrap file in place.
+func (s *Store) Seed(a Archive) error {
+	if !ValidVersion(a.Version) || !validAsset(a.Size, a.SHA256) || !verified(a) {
+		return errors.New("invalid bootstrap runner archive")
+	}
+	return s.edit(func(m *manifest) error {
+		if *m != (manifest{}) {
+			return errors.New("runner versions already configured")
+		}
+		if err := os.Link(a.Path, s.path(a.SHA256)); err != nil {
+			return err
+		}
+		m.Current = release{Archive: a}
+		return nil
+	})
+}
+
 func (s *Store) Candidate() (Archive, error) {
 	m, err := s.read()
 	if err != nil {

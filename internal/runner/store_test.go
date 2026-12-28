@@ -171,6 +171,44 @@ func TestRunnerRetirementAndFailedDownload(t *testing.T) {
 	}
 }
 
+func TestReuseSetupArchive(t *testing.T) {
+	root := t.TempDir()
+	s := &Store{Dir: filepath.Join(root, "versions"), Target: "win-x64"}
+	version := "2.1.0"
+	a := Archive{Path: filepath.Join(root, "bootstrap.zip"), Version: version, Size: int64(len(version)), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(version)))}
+	if err := os.WriteFile(a.Path, []byte(version), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Seed(a); err != nil {
+		t.Fatal(err)
+	}
+	r := &releases{version: version}
+	if err := s.Refresh(t.Context(), r.source(), ""); err != nil || r.downloads != 0 {
+		t.Fatal("unexpected download after setup", err)
+	}
+	if pending, err := s.Candidate(); err != nil || pending.Version != "" {
+		t.Fatal("repeating setup validation", pending, err)
+	}
+	if err := s.Seed(a); err == nil {
+		t.Fatal("replaced existing store")
+	}
+	for _, r.version = range []string{"2.2.0", "2.3.0"} {
+		if err := s.Refresh(t.Context(), r.source(), ""); err != nil {
+			t.Fatal(err)
+		}
+		b, err := s.Candidate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Validated(b, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Collect(); err != nil || !verified(a) {
+		t.Fatal("lost configured bootstrap archive", err)
+	}
+}
+
 func TestRunnerStoreRejectsUnsafeManifest(t *testing.T) {
 	s := &Store{Dir: t.TempDir(), Target: "win-x64"}
 	if err := os.WriteFile(filepath.Join(s.Dir, "versions.json"), []byte(`{"current":{"version":"2.1.0","sha256":"../other","size":42}}`), 0600); err != nil {

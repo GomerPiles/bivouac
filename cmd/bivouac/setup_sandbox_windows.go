@@ -92,8 +92,8 @@ func (w wizard) probeSandbox(ctx context.Context, l paths.Layout, win *config.Wi
 	if _, err = fmt.Fprintln(w.out, "Opening an offline Sandbox to check the desktop, runner and encrypted handoff. No registration will be requested."); err != nil {
 		return err
 	}
-	if win.RunnerSHA256 == runnerDigest {
-		ctx = runner.WithArchive(ctx, runner.Archive{Path: win.RunnerArchive, Version: runnerVersion, SHA256: runnerDigest, Size: runnerBytes})
+	if a, ok := sandboxBootstrap(win); ok {
+		ctx = runner.WithArchive(ctx, a)
 	}
 	err = winsandbox.Probe(ctx, winsandbox.Options{
 		Dir: dir, Executable: exe, Trusted: true, GPU: true, MemoryMB: memoryGB * 1024,
@@ -115,6 +115,13 @@ const (
 	runnerDigest  = "f9db00513c1fd98332b2a58c3a4ddc9598074e90f729f465c71a3057048ec54d"
 	runnerBytes   = 74973562
 )
+
+func sandboxBootstrap(win *config.WinSandbox) (runner.Archive, bool) {
+	if win == nil || win.RunnerSHA256 != runnerDigest {
+		return runner.Archive{}, false
+	}
+	return runner.Archive{Path: win.RunnerArchive, Version: runnerVersion, SHA256: runnerDigest, Size: runnerBytes}, true
+}
 
 func (w wizard) sandboxRunner(ctx context.Context, l paths.Layout, saved *config.Config) (*config.WinSandbox, error) {
 	path, err := filepath.Abs(filepath.Join(l.BaselineInputs, runnerFile))

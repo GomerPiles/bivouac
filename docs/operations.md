@@ -692,7 +692,9 @@ requests before enrollment. Sandbox disables shared caching for both guests.
    it with `bivouac setup --export-pool pool.toml` in its home environment.
    Transfer it privately. It shares GitHub App identifiers, runner group and
    routing labels. Each host gets unique set names, so workflows must target
-   shared labels. Supply the App PEM separately. Never copy controller state.
+   shared labels. Each host contacts GitHub independently. Supply the App
+   PEM separately. Prefer a [distinct key per PC](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps)
+   for independent revocation. Never copy controller state.
 2. Extract the [Windows ZIP](../README.md#build) to a private folder such as
    `%LOCALAPPDATA%\bivouac-bin` on each PC. Keep all companion files beside the CLI.
    Setup requires a private local home. If using `BIVOUAC_HOME`, choose a
