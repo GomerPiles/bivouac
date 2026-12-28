@@ -104,7 +104,21 @@ func publishCloudFile(path string, data []byte) error {
 	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
-	return os.Link(name, path)
+	return moveCloudFile(name, path)
+}
+
+// Never replace another install or leave the published file with a second
+// link if a scanner holds the temporary name open after publication.
+func moveCloudFile(from, to string) error {
+	src, err := windows.UTF16PtrFromString(from)
+	if err != nil {
+		return err
+	}
+	dst, err := windows.UTF16PtrFromString(to)
+	if err != nil {
+		return err
+	}
+	return windows.MoveFileEx(src, dst, 0)
 }
 
 func checkCloudACL(h windows.Handle) error {

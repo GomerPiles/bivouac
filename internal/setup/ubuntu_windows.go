@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -92,9 +93,26 @@ func stageCloud(ctx context.Context, parent, qemuImg string, src CloudImage, raw
 	if err != nil {
 		return zero, err
 	}
-	path, err := windows.UTF16PtrFromString(parent)
-	var free uint64
-	if err != nil || windows.GetDiskFreeSpaceEx(path, &free, nil, nil) != nil || free < size+(1<<30) {
+	// The private receipt names the verified output for this exact input
+	// and expansion size. Never trust a path or a disk digest alone.
+	receipt := filepath.Join(parent, fmt.Sprintf("%s-%d.sha256", src.DiskSHA256, rawSize))
+	var expected string
+	if _, err := os.Lstat(receipt); !errors.Is(err, os.ErrNotExist) {
+		pin, err := readCloudFile(receipt, 64)
+		if err != nil || len(pin) != 64 || strings.Trim(string(pin), "0123456789abcdef") != "" {
+			return zero, errors.New("invalid local Ubuntu conversion receipt")
+		}
+		expected = string(pin)
+		raw := filepath.Join(parent, expected+".raw")
+		if _, err := os.Lstat(raw); !errors.Is(err, os.ErrNotExist) {
+			if err := verifyRawCloud(ctx, raw, expected, rawSize); err != nil {
+				return zero, err
+			}
+			src.Disk, src.DiskSHA256 = raw, expected
+			return src, nil
+		}
+	}
+	if cloudSpace(parent) < size {
 		return zero, errors.New("cannot confirm room for cloud disk conversion and 1 GiB reserve")
 	}
 	dst, err := os.CreateTemp(parent, ".cloud-*.raw")
@@ -127,16 +145,46 @@ func stageCloud(ctx context.Context, parent, qemuImg string, src CloudImage, raw
 		return zero, errors.Join(ctx.Err(), errors.New("cannot verify raw cloud disk size and digest"))
 	}
 	src.DiskSHA256 = hex.EncodeToString(h.Sum(nil))
+	if expected != "" && expected != src.DiskSHA256 {
+		return zero, errors.New("converted disk differs from the local Ubuntu conversion receipt")
+	}
 	src.Disk = filepath.Join(parent, src.DiskSHA256+".raw")
-	if err := os.Link(tmp, src.Disk); err != nil {
+	if err := moveCloudFile(tmp, src.Disk); err != nil {
 		if !errors.Is(err, os.ErrExist) {
 			return zero, errors.New("cannot publish raw cloud disk")
 		}
-		if err := verifyCloudFile(ctx, src.Disk, src.DiskSHA256, rawSize); err != nil {
+		if err := verifyRawCloud(ctx, src.Disk, src.DiskSHA256, rawSize); err != nil {
 			return zero, err
 		}
 	}
+	if expected == "" {
+		if err := publishCloudFile(receipt, []byte(src.DiskSHA256)); err != nil {
+			return zero, errors.New("could not record Ubuntu disk conversion")
+		}
+	}
 	return src, nil
+}
+
+func verifyRawCloud(ctx context.Context, file, pin string, size int64) error {
+	f, err := openLinuxZip(file)
+	if err != nil {
+		return errors.New("cannot open cached raw cloud disk")
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || info.Size() != size || !singleRuntimeLink(f) || verifyCloud(ctx, f, pin, size) != nil {
+		return errors.Join(ctx.Err(), errors.New("cached raw cloud disk size or digest changed"))
+	}
+	return nil
+}
+
+func cloudSpace(parent string) uint64 {
+	path, err := windows.UTF16PtrFromString(parent)
+	var free uint64
+	if err != nil || windows.GetDiskFreeSpaceEx(path, &free, nil, nil) != nil || free <= 1<<30 {
+		return 0
+	}
+	return free - (1 << 30)
 }
 
 func cloudPath(p string) bool {
@@ -177,22 +225,43 @@ func cloudAsset(ctx context.Context, parent, source, pin string, limit int64) (s
 	if n > limit || n == 0 {
 		return "", errors.New("invalid cloud image input size")
 	}
+	free := cloudSpace(parent)
+	if free == 0 || (n > 0 && uint64(n) > free) {
+		return "", errors.New("cannot confirm room for cloud image download and 1 GiB reserve")
+	}
+	if free <= cloudDiskSize {
+		limit = min(limit, int64(free))
+	}
 	tmp, err := os.CreateTemp(parent, ".cloud-*")
 	if err != nil {
 		return "", errors.New("cannot stage cloud image file")
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	err = verifyLinuxStream(ctx, tmp, io.LimitReader(r, limit+1), n, pin)
+	err = verifyCloudStream(ctx, tmp, r, n, limit, pin)
 	if err == nil {
 		err = tmp.Sync()
 	}
 	if errors.Join(err, tmp.Close(), ctx.Err()) != nil {
 		return "", errors.Join(ctx.Err(), errors.New("cloud image input failed download or checksum verification"))
 	}
-	if err := os.Link(tmp.Name(), dest); err != nil {
+	if err := moveCloudFile(tmp.Name(), dest); err != nil {
 		return "", errors.New("cannot publish verified cloud image file")
 	}
 	return dest, nil
+}
+
+func verifyCloudStream(ctx context.Context, dst io.Writer, r io.Reader, size, limit int64, pin string) error {
+	bounded := &io.LimitedReader{R: r, N: limit}
+	if err := verifyLinuxStream(ctx, dst, bounded, size, pin); err != nil {
+		return err
+	}
+	if bounded.N == 0 {
+		var extra [1]byte
+		if _, err := io.ReadFull(r, extra[:]); err != io.EOF {
+			return errors.New("cloud asset exceeds available space or download limit")
+		}
+	}
+	return nil
 }
 
 func cloudSource(ctx context.Context, source string) (io.ReadCloser, int64, error) {
@@ -251,7 +320,9 @@ func convertCloud(ctx context.Context, tool, src, dst string) error {
 		{"convert", "-n", "-f", "qcow2", "-O", "raw", "-S", "4k", src, dst},
 		{"compare", "-f", "qcow2", "-F", "raw", src, dst},
 	} {
-		if exec.CommandContext(ctx, tool, args...).Run() != nil {
+		cmd := exec.CommandContext(ctx, tool, args...)
+		cmd.Dir = filepath.Dir(tool)
+		if cmd.Run() != nil {
 			return errors.Join(ctx.Err(), errors.New("qemu-img could not convert or verify the cloud disk"))
 		}
 	}

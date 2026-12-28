@@ -123,5 +123,5 @@ func (w wizard) cloudLinux(ctx context.Context, l paths.Layout) (config.Crosvm, 
 	guest.Kernel, guest.KernelSHA256 = staged.Kernel, staged.KernelSHA256
 	guest.Initrd, guest.InitrdSHA256 = staged.Initrd, staged.InitrdSHA256
 	_, _ = fmt.Fprintln(w.out, "Preparing Ubuntu for CI. The first boot installs Git, build tools, Docker, graphics drivers and a verified GitHub runner. Allow up to 45 minutes.")
-	return w.captureLinux(ctx, l, guest, seed, seedPin, (*crosvmTrial).run)
+	return w.captureLinux(ctx, l, guest, cloudInputs{seed: seed, seedPin: seedPin, diskPin: staged.DiskSHA256}, (*crosvmTrial).run)
 }

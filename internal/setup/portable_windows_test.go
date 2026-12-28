@@ -78,6 +78,32 @@ func TestPortableLinux(t *testing.T) {
 	}
 }
 
+func TestPortableRuntimeLayout(t *testing.T) {
+	c, dir := stagedLinux(t)
+	c.QemuImg = filepath.Join(dir, "RUNTIME", "qemu-img.exe")
+	b, err := ExportLinux(c, dir)
+	if err != nil {
+		t.Fatal("failed to deduplicate tool directory", err)
+	}
+	for _, ext := range []string{".local", ".manifest"} {
+		if err := os.WriteFile(c.Binary+ext, []byte("unexpected"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ImportLinux(b, dir); err == nil {
+			t.Fatal("accepted loader sidecar", ext)
+		}
+		if err := os.Remove(c.Binary + ext); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(c.Binary, filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportLinux(b, dir); err == nil {
+		t.Fatal("accepted hard-linked executable")
+	}
+}
+
 func TestPortableRejectsInvalidSource(t *testing.T) {
 	c, dir := stagedLinux(t)
 	for _, change := range []func(*config.Crosvm){

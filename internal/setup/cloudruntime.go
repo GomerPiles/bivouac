@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,7 +54,15 @@ func copyRuntime(ctx context.Context, src, dst string, packaging bool) (string, 
 	if packaging {
 		expected = []string{RuntimeNotices, "qemu", "runtime"}
 	}
-	entries, err := os.ReadDir(src)
+	root, err := os.OpenRoot(src)
+	if err != nil {
+		return "", zero, err
+	}
+	defer func() { _ = root.Close() }()
+	if current, err := root.Stat("."); err != nil || !os.SameFile(info, current) {
+		return "", zero, errors.New("runtime directory changed")
+	}
+	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil || len(entries) != len(expected) {
 		return "", zero, errors.New("unexpected runtime layout. Check the qemu and runtime directories and required packaging notices")
 	}
@@ -62,11 +71,6 @@ func copyRuntime(ctx context.Context, src, dst string, packaging bool) (string, 
 			return "", zero, errors.New("unexpected runtime entry")
 		}
 	}
-	root, err := os.OpenRoot(src)
-	if err != nil {
-		return "", zero, err
-	}
-	defer func() { _ = root.Close() }()
 	base := src
 	if dst != "" {
 		if err := os.Mkdir(dst, 0700); err != nil {
@@ -88,7 +92,7 @@ func copyRuntime(ctx context.Context, src, dst string, packaging bool) (string, 
 		if err != nil || !info.IsDir() || reparse(info) {
 			return "", zero, errors.New("missing or linked runtime subdirectory")
 		}
-		files, err := os.ReadDir(filepath.Join(src, dir))
+		files, err := fs.ReadDir(root.FS(), dir)
 		if err != nil || len(files) > 256 {
 			return "", zero, errors.New("cannot inventory runtime tools")
 		}
@@ -142,7 +146,7 @@ func copyTool(ctx context.Context, root *os.Root, name, dest string, limit int64
 	}
 	defer func() { _ = f.Close() }()
 	current, err := f.Stat()
-	if err != nil || !os.SameFile(info, current) || !singleRuntimeLink(f) {
+	if err != nil || !current.Mode().IsRegular() || reparse(current) || !os.SameFile(info, current) || !singleRuntimeLink(f) {
 		return "", 0, errors.New("runtime input changed or has multiple links")
 	}
 	h := sha256.New()

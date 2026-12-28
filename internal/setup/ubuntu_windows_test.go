@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -52,7 +53,9 @@ func cloudFixture(t *testing.T) (CloudImage, string) {
 func TestCloudImageLocalStageAndReuse(t *testing.T) {
 	src, tool := cloudFixture(t)
 	parent := filepath.Join(t.TempDir(), "staged")
+	conversions := 0
 	convert := func(_ context.Context, qemuImg, file, dst string) error {
+		conversions++
 		if qemuImg != tool || file == src.Disk || filepath.Dir(file) != parent {
 			t.Fatal("expected cached QCOW2 and selected tool")
 		}
@@ -82,14 +85,41 @@ func TestCloudImageLocalStageAndReuse(t *testing.T) {
 	if err := os.Remove(src.Kernel); err != nil {
 		t.Fatal(err)
 	}
-	if again, err := stageCloud(t.Context(), parent, tool, src, 8192, convert); err != nil || again != got {
+	if again, err := stageCloud(t.Context(), parent, tool, src, 8192, convert); err != nil || again != got || conversions != 1 {
 		t.Fatalf("verified cache not reused: %v", err)
+	}
+	if larger, err := stageCloud(t.Context(), parent, tool, src, 16384, convert); err != nil || larger.Disk == got.Disk || conversions != 2 {
+		t.Fatalf("conversion did not honor expansion size: %v", err)
+	}
+	data[0]++
+	if err := os.WriteFile(got.Disk, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stageCloud(t.Context(), parent, tool, src, 8192, convert); err == nil || conversions != 2 {
+		t.Fatal("accepted a modified raw disk or reran conversion")
+	}
+	if err := os.Remove(got.Disk); err != nil {
+		t.Fatal(err)
+	}
+	if rebuilt, err := stageCloud(t.Context(), parent, tool, src, 8192, convert); err != nil || rebuilt != got || conversions != 3 {
+		t.Fatal("did not restore missing raw disk", err)
 	}
 	if err := os.WriteFile(got.Kernel, []byte("changed"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := stageCloud(t.Context(), parent, tool, src, 8192, convert); err == nil {
 		t.Fatal("accepted modified cache")
+	}
+}
+
+func TestCloudStreamUnknownSize(t *testing.T) {
+	pin := fmt.Sprintf("%x", sha256.Sum256([]byte("abc")))
+	for _, tc := range []string{"abc", "abcde"} {
+		var dst bytes.Buffer
+		err := verifyCloudStream(t.Context(), &dst, strings.NewReader(tc), -1, 3, pin)
+		if (err == nil) != (tc == "abc") || dst.String() != "abc" {
+			t.Errorf("wrong limit for %q, wrote %q, error %v", tc, dst.String(), err)
+		}
 	}
 }
 

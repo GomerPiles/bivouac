@@ -235,7 +235,9 @@ func linuxZipPlan(z *zip.Reader) ([]byte, uint64, error) {
 	defer func() { _ = r.Close() }()
 	b, err := io.ReadAll(io.LimitReader(r, portableLimit+1))
 	var m linuxManifest
-	if err != nil || len(b) > portableLimit || json.Unmarshal(b, &m) != nil || len(m.SHA256)+1 != len(z.File) ||
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err != nil || len(b) > portableLimit || d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || len(m.SHA256)+1 != len(z.File) ||
 		m.Binary != "runtime/crosvm.exe" || (m.QemuImg != "qemu/qemu-img.exe" && m.QemuImg != "runtime/qemu-img.exe") ||
 		m.Disk != linuxDisk || m.Helper != "bivouac-linux-amd64" || m.Kernel != "linux/kernel" || m.Initrd != "linux/initrd" {
 		return nil, 0, invalid

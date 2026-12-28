@@ -12,6 +12,23 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+func TestCloudPublicationNeverReplaces(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "input")
+	if err := publishCloudFile(path, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishCloudFile(path, []byte("second")); err == nil {
+		t.Fatal("replaced an existing file")
+	}
+	if data, err := readCloudFile(path, 10); err != nil || string(data) != "first" {
+		t.Fatal("wrong file content or permissions", err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+		t.Fatal("leftover staging files")
+	}
+}
+
 func TestCloudKey(t *testing.T) {
 	parent := filepath.Join(t.TempDir(), "inputs")
 	path, authorized, err := CloudKey(parent)

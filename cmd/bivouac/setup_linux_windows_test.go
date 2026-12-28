@@ -17,6 +17,7 @@ import (
 
 	"github.com/GomerPiles/bivouac/internal/config"
 	"github.com/GomerPiles/bivouac/internal/control"
+	"github.com/GomerPiles/bivouac/internal/perf"
 	"github.com/GomerPiles/bivouac/internal/setup"
 )
 
@@ -49,6 +50,48 @@ func TestSetupGuestChoices(t *testing.T) {
 	w, err = parseWizard([]string{"--check-linux", "--non-interactive", "--linux-source", "options.json", "--linux-helper", "helper", "--ssh-key", "path"}, noSetupInput{}, io.Discard)
 	if err != nil || w.validate(true, false) != nil {
 		t.Fatal("standalone factory required unrelated inputs", err)
+	}
+}
+
+func TestLinuxProvisionMemory(t *testing.T) {
+	for _, tc := range []struct {
+		available, headroom uint64
+		want                int
+	}{
+		{12000, 8192, 4096}, {9000, 8192, 3072}, {8192, 4096, 2048},
+		{7168, 4096, 2048}, {7167, 8192, 0}, {8192, 4095, 0},
+	} {
+		s := perf.Sample{AvailableBytes: tc.available << 20, Commit: &perf.CommitSpace{LimitBytes: tc.headroom << 20}}
+		got, err := linuxProvisionMemory(s)
+		if got != tc.want || (err != nil) != (tc.want == 0) {
+			t.Errorf("%+v got %d, %v", tc, got, err)
+		}
+	}
+	if _, err := linuxProvisionMemory(perf.Sample{}); err == nil {
+		t.Fatal("missing commit counter")
+	}
+}
+
+func TestStageLinuxHelper(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "helper")
+	data := []byte("linux helper")
+	pin := fmt.Sprintf("%x", sha256.Sum256(data))
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	parent := t.TempDir()
+	dest, err := stageLinuxHelper(parent, path, pin)
+	if err != nil || filepath.Dir(dest) != parent {
+		t.Fatal("private helper staging failed", err)
+	}
+	if err := os.WriteFile(dest, []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stageLinuxHelper(parent, path, pin); err == nil {
+		t.Fatal("accepted modified staged helper")
+	}
+	if _, err := stageLinuxHelper(t.TempDir(), path, strings.Repeat("a", 64)); err == nil {
+		t.Fatal("accepted modified package helper")
 	}
 }
 
@@ -110,22 +153,22 @@ func TestSetupLinuxBuildPackInstall(t *testing.T) {
 		Kernel: write(dir, "kernel", data), KernelSHA256: pin, Initrd: write(dir, "initrd", data), InitrdSHA256: pin,
 		Helper: write(dir, "helper", helper), SSHKey: write(dir, "placeholder", data),
 	}
-	id, err := linuxBuildID(ctx, src)
+	id, err := linuxBuildID(ctx, src, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	other := src
 	other.SSHKey = ""
-	if same, err := linuxBuildID(ctx, other); err != nil || same != id {
+	if same, err := linuxBuildID(ctx, other, ""); err != nil || same != id {
 		t.Fatal("local key in build fingerprint")
 	}
 	other.User = "different"
-	if changed, err := linuxBuildID(ctx, other); err != nil || changed == id {
+	if changed, err := linuxBuildID(ctx, other, ""); err != nil || changed == id {
 		t.Fatal("missing account in build fingerprint")
 	}
 	stopped, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := linuxBuildID(stopped, src); !errors.Is(err, context.Canceled) {
+	if _, err := linuxBuildID(stopped, src, ""); !errors.Is(err, context.Canceled) {
 		t.Fatal("ignored cancellation")
 	}
 	builds := 0
@@ -215,20 +258,20 @@ func TestLinuxSetupRequiresIdleHome(t *testing.T) {
 	if err := files.WriteMode(control.ModeOn); err != nil {
 		t.Fatal(err)
 	}
-	if idleForLinux(l) == nil {
+	if idleForSetup(l) == nil {
 		t.Fatal("allowed CI on")
 	}
 	if err := files.WriteMode(control.ModeOff); err != nil {
 		t.Fatal(err)
 	}
-	if err := idleForLinux(l); err != nil {
+	if err := idleForSetup(l); err != nil {
 		t.Fatal(err)
 	}
 	for _, data := range []string{"invalid", `{"controller_id":"test","instances":{"one":{"phase":"running"}}}`, `{"controller_id":"test","instances":{"one":{"phase":"failed","cleanup_pending":true}}}`} {
 		if err := os.WriteFile(filepath.Join(l.State, "instances.json"), []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if idleForLinux(l) == nil {
+		if idleForSetup(l) == nil {
 			t.Fatal("allowed ambiguous state or retained instance")
 		}
 	}

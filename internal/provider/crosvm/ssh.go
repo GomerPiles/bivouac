@@ -52,7 +52,7 @@ func (g *SSHGuest) PrepareCache(ctx context.Context, r Record) error {
 }
 
 func NewSSHGuest(opts SSHOptions) (*SSHGuest, error) {
-	if !filepath.IsAbs(opts.StateDir) {
+	if !filepath.IsAbs(opts.StateDir) || strings.ContainsAny(opts.StateDir, "\"\r\n") {
 		return nil, errors.New("invalid Linux SSH guest options")
 	}
 	ssh, scp, err := winhost.OpenSSH()
@@ -116,23 +116,29 @@ func ForgetHostKeys(stateDir, instanceID string) error {
 
 func (g *SSHGuest) arguments(r Record, scp bool) ([]string, error) {
 	id := r.Meta.InstanceID
-	if len(id) != 8 || !strings.HasPrefix(r.Name, "bivouac-") || r.SSHPort < 1024 || r.SSHPort > 65535 {
+	if !validID(id) || !strings.HasPrefix(r.Name, "bivouac-") || r.SSHPort < 1024 || r.SSHPort > 65535 {
 		return nil, provider.ErrNotOwned
 	}
 	file := filepath.Join(g.opts.StateDir, id+".known_hosts")
 	strict := "yes"
-	if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
 		strict = "accept-new"
 	} else if err != nil {
 		return nil, err
 	}
+	return g.sshArgs(r, scp, file, strict), nil
+}
+
+func (g *SSHGuest) sshArgs(r Record, scp bool, file, strict string) []string {
 	flag := "-p"
 	if scp {
 		flag = "-P"
 	}
+	// OpenSSH parses -o as ssh_config even though the entire option is one argv.
+	file = strings.ReplaceAll(filepath.ToSlash(file), "%", "%%")
 	return []string{"-F", "NUL", flag, strconv.Itoa(r.SSHPort), "-i", g.opts.Key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
 		"-o", "PreferredAuthentications=publickey", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
-		"-o", "GlobalKnownHostsFile=NUL", "-o", "UserKnownHostsFile=" + file, "-o", "StrictHostKeyChecking=" + strict, "-o", "ConnectTimeout=10"}, nil
+		"-o", "GlobalKnownHostsFile=NUL", "-o", "UserKnownHostsFile=\"" + file + "\"", "-o", "StrictHostKeyChecking=" + strict, "-o", "ConnectTimeout=10"}
 }
 func (g *SSHGuest) command(ctx context.Context, r Record, mode string, input []byte) ([]byte, error) {
 	switch mode {
@@ -158,21 +164,67 @@ func (g *SSHGuest) command(ctx context.Context, r Record, mode string, input []b
 func (g *SSHGuest) Ready(ctx context.Context, r Record) error {
 	return g.ready(ctx, r, g.opts.RequirePrepared)
 }
+
+func (g *SSHGuest) probeHelper(ctx context.Context, r Record) ([]byte, error) {
+	args, err := g.arguments(r, false)
+	if err != nil {
+		return nil, err
+	}
+	probe := func(ctx context.Context, args []string) ([]byte, error) {
+		args = append(args, g.opts.User+"@127.0.0.1", "/bin/sh", "-s")
+		return g.commands.Input(ctx, g.ssh, args, []byte(linuxguest.PreparedHelperProbe))
+	}
+	file := filepath.Join(g.opts.StateDir, r.Meta.InstanceID+".known_hosts")
+	if _, err := os.Lstat(file); r.Seed == "" || !errors.Is(err, os.ErrNotExist) {
+		return probe(ctx, args)
+	}
+	// sshd can answer before cloud-init has created the account and finished
+	// replacing host keys. Commit the first authenticated probe's key only.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	for {
+		f, err := os.CreateTemp(g.opts.StateDir, ".first-boot-*")
+		if err != nil {
+			return nil, err
+		}
+		tmp := f.Name()
+		if err := f.Close(); err != nil {
+			_ = os.Remove(tmp)
+			return nil, err
+		}
+		result, err := probe(ctx, g.sshArgs(r, false, tmp, "accept-new"))
+		if err == nil {
+			if info, e := os.Lstat(tmp); e != nil || !info.Mode().IsRegular() || info.Size() == 0 || os.Link(tmp, file) != nil {
+				err = errors.New("could not pin Ubuntu SSH host key")
+			}
+		}
+		_ = os.Remove(tmp)
+		var failure provider.TransportFailure
+		if !errors.As(err, &failure) || (!failure.Retryable() && failure != provider.SSHAuthentication) {
+			return result, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errors.Join(ctx.Err(), err)
+		case <-time.After(time.Second):
+		}
+	}
+}
+
 func (g *SSHGuest) ready(ctx context.Context, r Record, preparedOnly bool) (result error) {
 	started := time.Now()
 	reused := false
 	defer func() { logStartup(r.Name, "bootstrap", started, result, "helper_reused", reused) }()
-	args, err := g.arguments(r, false)
-	if err != nil {
-		return err
-	}
 	probeStart := time.Now()
-	args = append(args, g.opts.User+"@127.0.0.1", "/bin/sh", "-s")
-	probe, err := g.commands.Input(ctx, g.ssh, args, []byte(linuxguest.PreparedHelperProbe))
+	probe, err := g.probeHelper(ctx, r)
 	logStartup(r.Name, "helper_check", probeStart, err)
 	if err != nil {
 		return err
 	}
+	if r.Seed != "" && string(probe) != "absent\n" {
+		return errors.New("use a fresh cloud image without a prepared helper for Ubuntu provisioning")
+	}
+	var args []string
 	helperPath := "./bivouac-guest"
 	if linuxguest.HelperMatches(probe, g.helperSHA256) {
 		helperPath = linuxguest.PreparedHelper
@@ -204,6 +256,15 @@ func (g *SSHGuest) ready(ctx context.Context, r Record, preparedOnly bool) (resu
 			return err
 		}
 		if r.Seed != "" {
+			args, err = g.arguments(r, false)
+			if err != nil {
+				return err
+			}
+			args = append(args, g.opts.User+"@127.0.0.1", "/usr/bin/sha256sum", "bivouac-guest")
+			digest, err := g.commands.OutputLimit(ctx, g.ssh, args, 128)
+			if err != nil || string(digest) != g.helperSHA256+"  bivouac-guest\n" {
+				return errors.New("uploaded Ubuntu helper digest differs")
+			}
 			args, err = g.arguments(r, false)
 			if err != nil {
 				return err

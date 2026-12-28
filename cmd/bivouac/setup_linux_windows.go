@@ -18,16 +18,17 @@ import (
 	"github.com/GomerPiles/bivouac/internal/control"
 	"github.com/GomerPiles/bivouac/internal/hostinfo"
 	"github.com/GomerPiles/bivouac/internal/paths"
+	"github.com/GomerPiles/bivouac/internal/perf"
 	"github.com/GomerPiles/bivouac/internal/provider/crosvm"
 	"github.com/GomerPiles/bivouac/internal/setup"
 	"github.com/GomerPiles/bivouac/internal/state"
 	"golang.org/x/sys/windows"
 )
 
-func idleForLinux(l paths.Layout) error {
+func idleForSetup(l paths.Layout) error {
 	mode, err := (control.Files{Dir: l.State}).ReadMode()
 	if err != nil || mode != control.ModeOff {
-		return errors.New("wait until CI is off and the manager is stopped before preparing Linux")
+		return errors.New("wait until CI is off and the manager is stopped before starting a setup guest")
 	}
 	data, err := state.ReadFile(filepath.Join(l.State, "instances.json"))
 	if errors.Is(err, os.ErrNotExist) {
@@ -35,11 +36,11 @@ func idleForLinux(l paths.Layout) error {
 	}
 	var f state.File
 	if err != nil || json.Unmarshal(data, &f) != nil || f.ControllerID == "" {
-		return errors.New("cannot check recorded guests before Linux setup")
+		return errors.New("cannot check recorded guests before starting a setup guest")
 	}
 	for _, guest := range f.Instances {
 		if guest == nil || !guest.Phase.Terminal() || guest.CleanupPending {
-			return errors.New("wait for existing guest cleanup before preparing Linux")
+			return errors.New("wait for existing guest cleanup before starting a setup guest")
 		}
 	}
 	return nil
@@ -65,9 +66,6 @@ func (w wizard) prepareExport(ctx context.Context, l paths.Layout, source config
 			return source, err
 		}
 		source.Helper = filepath.Join(filepath.Dir(exe), "bivouac-linux-amd64")
-		if _, err := verifyCompanion(source.Helper, bundledLinuxHelperSHA256); err != nil {
-			return source, err
-		}
 	}
 	return w.prepareLinux(ctx, l, nil, &source)
 }
@@ -90,7 +88,10 @@ func (w wizard) prepareLinux(ctx context.Context, l paths.Layout, saved *config.
 		return guest, err
 	}
 	defer func() { _ = lock.Release() }()
-	if err := idleForLinux(l); err != nil {
+	if err := idleForSetup(l); err != nil {
+		return guest, err
+	}
+	if _, err := linuxSetupMemory(); err != nil {
 		return guest, err
 	}
 	if source != nil {
@@ -119,11 +120,52 @@ func (w wizard) prepareLinux(ctx context.Context, l paths.Layout, saved *config.
 	return guest, nil
 }
 
+func linuxReserves() crosvmTrialReserves {
+	return crosvmTrialReserves{memoryMB: setup.HostReserveGB * 1024, commitMB: 2048}
+}
+
+// Only the first Ubuntu boot benefits from extra memory. Preserve the live
+// Windows reserve and size down to the same minimum used for validation.
+func linuxProvisionMemory(s perf.Sample) (int, error) {
+	if s.Commit == nil {
+		return 0, errors.New("cannot check Windows commit headroom for Linux preparation")
+	}
+	reserves := linuxReserves()
+	for _, mib := range []uint64{4096, 3072, 2048} {
+		if reserves.allows(s, mib) {
+			return int(mib), nil // #nosec G115 -- Fixed choices up to 4096 MiB.
+		}
+	}
+	return 0, fmt.Errorf("preparing Linux needs %d MiB available RAM and %d MiB commit headroom. Currently %d and %d MiB. Close other applications and retry", reserves.memoryMB+2048, reserves.commitMB+2048, s.AvailableBytes>>20, s.Commit.HeadroomBytes()>>20)
+}
+
+func linuxSetupMemory() (int, error) {
+	s, err := perf.NewSampler("").Sample()
+	if err != nil {
+		return 0, err
+	}
+	return linuxProvisionMemory(s)
+}
+
+func reportLinuxMemory(out io.Writer) {
+	s, err := perf.NewSampler("").Sample()
+	if err != nil {
+		_, _ = fmt.Fprintln(out, "Linux setup    Cannot sample Windows memory. Setup will check again before preparing Linux.")
+		return
+	}
+	mib, err := linuxProvisionMemory(s)
+	if err != nil {
+		_, _ = fmt.Fprintln(out, "Linux setup   ", err)
+		return
+	}
+	_, _ = fmt.Fprintf(out, "Linux setup    %d MiB RAM available, %d MiB commit headroom. Ubuntu can use %d MiB for preparation, leaving at least %d GiB available for Windows.\n", s.AvailableBytes>>20, s.Commit.HeadroomBytes()>>20, mib, setup.HostReserveGB)
+}
+
 func linuxTrial(l paths.Layout, guest config.Crosvm) crosvmTrial {
 	guest.GPU = true
 	opts := linuxOptions("setup", newID()+newID(), guest)
 	opts.Root = filepath.Join(l.VMs, "setup-instances")
-	return crosvmTrial{options: opts, setup: true, cpu: 2, memoryMB: 2048, reserves: crosvmTrialReserves{memoryMB: 6144, commitMB: 2048},
+	return crosvmTrial{options: opts, setup: true, cpu: 2, memoryMB: 2048, reserves: linuxReserves(),
 		ssh: crosvm.SSHOptions{User: guest.User, Key: guest.SSHKey, Helper: guest.Helper, RequirePrepared: true, StateDir: filepath.Join(l.VMs, "setup-ssh")}}
 }
 

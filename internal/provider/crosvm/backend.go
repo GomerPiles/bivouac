@@ -261,6 +261,7 @@ func (b *NativeBackend) owned(name string) (current, recorded Envelope, err erro
 	r.Disk = filepath.Join(r.Directory, "disk.qcow2")
 	r.Scratch = filepath.Join(r.Directory, "scratch.raw")
 	r.Binary, r.Baseline = b.opts.Binary, b.opts.Baseline
+	r.Seed = b.opts.Seed
 	if _, _, err := Launch(b.opts, r); err != nil {
 		return recorded, recorded, provider.ErrNotOwned
 	}

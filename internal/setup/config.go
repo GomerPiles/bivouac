@@ -15,11 +15,13 @@ type Sizing struct {
 	CPU, MemoryGB int
 }
 
+const HostReserveGB = 5
+
 func Size(host hostinfo.Info) (Sizing, error) {
 	if host.CPUs <= 0 || host.MemoryBytes == 0 {
 		return Sizing{}, errors.New("could not determine host CPU count or physical memory")
 	}
-	budget := config.Budget{MaxInstances: 1, ReserveCPU: 4, ReserveMemoryGB: 5}
+	budget := config.Budget{MaxInstances: 1, ReserveCPU: 4, ReserveMemoryGB: HostReserveGB}
 	// Match the manager's whole-GiB admission check after hardware reservations.
 	gb := int(host.MemoryBytes >> 30)
 	cpu := min(8, host.CPUs-budget.ReserveCPU)

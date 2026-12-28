@@ -3,8 +3,6 @@ package setup
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -117,40 +115,48 @@ func (m linuxManifest) hashes(ctx context.Context, dir string) (map[string]strin
 			return nil, errors.New("expected local Linux files without reparse points")
 		}
 	}
-	// Include DLLs beside either executable, rejecting additions on import.
-	for folder := range map[string]bool{path.Dir(m.Binary): true, path.Dir(m.QemuImg): true} {
+	// Loader sidecars can change how the pinned binaries execute.
+	folders := []string{path.Dir(m.Binary)}
+	if dir := path.Dir(m.QemuImg); !strings.EqualFold(dir, folders[0]) {
+		folders = append(folders, dir)
+	}
+	for _, folder := range folders {
 		entries, err := fs.ReadDir(root.FS(), folder)
 		if err != nil {
 			return nil, errors.New("cannot inspect Linux runtime directory")
 		}
 		for _, entry := range entries {
-			if strings.EqualFold(path.Ext(entry.Name()), ".dll") {
-				dll := path.Join(folder, entry.Name())
-				if len(files) >= 512 || !portablePath(root, dll) {
-					return nil, errors.New("invalid Linux runtime DLL layout")
-				}
-				files = append(files, dll)
+			file := path.Join(folder, entry.Name())
+			if strings.EqualFold(file, m.Binary) || strings.EqualFold(file, m.QemuImg) {
+				continue
 			}
+			if len(files) >= 512 || !linuxDLL(entry.Name()) || !portablePath(root, file) {
+				return nil, errors.New("runtime directories must contain only the selected executables and their DLLs")
+			}
+			files = append(files, file)
 		}
 	}
 	hashes := make(map[string]string)
 	seen := make(map[string]bool)
+	remaining := int64(maxLinuxTools)
 	for _, file := range files {
 		key := strings.ToLower(file)
 		if seen[key] {
 			return nil, errors.New("duplicate Linux asset")
 		}
 		seen[key] = true
-		f, err := root.Open(filepath.FromSlash(file))
-		if err != nil {
-			return nil, errors.New("cannot open Linux asset")
+		limit := remaining
+		if file == m.Disk {
+			limit = maxLinuxDisk
 		}
-		h := sha256.New()
-		n, err := io.Copy(h, zipInput{ctx, f})
-		if err = errors.Join(err, f.Close()); err != nil || n == 0 {
+		pin, n, err := copyTool(ctx, root, filepath.FromSlash(file), "", limit)
+		if err != nil {
 			return nil, errors.Join(ctx.Err(), errors.New("cannot hash Linux asset"))
 		}
-		hashes[file] = hex.EncodeToString(h.Sum(nil))
+		if file != m.Disk {
+			remaining -= n
+		}
+		hashes[file] = pin
 	}
 	return hashes, nil
 }
