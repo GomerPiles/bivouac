@@ -462,6 +462,10 @@ func (m *Manager) rawCapacityWith(ctx context.Context, name string, inv *invento
 }
 
 func (m *Manager) hostCapacity(ctx context.Context, name string, inv *inventory) (int, int) {
+	return m.hostCapacityFor(ctx, name, inv, false)
+}
+
+func (m *Manager) hostCapacityFor(ctx context.Context, name string, inv *inventory, probe bool) (int, int) {
 	if !m.runtimeActive(name) {
 		// The verdict is not reconsulted while inactive; do not report it stale.
 		m.mu.Lock()
@@ -552,7 +556,7 @@ func (m *Manager) hostCapacity(ctx context.Context, name string, inv *inventory)
 		}
 		limits = append(limits, hostLimit-max(foreign, reserved)-ours)
 	}
-	if cpu, mem := guestSize(pcfg); cpu > 0 || mem > 0 {
+	if cpu, mem := guestSizeFor(pcfg, probe); cpu > 0 || mem > 0 {
 		usedCPU, usedMem := 0, 0
 		for _, inst := range guests {
 			c, g := guestSize(m.o.Config.Providers[inst.Provider])
@@ -621,6 +625,13 @@ func recordedNames(active []*state.Instance) map[string]bool {
 	return names
 }
 
+func guestSizeFor(p config.Provider, probe bool) (cpu, memGB int) {
+	if probe && p.VZ != nil {
+		return p.VZ.CPU, p.VZ.MemoryGB
+	}
+	return guestSize(p)
+}
+
 func guestSize(p config.Provider) (cpu, memGB int) {
 	if p.HCS != nil {
 		return p.HCS.CPU, p.HCS.MemoryGB
@@ -651,7 +662,7 @@ func (m *Manager) launchGuest(ctx context.Context, providerName string, scaleSet
 	if !m.runtimeActive(providerName) {
 		return nil, fmt.Errorf("no capacity for provider %s: host runtime is inactive", providerName)
 	}
-	capacity, _ := m.hostCapacity(ctx, providerName, nil)
+	capacity, _ := m.hostCapacityFor(ctx, providerName, nil, probe)
 	if capacity == 0 || !m.accepting.Load() {
 		return nil, fmt.Errorf("no capacity for provider %s", providerName)
 	}
@@ -690,9 +701,11 @@ func (m *Manager) launchGuest(ctx context.Context, providerName string, scaleSet
 		inst.CPU, inst.MemoryGB = guestSize(m.o.Config.Providers[providerName])
 	}
 	if t := m.o.Config.Providers[providerName].VZ; t != nil && t.Containers != nil {
-		inst.EngineName = inst.Name + "-engine"
-		inst.ContainerEngine = t.Containers.Engine
-		inst.CPU, inst.MemoryGB = guestSize(m.o.Config.Providers[providerName])
+		inst.CPU, inst.MemoryGB = guestSizeFor(m.o.Config.Providers[providerName], probe)
+		if !probe {
+			inst.EngineName = inst.Name + "-engine"
+			inst.ContainerEngine = t.Containers.Engine
+		}
 	}
 	if err := m.o.Store.Put(inst); err != nil {
 		return nil, err
@@ -1307,10 +1320,10 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 	records := m.o.Store.List()
 	for _, inst := range records {
 		pc := m.o.Config.Providers[inst.Provider]
-		if pc.VZ != nil && ((pc.VZ.Containers != nil) != (inst.EngineName != "")) {
+		if !inst.RunnerProbe && pc.VZ != nil && ((pc.VZ.Containers != nil) != (inst.EngineName != "")) {
 			return fmt.Errorf("%w: cannot change container topology with retained records; finish cleanup first", ErrRefused)
 		}
-		if pc.VZ != nil && pc.VZ.Containers != nil && inst.ContainerEngine != pc.VZ.Containers.Engine {
+		if !inst.RunnerProbe && pc.VZ != nil && pc.VZ.Containers != nil && inst.ContainerEngine != pc.VZ.Containers.Engine {
 			return fmt.Errorf("%w: cannot change container engine with retained records; finish cleanup first", ErrRefused)
 		}
 		if !inst.RunnerProbe && (inst.ScaleSetID == 0) != (m.o.Config.GitHub.Demand == config.DemandJIT) {

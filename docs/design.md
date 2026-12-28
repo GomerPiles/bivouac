@@ -181,11 +181,12 @@ Explicit pins require a successful live schedule check. Offline rollback
 requires a cached successful check, including an explicit pair of null dates.
 
 A validation guest reserves normal capacity and follows the usual ownership,
-readiness and cleanup rules. It never registers, counts toward GitHub demand
-or gets adopted. Readiness verifies the installed listener version before
-promotion. Each new guest keeps its selection through startup. Providers
-extract to private guest storage via the Sandbox input mapping, HCS agent,
-SSH or VZ agent. No writable host runner directory is shared.
+readiness and cleanup rules. Container-pair providers validate the macOS
+runner alone without launching an engine companion. It never registers, counts
+toward GitHub demand or gets adopted. Readiness verifies the installed listener
+version before promotion. Each new guest keeps its selection through startup.
+Providers extract to private guest storage via the Sandbox input mapping, HCS
+agent, SSH or VZ agent. No writable host runner directory is shared.
 
 ## Instance lifecycle
 
