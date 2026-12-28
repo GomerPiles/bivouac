@@ -39,6 +39,13 @@ func (Native) OutputLimit(ctx context.Context, binary string, args []string, lim
 func (Native) Input(ctx context.Context, binary string, args []string, data []byte) ([]byte, error) {
 	return run(ctx, binary, args, bytes.NewReader(data), DefaultLimit)
 }
+
+// InputStream avoids buffering a guest upload. The reader must be bounded
+// and must not block indefinitely on command cancellation.
+func (Native) InputStream(ctx context.Context, binary string, args []string, input io.Reader, limit int) ([]byte, error) {
+	return run(ctx, binary, args, input, limit)
+}
+
 func run(ctx context.Context, binary string, args []string, input io.Reader, limit int) ([]byte, error) {
 	if limit < 1 || limit > 45<<20 {
 		return nil, errors.New("invalid native output bound")

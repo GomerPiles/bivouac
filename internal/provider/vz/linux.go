@@ -17,6 +17,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/guestagent"
 	"github.com/GomerPiles/bivouac/internal/linuxguest"
 	"github.com/GomerPiles/bivouac/internal/provider"
+	"github.com/GomerPiles/bivouac/internal/runner"
 	"github.com/GomerPiles/bivouac/internal/vm"
 )
 
@@ -190,6 +191,15 @@ func PrepareLinuxGuest(ctx context.Context, exec LinuxExecutor, cfg linuxguest.G
 	}
 	if !linuxguest.HelperMatches(probe, want) {
 		return errors.New("prepared Linux helper differs; rebuild the baseline with the selected helper")
+	}
+	if archive, ok := runner.FromContext(ctx); ok {
+		err := linuxguest.DeliverRunner(archive, func(input io.Reader) ([]byte, error) {
+			return exec(ctx, []string{linuxguest.PreparedHelper, "guest", "linux", "install-runner"}, input, 128)
+		})
+		if err != nil {
+			return err
+		}
+		cfg.RunnerDir = linuxguest.ManagedRunnerDir
 	}
 	input, err := json.Marshal(cfg)
 	if err != nil {

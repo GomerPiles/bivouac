@@ -27,6 +27,8 @@ import (
 
 const guestRoot = "/tmp/bivouac-runner"
 
+func validRunnerDir(dir string) bool { return dir == RunnerBase || dir == ManagedRunnerDir }
+
 type guestProcess struct {
 	PID   int    `json:"pid"`
 	Start string `json:"start"`
@@ -82,7 +84,7 @@ func readGuestConfig(path string) (GuestConfig, error) {
 	}
 	d := json.NewDecoder(strings.NewReader(string(data)))
 	d.DisallowUnknownFields()
-	if d.Decode(&cfg) != nil || d.Decode(new(any)) != io.EOF || cfg.Profile.Validate() != nil || !identifier(cfg.Name, 63) || !strings.HasPrefix(cfg.Name, "bivouac-") || !identifier(cfg.ControllerID, 64) || cfg.RunnerDir != "/opt/actions-runner" {
+	if d.Decode(&cfg) != nil || d.Decode(new(any)) != io.EOF || cfg.Profile.Validate() != nil || !identifier(cfg.Name, 63) || !strings.HasPrefix(cfg.Name, "bivouac-") || !identifier(cfg.ControllerID, 64) || !validRunnerDir(cfg.RunnerDir) {
 		return cfg, errors.New("invalid fixed Linux guest configuration")
 	}
 	boot, err := bootIdentity()
@@ -161,6 +163,9 @@ func RunLinuxGuest(ctx context.Context, mode string, input io.Reader, out io.Wri
 	}
 	if os.Getuid() == 0 {
 		return errors.New("linux runner must use its dedicated non-root user")
+	}
+	if mode == "install-runner" {
+		return InstallRunner(ctx, RunnerBase, input, out)
 	}
 	if mode == "prepare" {
 		return prepareLinuxGuest(ctx, self, input, out)
@@ -540,7 +545,7 @@ func prepareLinuxGuest(ctx context.Context, self string, input io.Reader, out io
 	decoder := json.NewDecoder(io.LimitReader(input, 65537))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&cfg) != nil || decoder.Decode(new(any)) != io.EOF || !identifier(cfg.Name, 63) || !strings.HasPrefix(cfg.Name, "bivouac-") ||
-		!identifier(cfg.ControllerID, 64) || cfg.RunnerDir != "/opt/actions-runner" || cfg.BootID != "" || cfg.Profile.Validate() != nil {
+		!identifier(cfg.ControllerID, 64) || !validRunnerDir(cfg.RunnerDir) || cfg.BootID != "" || cfg.Profile.Validate() != nil {
 		return errors.New("invalid bounded guest bootstrap")
 	}
 	// A prepared helper must agree with its root-owned image provenance before

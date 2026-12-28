@@ -13,17 +13,23 @@ import (
 	"time"
 
 	"github.com/GomerPiles/bivouac/internal/cache"
+	"github.com/GomerPiles/bivouac/internal/linuxguest"
 	"github.com/GomerPiles/bivouac/internal/perf"
 )
 
 const guestDirectory = "/tmp/bivouac"
 const guestHelper = "/tmp/bivouac-helper"
 
-// RunGuest is the private macOS guest telemetry adapter. The existing shell bootstrap
-// still owns job identity and lifecycle. Only the listener wrapper owns sampling.
+// RunGuest installs and wraps the macOS runner in the clone's Aqua session.
 func RunGuest(ctx context.Context, operation, runner string, out io.Writer) error {
 	if runtime.GOOS != "darwin" {
 		return errors.New("the guest adapter requires macOS")
+	}
+	if operation == "install-runner" {
+		if os.Getuid() == 0 || !filepath.IsAbs(runner) {
+			return errors.New("runner installation requires an unprivileged guest and an absolute directory")
+		}
+		return linuxguest.InstallRunner(ctx, runner, os.Stdin, out)
 	}
 	return runGuest(ctx, operation, guestDirectory, runner, out)
 }

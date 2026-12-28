@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"os"
 	"path"
 	"strings"
 )
@@ -82,12 +83,21 @@ func provisionArchiveEntry(h *tar.Header) (provisionEntry, error) {
 // Link parents and hard links to non-regular entries are refused independent of
 // archive ordering; extraction never follows an archive-created link.
 func planProvisionArchive(source io.ReadSeeker, expected string) ([]provisionEntry, error) {
+	return planRunnerArchive(source, expected, true)
+}
+
+func verifyRunnerDigest(source io.ReadSeeker, expected string) error {
 	hash := sha256.New()
 	n, err := io.Copy(hash, io.LimitReader(source, provisionArchiveLimit+1))
 	if err != nil || n > provisionArchiveLimit || hex.EncodeToString(hash.Sum(nil)) != expected {
-		return nil, errors.New("runner archive SHA-256 or size differs")
+		return errors.New("runner archive SHA-256 or size differs")
 	}
-	if _, err := source.Seek(0, io.SeekStart); err != nil {
+	_, err = source.Seek(0, io.SeekStart)
+	return err
+}
+
+func planRunnerArchive(source io.ReadSeeker, expected string, factory bool) ([]provisionEntry, error) {
+	if err := verifyRunnerDigest(source, expected); err != nil {
 		return nil, err
 	}
 	compressed, err := gzip.NewReader(source)
@@ -131,7 +141,11 @@ func planProvisionArchive(source io.ReadSeeker, expected string) ([]provisionEnt
 			return nil, errors.New("runner archive hard link is not a regular file")
 		}
 	}
-	for _, name := range []string{"bin/Runner.Listener", "bin/installdependencies.sh", "run.sh", "config.sh"} {
+	required := []string{"bin/Runner.Listener", "run.sh", "config.sh"}
+	if factory {
+		required = append(required, "bin/installdependencies.sh")
+	}
+	for _, name := range required {
 		if names[name] != tar.TypeReg {
 			return nil, errors.New("runner archive lacks required official runner files")
 		}
@@ -140,4 +154,90 @@ func planProvisionArchive(source io.ReadSeeker, expected string) ([]provisionEnt
 		return nil, errors.New("runner archive checksum failed")
 	}
 	return entries, nil
+}
+
+func provisionParents(name string) []string {
+	result := []string{"."}
+	if name == "." {
+		return result
+	}
+	prefix := ""
+	for _, component := range strings.Split(name, "/") {
+		prefix = path.Join(prefix, component)
+		result = append(result, prefix)
+	}
+	return result
+}
+
+func extractRunnerArchive(runner *os.Root, source io.ReadSeeker, entries []provisionEntry) error {
+	if _, err := source.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	compressed, err := gzip.NewReader(source)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = compressed.Close() }()
+	reader := tar.NewReader(compressed)
+	for _, expected := range entries {
+		header, err := reader.Next()
+		if err != nil {
+			return err
+		}
+		entry, err := provisionArchiveEntry(header)
+		if err != nil || entry != expected {
+			return errors.New("runner archive changed during preparation")
+		}
+		directory := path.Dir(entry.name)
+		if entry.kind == tar.TypeDir {
+			directory = entry.name
+		}
+		for _, prefix := range provisionParents(directory) {
+			info, err := runner.Lstat(prefix)
+			if errors.Is(err, fs.ErrNotExist) {
+				if err = runner.Mkdir(prefix, 0755); err != nil {
+					return err
+				}
+				info, err = runner.Lstat(prefix)
+			}
+			if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				return errors.New("runner archive linked parent")
+			}
+		}
+		if entry.kind != tar.TypeReg {
+			continue
+		} // All links are installed last.
+		file, err := runner.OpenFile(entry.name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, entry.mode)
+		if err != nil {
+			return err
+		}
+		_, err = io.CopyN(file, reader, entry.size)
+		if err = errors.Join(err, file.Close()); err != nil {
+			return err
+		}
+	}
+	if _, err := reader.Next(); !errors.Is(err, io.EOF) {
+		return errors.New("runner archive gained entries")
+	}
+	for _, entry := range entries {
+		switch entry.kind {
+		case tar.TypeLink:
+			err = runner.Link(entry.link, entry.name)
+		case tar.TypeSymlink:
+			// The validated normalized target is relative to the archive root. Convert
+			// it back to a relative link from this entry's parent without guessing.
+			err = runner.Symlink(relativeProvisionLink(entry.name, entry.link), entry.name)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func relativeProvisionLink(name, target string) string {
+	parents := strings.Split(path.Dir(name), "/")
+	if path.Dir(name) == "." {
+		return target
+	}
+	return strings.Repeat("../", len(parents)) + target
 }

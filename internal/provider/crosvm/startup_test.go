@@ -2,8 +2,12 @@ package crosvm
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,6 +15,7 @@ import (
 
 	"github.com/GomerPiles/bivouac/internal/command"
 	"github.com/GomerPiles/bivouac/internal/linuxguest"
+	"github.com/GomerPiles/bivouac/internal/runner"
 )
 
 type gpuCommands struct {
@@ -63,6 +68,8 @@ type startupFixture struct {
 	uploads, chmod, prepares int
 	path                     string
 	bad                      bool
+	runtimeReply             string
+	runtimeHelper            string
 }
 
 func (f *startupFixture) Output(_ context.Context, binary string, args []string) ([]byte, error) {
@@ -79,6 +86,14 @@ func (f *startupFixture) Output(_ context.Context, binary string, args []string)
 func (f *startupFixture) OutputLimit(context.Context, string, []string, int) ([]byte, error) {
 	return nil, errors.New("unexpected startup output")
 }
+func (f *startupFixture) InputStream(_ context.Context, binary string, args []string, input io.Reader, limit int) ([]byte, error) {
+	data, err := io.ReadAll(input)
+	if binary != "ssh" || limit != 128 || err != nil || !strings.HasSuffix(string(data), "\narchive") || args[len(args)-1] != "install-runner" || f.prepares != 0 {
+		return nil, errors.New("unexpected runner delivery")
+	}
+	f.runtimeHelper = args[len(args)-4]
+	return []byte(f.runtimeReply), nil
+}
 func (f *startupFixture) Input(_ context.Context, _ string, args []string, input []byte) ([]byte, error) {
 	if string(input) == linuxguest.PreparedHelperProbe {
 		return f.probe, f.failure
@@ -89,7 +104,11 @@ func (f *startupFixture) Input(_ context.Context, _ string, args []string, input
 	f.prepares++
 	f.path = args[len(args)-4]
 	var cfg linuxguest.GuestConfig
-	if json.Unmarshal(input, &cfg) != nil || cfg.Profile != linuxguest.Crosvm || cfg.RunnerDir != "/opt/actions-runner" {
+	want := linuxguest.RunnerBase
+	if f.runtimeReply != "" {
+		want = linuxguest.ManagedRunnerDir
+	}
+	if json.Unmarshal(input, &cfg) != nil || cfg.Profile != linuxguest.Crosvm || cfg.RunnerDir != want {
 		return nil, errors.New("invalid fixture config")
 	}
 	cfg.BootID = "12345678-1234-1234-1234-123456789abc"
@@ -98,6 +117,24 @@ func (f *startupFixture) Input(_ context.Context, _ string, args []string, input
 	}
 	return json.Marshal(linuxguest.GuestPreparation{Config: cfg, DNSReused: true, BlockQueue: true, VolatileJournal: true, ScratchDisk: true, TotalMS: 1})
 }
+
+func TestSSHRunnerDelivery(t *testing.T) {
+	_, r := fixture(t)
+	a := runner.Archive{Version: "2.300.0", Size: 7, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("archive"))), Path: filepath.Join(t.TempDir(), "runner")}
+	if err := os.WriteFile(a.Path, []byte("archive"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := runner.WithArchive(t.Context(), a)
+	for _, reply := range []string{"invalid", a.Version} {
+		f := &startupFixture{runtimeReply: reply, probe: []byte(a.SHA256 + "  " + linuxguest.PreparedHelper + "\n")}
+		g := &SSHGuest{opts: SSHOptions{StateDir: t.TempDir(), User: "ciuser"}, ssh: "ssh", commands: f, helperSHA256: a.SHA256}
+		err := g.Ready(ctx, r)
+		if f.runtimeHelper != linuxguest.PreparedHelper || (err == nil) != (reply == a.Version) || runner.IsInvalid(err) != (reply == "invalid") || (f.prepares == 1) != (reply == a.Version) {
+			t.Fatal("unexpected SSH runner preparation", err, f.runtimeHelper, f.prepares)
+		}
+	}
+}
+
 func TestPreparedHelperReuseAndFallback(t *testing.T) {
 	for _, kind := range []string{"match", "missing", "different", "transport", "bad-report"} {
 		t.Run(kind, func(t *testing.T) {
