@@ -182,6 +182,18 @@ func fixture(t *testing.T, network bool) (*Provider, *fakeHost, *fakeTransport) 
 
 var hostNow = time.Date(2026, 10, 21, 8, 38, 0, 0, time.UTC)
 
+func TestManagedRunnerAvoidsImageDirectory(t *testing.T) {
+	for _, path := range []string{`C:\bivouac-runner`, `c:\BiVoUaC-Runner\`, `C:\bivouac-runner\runner`} {
+		p, _, _ := fixture(t, true)
+		p.opts.RunnerDir = path
+		b, err := p.config(vmhost.GuestInfo{}, runner.Archive{Path: "fixture", Version: "2.345.1"})
+		var cfg winrunner.Config
+		if err != nil || json.Unmarshal(b, &cfg) != nil || cfg.ImageRunnerDir != path || cfg.RunnerDir != `C:\bivouac-runtime` {
+			t.Fatal("managed runner overlaps the configured image directory", err)
+		}
+	}
+}
+
 func TestSelectedRunnerBeforeRegistration(t *testing.T) {
 	data := []byte("selected archive")
 	digest := sha256.Sum256(data)

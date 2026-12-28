@@ -19,6 +19,7 @@ import (
 
 	"github.com/GomerPiles/bivouac/internal/engine"
 	"github.com/GomerPiles/bivouac/internal/guestagent"
+	"github.com/GomerPiles/bivouac/internal/runner"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -140,20 +141,11 @@ func installGuestFile(root *os.Root, source, target string, limit int64) error {
 	return root.Rename(temporary, target)
 }
 
-func unconfigured(dir string) error {
-	for _, name := range []string{".runner", ".credentials", ".credentials_rsaparams"} {
-		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
-			return errors.New("expected an unconfigured runner")
-		}
-	}
-	return nil
-}
-
 type versionOutput struct{ strings.Builder }
 
 func (v *versionOutput) Write(b []byte) (int, error) {
 	if len(b) > 128-v.Len() {
-		return 0, errors.New("oversized listener version")
+		return 0, runner.Invalid(errors.New("oversized listener version"))
 	}
 	return v.Builder.Write(b)
 }
@@ -161,7 +153,11 @@ func (v *versionOutput) Write(b []byte) (int, error) {
 // Probe the actual guest executable before registration. Never return guest
 // output as diagnostics or accept a version reported by the archive name.
 func checkListener(ctx context.Context, dir, expected string) error {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	return probeListener(ctx, dir, expected, 20*time.Second)
+}
+
+func probeListener(ctx context.Context, dir, expected string, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, filepath.Join(dir, "bin", "Runner.Listener.exe"), "--version")
 	cmd.Dir = dir
@@ -169,8 +165,18 @@ func checkListener(ctx context.Context, dir, expected string) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	var version versionOutput
 	cmd.Stdout = &version
-	if cmd.Run() != nil || (expected != "" && strings.TrimSpace(version.String()) != expected) {
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if runner.IsInvalid(err) {
+		return err
+	}
+	if err != nil {
 		return errors.New("guest listener version check failed")
+	}
+	if expected != "" && strings.TrimSpace(version.String()) != expected {
+		return runner.Invalid(errors.New("guest listener version differs"))
 	}
 	return nil
 }
@@ -178,18 +184,10 @@ func checkListener(ctx context.Context, dir, expected string) error {
 func installRunner(ctx context.Context, cfg Config) error {
 	if cfg.Archive {
 		archive := filepath.Join(guestBase, "bivouac-runner.zip")
-		if err := VerifyArchive(archive, cfg.ArchiveSHA256); err != nil {
+		if err := ExtractRunner(ctx, archive, cfg.ArchiveSHA256, cfg.RunnerDir); err != nil {
 			return err
 		}
-		if err := ExtractRunner(ctx, archive, cfg.RunnerDir); err != nil {
-			return err
-		}
-	}
-	listener, err := os.Lstat(filepath.Join(cfg.RunnerDir, "bin", "Runner.Listener.exe"))
-	if err != nil || !listener.Mode().IsRegular() || listener.Size() == 0 {
-		return errors.New("generic official runner is not installed")
-	}
-	if err := unconfigured(cfg.RunnerDir); err != nil {
+	} else if err := checkRunnerFiles(cfg.RunnerDir); err != nil {
 		return err
 	}
 	if cfg.RunnerVersion != "" {
@@ -260,7 +258,7 @@ func guestPrepare(ctx context.Context, out io.Writer) error {
 		}
 	}
 	if err := installRunner(ctx, cfg); err != nil {
-		if cfg.RunnerVersion != "" && ctx.Err() == nil {
+		if cfg.RunnerVersion != "" && ctx.Err() == nil && runner.IsInvalid(err) {
 			return json.NewEncoder(out).Encode(struct {
 				Invalid bool `json:"runner_invalid"`
 			}{true})

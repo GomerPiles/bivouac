@@ -11,7 +11,6 @@ import (
 	"unsafe"
 
 	"github.com/GomerPiles/bivouac/internal/provider"
-	"github.com/GomerPiles/bivouac/internal/runner"
 	"golang.org/x/sys/windows"
 )
 
@@ -76,15 +75,9 @@ func SandboxReady(ctx context.Context, expected string) error {
 		return err
 	}
 	if err := unconfigured(sandboxRunnerDir); err != nil {
-		return runner.Invalid(err)
+		return err
 	}
-	if err := checkListener(ctx, sandboxRunnerDir, expected); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return runner.Invalid(err)
-	}
-	return nil
+	return checkListener(ctx, sandboxRunnerDir, expected)
 }
 
 // SandboxGPU checks the same desktop and hardware device as the listener.

@@ -85,7 +85,7 @@ func TestStageAndPrepareRunner(t *testing.T) {
 }
 
 func TestRejectSandboxRunner(t *testing.T) {
-	for _, extra := range []string{"tampered", ".runner", "../escape"} {
+	for _, extra := range []string{"tampered", ".runner", "_work/path", "_diag/path", "../escape"} {
 		t.Run(extra, func(t *testing.T) {
 			dir, exe, archive, pin := stageFixture(t, "bin/Runner.Listener.exe", extra)
 			if err := stage(dir, exe, runner.Archive{Path: archive, SHA256: pin}); err != nil {
@@ -101,6 +101,16 @@ func TestRejectSandboxRunner(t *testing.T) {
 				t.Fatal("accepted unsafe runner")
 			}
 		})
+	}
+}
+
+func TestSandboxDirectoryFailureIsTransient(t *testing.T) {
+	dir, exe, archive, pin := stageFixture(t, "bin/Runner.Listener.exe")
+	if err := stage(dir, exe, runner.Archive{Path: archive, SHA256: pin}); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareRunner(t.Context(), dir, filepath.Join(t.TempDir(), "install"), t.TempDir()); err == nil || runner.IsInvalid(err) {
+		t.Fatal("directory collision attributed to runner", err)
 	}
 }
 

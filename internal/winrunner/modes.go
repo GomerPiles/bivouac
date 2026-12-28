@@ -2,6 +2,7 @@ package winrunner
 
 import (
 	"archive/zip"
+	"compress/flate"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/GomerPiles/bivouac/internal/runner"
 )
 
 type preflightFacts struct {
@@ -139,34 +142,37 @@ func zipName(name string) (string, error) {
 	return filepath.FromSlash(name), nil
 }
 
-// ExtractRunner expands a verified archive into a fresh guest directory.
-func ExtractRunner(ctx context.Context, archive, destination string) error {
+// ExtractRunner verifies and unpacks the same open file in a fresh directory.
+func ExtractRunner(ctx context.Context, archive, expected, destination string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	info, err := os.Lstat(archive)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 512<<20 {
-		return errors.New("invalid bounded runner archive")
-	}
-	z, err := zip.OpenReader(archive)
+	file, info, err := OpenInput(archive)
 	if err != nil {
-		return errors.New("open runner archive")
+		return err
 	}
-	defer func() { _ = z.Close() }()
+	defer func() { _ = file.Close() }()
+	if err := verifyArchive(file, info.Size(), expected); err != nil {
+		return err
+	}
+	z, err := zip.NewReader(file, info.Size())
+	if err != nil {
+		return zipFailure(err)
+	}
 	if len(z.File) == 0 || len(z.File) > maxRunnerFiles {
-		return errors.New("runner archive entry bound exceeded")
+		return runner.Invalid(errors.New("runner archive entry bound exceeded"))
 	}
 	seen := make(map[string]bool, len(z.File))
 	var total uint64
 	for _, f := range z.File {
 		name, err := zipName(f.Name)
 		if err != nil || seen[strings.ToLower(name)] || (!f.Mode().IsRegular() && !f.Mode().IsDir()) || f.UncompressedSize64 > maxRunnerFile {
-			return errors.New("unsafe runner archive entry")
+			return runner.Invalid(errors.New("unsafe runner archive entry"))
 		}
 		seen[strings.ToLower(name)] = true
 		total += f.UncompressedSize64
 		if total > maxRunnerBytes {
-			return errors.New("runner archive expansion bound exceeded")
+			return runner.Invalid(errors.New("runner archive expansion bound exceeded"))
 		}
 	}
 	// Never reuse a partial or existing directory. Keep failed output for
@@ -200,13 +206,46 @@ func ExtractRunner(ctx context.Context, archive, destination string) error {
 			return err
 		}
 	}
+	return checkRunnerFiles(destination)
+}
+
+func checkRunnerFiles(dir string) error {
+	listener, err := os.Lstat(filepath.Join(dir, "bin", "Runner.Listener.exe"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.New("cannot inspect guest listener")
+	}
+	if err != nil || !listener.Mode().IsRegular() || listener.Size() == 0 {
+		return runner.Invalid(errors.New("missing official guest listener"))
+	}
+	return unconfigured(dir)
+}
+
+func unconfigured(dir string) error {
+	for _, name := range []string{".runner", ".credentials", ".credentials_rsaparams", "_work", "_diag"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+			return runner.Invalid(errors.New("expected an unconfigured runner"))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return errors.New("cannot inspect guest runner configuration")
+		}
+	}
 	return nil
+}
+
+// Only confirmed content errors warrant a long retry delay. Guest storage
+// errors can be transient even if the reader fails during decompression.
+func zipFailure(err error) error {
+	var corrupt flate.CorruptInputError
+	if errors.Is(err, zip.ErrFormat) || errors.Is(err, zip.ErrAlgorithm) || errors.Is(err, zip.ErrChecksum) ||
+		errors.Is(err, zip.ErrInsecurePath) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &corrupt) {
+		return runner.Invalid(errors.New("invalid runner ZIP data"))
+	}
+	return errors.New("read or write runner archive")
 }
 
 func extractRunnerFile(root *os.Root, name string, entry *zip.File) error {
 	in, err := entry.Open()
 	if err != nil {
-		return err
+		return zipFailure(err)
 	}
 	defer func() { _ = in.Close() }()
 	out, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -215,10 +254,10 @@ func extractRunnerFile(root *os.Root, name string, entry *zip.File) error {
 	}
 	n, copyErr := io.Copy(out, io.LimitReader(in, maxRunnerFile+1))
 	if err := errors.Join(copyErr, out.Close()); err != nil {
-		return errors.New("extract runner archive file")
+		return zipFailure(err)
 	}
 	if n < 0 || n > maxRunnerFile || uint64(n) != entry.UncompressedSize64 {
-		return errors.New("runner archive file expansion differs")
+		return runner.Invalid(errors.New("runner archive file expansion differs"))
 	}
 	return nil
 }

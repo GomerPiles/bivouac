@@ -280,6 +280,11 @@ func (p *Provider) config(g vmhost.GuestInfo, archive runner.Archive) ([]byte, e
 		c.RunnerVersion = archive.Version
 		c.ImageRunnerDir = c.RunnerDir
 		c.RunnerDir = `C:\bivouac-runner`
+		// The configured runner or one of its parents may occupy the
+		// default installation path even on a fresh disposable guest.
+		if strings.HasPrefix(strings.ToLower(filepath.Clean(c.ImageRunnerDir))+`\`, strings.ToLower(c.RunnerDir)+`\`) {
+			c.RunnerDir = `C:\bivouac-runtime`
+		}
 	}
 	if g.Network != nil {
 		c.Address, c.Gateway, c.Prefix, c.MAC = g.Network.Address, g.Network.Gateway, g.Network.Prefix, g.Network.MAC
@@ -432,15 +437,11 @@ func (p *Provider) syncClock(ctx context.Context, s Session) error {
 }
 
 func sendFile(ctx context.Context, s Session, path, name, expected string, size int64) error {
-	f, err := os.Open(path)
+	f, info, err := winrunner.OpenInput(path)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return errors.New("guest transfer source is not a regular file")
-	}
 	if expected != "" && (info.Size() < 1 || info.Size() > 512<<20 || size != 0 && info.Size() != size) {
 		return runner.Invalid(errors.New("unexpected runner archive size"))
 	}

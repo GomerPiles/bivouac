@@ -20,6 +20,7 @@ import (
 
 	"github.com/GomerPiles/bivouac/internal/engine"
 	"github.com/GomerPiles/bivouac/internal/guestagent"
+	"github.com/GomerPiles/bivouac/internal/runner"
 	"golang.org/x/sys/windows"
 )
 
@@ -52,9 +53,15 @@ func TestCheckListener(t *testing.T) {
 	for _, reported := range []string{want, "", "2.345.11", "unexpected output", want + strings.Repeat(" ", 128)} {
 		t.Setenv("BIVOUAC_TEST_LISTENER_VERSION", reported)
 		err := checkListener(t.Context(), dir, want)
-		if (err == nil) != (reported == want) || err != nil && strings.Contains(err.Error(), "unexpected output") {
+		if (err == nil) != (reported == want) || runner.IsInvalid(err) != (reported != want) || err != nil && strings.Contains(err.Error(), "unexpected output") {
 			t.Fatal("invalid listener version verdict", err)
 		}
+	}
+	if err := probeListener(t.Context(), dir, want, 0); !errors.Is(err, context.DeadlineExceeded) || runner.IsInvalid(err) {
+		t.Fatal("listener timeout attributed to archive", err)
+	}
+	if err := checkListener(t.Context(), t.TempDir(), want); err == nil || runner.IsInvalid(err) {
+		t.Fatal("listener start error attributed to archive", err)
 	}
 }
 

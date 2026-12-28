@@ -28,13 +28,12 @@ func CheckArchive(archive, pin string) error {
 }
 
 func copyAsset(root *os.Root, name, source string, limit int64) error {
-	in, err := os.Open(source)
+	in, info, err := winrunner.OpenInput(source)
 	if err != nil {
 		return errors.New("sandbox input unavailable")
 	}
 	defer func() { _ = in.Close() }()
-	info, err := in.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > limit {
+	if info.Size() < 1 || info.Size() > limit {
 		return errors.New("invalid sandbox input size or type")
 	}
 	out, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -75,12 +74,15 @@ func stage(dir, exe string, archive runner.Archive) (err error) {
 	// Verify the exact copy to be shared, not a source that may have changed.
 	if archive.Size != 0 {
 		info, err := root.Stat("runner.zip")
-		if err != nil || info.Size() != archive.Size {
+		if err != nil {
+			return err
+		}
+		if info.Size() != archive.Size {
 			return runner.Invalid(errors.New("unexpected Sandbox runner archive size"))
 		}
 	}
 	if err = CheckArchive(filepath.Join(dir, "runner.zip"), pin); err != nil {
-		return runner.Invalid(err)
+		return err
 	}
 	if err = root.WriteFile("runner.version", []byte(archive.Version), 0o600); err != nil {
 		return err
@@ -156,26 +158,8 @@ func prepareRunner(ctx context.Context, input, install, dir string) error {
 		return err
 	}
 	archive := filepath.Join(install, "runner.zip")
-	if err := CheckArchive(archive, string(pin)); err != nil {
-		return runner.Invalid(err)
-	}
-	if err := winrunner.ExtractRunner(ctx, archive, dir); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return runner.Invalid(err)
-	}
-	if err := root.Remove("runner.zip"); err != nil {
+	if err := winrunner.ExtractRunner(ctx, archive, string(pin), dir); err != nil {
 		return err
 	}
-	listener, err := os.Lstat(filepath.Join(dir, "bin", "Runner.Listener.exe"))
-	if err != nil || !listener.Mode().IsRegular() || listener.Size() == 0 {
-		return runner.Invalid(errors.New("sandbox runner package lacks the official listener"))
-	}
-	for _, name := range []string{".runner", ".credentials", ".credentials_rsaparams"} {
-		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
-			return runner.Invalid(errors.New("sandbox requires an unconfigured runner"))
-		}
-	}
-	return nil
+	return root.Remove("runner.zip")
 }
