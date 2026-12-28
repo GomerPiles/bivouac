@@ -85,7 +85,19 @@ func (e env) doctorTo(ctx context.Context, args []string, out io.Writer) error {
 			break
 		}
 	}
+	stores := e.runnerStores(cfg)
 	for _, name := range cfg.ProviderNames() {
+		if store := stores[name]; store != nil {
+			status, warn, err := store.Health()
+			switch {
+			case err != nil:
+				add("WARN", "runner "+name, err.Error())
+			case warn:
+				add("WARN", "runner "+name, status)
+			default:
+				add("PASS", "runner "+name, status)
+			}
+		}
 		p := cfg.Providers[name]
 		if p.Type == "crosvm" {
 			st, err := state.Open(e.layout.State, newID)

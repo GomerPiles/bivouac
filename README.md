@@ -17,6 +17,7 @@ CLI: `bivouac` (alias `biv`).
 - `on` / `off` / `drain` / `stop` / `status`
 - Windows [background controls](docs/operations.md#windows-background-controls) `start`, `shutdown`, `shutdown --force`, `restart`
 - `run` (foreground daemon), `install` / `uninstall`
+- [Automatic Actions runner updates](docs/operations.md#actions-runner-updates) and `runner status`, `update`, `pin`, `unpin`, `rollback`
 - `doctor`, `config validate`, `secret set`, `image build` / `inspect` / `cleanup`, `vz import` / `list` / `cleanup`
 
 ## Build

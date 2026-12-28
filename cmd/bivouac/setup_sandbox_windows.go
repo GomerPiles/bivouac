@@ -17,6 +17,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/control"
 	"github.com/GomerPiles/bivouac/internal/paths"
 	"github.com/GomerPiles/bivouac/internal/provider/winsandbox"
+	"github.com/GomerPiles/bivouac/internal/runner"
 	"github.com/GomerPiles/bivouac/internal/setup"
 	"github.com/GomerPiles/bivouac/internal/winrunner"
 	"golang.org/x/sys/windows"
@@ -90,6 +91,9 @@ func (w wizard) probeSandbox(ctx context.Context, l paths.Layout, win *config.Wi
 	warn, limit := win.KernelPoolPercents()
 	if _, err = fmt.Fprintln(w.out, "Opening an offline Sandbox to check the desktop, runner and encrypted handoff. No registration will be requested."); err != nil {
 		return err
+	}
+	if win.RunnerSHA256 == runnerDigest {
+		ctx = runner.WithArchive(ctx, runner.Archive{Path: win.RunnerArchive, Version: runnerVersion, SHA256: runnerDigest, Size: runnerBytes})
 	}
 	err = winsandbox.Probe(ctx, winsandbox.Options{
 		Dir: dir, Executable: exe, Trusted: true, GPU: true, MemoryMB: memoryGB * 1024,

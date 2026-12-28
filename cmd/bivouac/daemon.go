@@ -21,6 +21,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/provider"
 	"github.com/GomerPiles/bivouac/internal/provider/vz"
 	"github.com/GomerPiles/bivouac/internal/redact"
+	"github.com/GomerPiles/bivouac/internal/runner"
 	"github.com/GomerPiles/bivouac/internal/secret"
 	"github.com/GomerPiles/bivouac/internal/state"
 	"github.com/GomerPiles/bivouac/internal/vm"
@@ -80,9 +81,21 @@ func (e env) run(ctx context.Context, args []string) error {
 	if err != nil {
 		return fail(err)
 	}
-	gh, jit, err := e.githubClients(ctx, cfg)
+	auth, err := githubAuth(ctx, cfg)
 	if err != nil {
 		return fail(err)
+	}
+	gh, jit, err := clientsFor(cfg, auth)
+	if err != nil {
+		return fail(err)
+	}
+	stores := e.runnerStores(cfg)
+	var source runner.Source
+	if len(stores) > 0 {
+		source, err = runnerSource(cfg, auth, jit)
+		if err != nil {
+			log.Warn("runner retirement checks unavailable")
+		}
 	}
 	providers, err := buildProviders(ctx, cfg, store, e.layout.VMs, log)
 	if err != nil {
@@ -141,7 +154,7 @@ func (e env) run(ctx context.Context, args []string) error {
 		Config: cfg, Store: store, Files: e.files, Providers: providers, GitHub: gh, JIT: jit,
 		Host: hostinfo.Get(), Log: log, LogDir: e.layout.Logs, DiagDir: e.layout.Diagnostics,
 		Wake: wake, NewID: newID,
-		Cache: cacheService,
+		Cache: cacheService, Runners: stores, RunnerSource: source,
 	})
 	if err != nil {
 		return fail(err)
@@ -157,12 +170,23 @@ func (e env) run(ctx context.Context, args []string) error {
 	return err
 }
 
-func (e env) githubClients(ctx context.Context, cfg *config.Config) (github.ScaleSets, github.JITRunners, error) {
+func githubAuth(ctx context.Context, cfg *config.Config) (github.AppAuth, error) {
 	key, err := secret.Default().Get(ctx, cfg.GitHub.PrivateKeySecret)
 	if err != nil {
-		return nil, nil, fmt.Errorf("credential store item %q: %w", cfg.GitHub.PrivateKeySecret, err)
+		return github.AppAuth{}, fmt.Errorf("credential store item %q: %w", cfg.GitHub.PrivateKeySecret, err)
 	}
-	auth := github.AppAuth{ClientID: cfg.GitHub.AppClientID, InstallationID: cfg.GitHub.AppInstallationID, PrivateKeyPEM: key}
+	return github.AppAuth{ClientID: cfg.GitHub.AppClientID, InstallationID: cfg.GitHub.AppInstallationID, PrivateKeyPEM: key}, nil
+}
+
+func (e env) githubClients(ctx context.Context, cfg *config.Config) (github.ScaleSets, github.JITRunners, error) {
+	auth, err := githubAuth(ctx, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	return clientsFor(cfg, auth)
+}
+
+func clientsFor(cfg *config.Config, auth github.AppAuth) (github.ScaleSets, github.JITRunners, error) {
 	if cfg.GitHub.Demand == config.DemandJIT {
 		c, err := github.NewJITClient(cfg.GitHub.URL, auth, version())
 		return nil, c, err

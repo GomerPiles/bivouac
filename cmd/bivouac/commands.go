@@ -120,6 +120,16 @@ func (e env) status(args []string) error {
 		return nil
 	}
 	fmt.Print(manager.Describe(s, mode, e.files.Alive()))
+	if cfg, err := e.loadConfig(""); err == nil {
+		stores := e.runnerStores(cfg)
+		for _, name := range cfg.ProviderNames() {
+			if store := stores[name]; store != nil {
+				if err := printRunnerStatus(os.Stdout, name, store); err != nil {
+					fmt.Println(err)
+				}
+			}
+		}
+	}
 	return nil
 }
 

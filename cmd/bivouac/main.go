@@ -45,6 +45,8 @@ Daemon:
 
 Setup:
 ` + setupHelp + `  doctor              check host, config, credentials, engines
+  runner status       show local Actions runner versions and update health
+  runner --help       update, pin, unpin or roll back guest runners
   config validate     check the config file   (also: config example, config path)
   secret set          store a credential-store item from a file or stdin
   secret check        report whether an item exists   (also: secret delete)
@@ -214,6 +216,8 @@ func dispatch(ctx context.Context, cmd string, args []string) error {
 		return e.setMode(ctx, control.Mode(cmd), args)
 	case "status":
 		return e.status(args)
+	case "runner":
+		return e.runnerCmd(ctx, args, os.Stdout)
 	case "run":
 		return e.run(ctx, args)
 	case "install":

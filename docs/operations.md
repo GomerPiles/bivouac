@@ -25,6 +25,31 @@ caching is set up; diagnostics keep `guest/performance.json`. Controller cache
 counters reset at manager restart. Updating the binary needs the normal drain;
 existing clones keep their bootstrap.
 
+## Actions runner updates
+
+Each GitHub.com host checks at startup in On mode and roughly every six
+hours. The manager tests a pending release in a spare guest slot before using
+it for new jobs. Existing jobs keep their runner. No restart is needed.
+
+| Command | Effect |
+| --- | --- |
+| `bivouac runner status` | Inspect local versions, pins, validation and GitHub retirement dates offline. |
+| `bivouac runner update` | Check now, honoring pins. Validation needs a running manager in On mode. |
+| `bivouac runner pin 2.339.1` | Request an exact stable version. |
+| `bivouac runner rollback` | Pin the previous verified version offline if still eligible. |
+| `bivouac runner unpin` | Return to automatic selection. |
+
+Append `--provider NAME` to change one provider. After a failed validation,
+inspect `bivouac status` and the manager log. The previous selection stays
+in use while eligible. A retired pin requires `runner unpin` or a newer pin.
+Allow access to api.github.com, github.com and release-assets.githubusercontent.com.
+
+Keep the configured bootstrap runner available until the first promotion.
+Sandbox also checks its configured ZIP at activation. Existing prepared Linux
+images may need a one-time rebuild with the helper supporting runner delivery.
+Runner releases alone do not change the helper. Guest OS dependencies still
+come from the image.
+
 ## Run, with optional login startup
 
 Startup is uninstalled by default. For foreground operation run `bivouac on`
