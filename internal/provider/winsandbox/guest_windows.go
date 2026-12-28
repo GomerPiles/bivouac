@@ -87,11 +87,20 @@ func readBounded(path string, max int64) ([]byte, error) {
 	return data, nil
 }
 
+// A fresh Sandbox has no Bivouac directory until the first task starts.
+// Only the parent may already exist. Delivery is single-use.
+func createReceipt(dir string) error {
+	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+		return err
+	}
+	return os.Mkdir(dir, 0700)
+}
+
 func listen(ctx context.Context) (err error) {
 	if !winrunner.SandboxInstalled() {
 		return errors.New("sandbox requires the installed interactive task")
 	}
-	if err = os.Mkdir(receiptDir, 0700); err != nil {
+	if err = createReceipt(receiptDir); err != nil {
 		return err
 	}
 	defer func() {
