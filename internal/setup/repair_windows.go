@@ -11,34 +11,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const (
-	installOpenSSH       = "Install OpenSSH Client"
-	enableVirtualization = "Enable Hyper-V and Windows Hypervisor Platform"
-	enableSandbox        = "Enable Windows Sandbox"
-)
-
 func SandboxCheck(available bool) Check {
 	if !available {
 		return Check{Name: "Sandbox", Blocked: true, repair: enableSandbox, Detail: "enable Windows Sandbox, update it in Microsoft Store and check the wsb.exe alias"}
 	}
 	return Check{Name: "Sandbox", Detail: "Windows Sandbox CLI available"}
-}
-
-// Repairs lists only changes setup can make. Leave firmware and driver changes to the owner.
-func Repairs(checks []Check) []string {
-	if ManualPrerequisite(checks) != nil {
-		return nil
-	}
-	var steps []string
-	for _, step := range []string{installOpenSSH, enableVirtualization, enableSandbox, "Start hns", "Start vmcompute"} {
-		for _, check := range checks {
-			if check.Blocked && check.repair == step {
-				steps = append(steps, step)
-				break
-			}
-		}
-	}
-	return steps
 }
 
 // Repair recomputes the plan in the elevated process. Never accept commands or paths from the caller.

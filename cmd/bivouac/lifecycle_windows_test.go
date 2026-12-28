@@ -126,8 +126,11 @@ func TestStartDuringShutdown(t *testing.T) {
 			defer interrupt()
 			stopped := make(chan error, 1)
 			launched := make(chan struct{}, 1)
-			prepare := func(context.Context) (backgroundLaunch, error) {
-				return func(context.Context) error { launched <- struct{}{}; return nil }, nil
+			prepare := func(ctx context.Context) (backgroundLaunch, error) {
+				if e.files.Alive() {
+					return nil, errors.New("replacement prepared before shutdown")
+				}
+				return func(context.Context) error { launched <- struct{}{}; return nil }, ctx.Err()
 			}
 			go func() { stopped <- e.manage(stopCtx, "shutdown", false, prepare) }()
 			waitLifecycleMode(t, ctx, e, control.ModeOff, stopped)
