@@ -100,6 +100,10 @@ func planRunnerArchive(source io.ReadSeeker, expected string, factory bool) ([]p
 	if err := verifyRunnerDigest(source, expected); err != nil {
 		return nil, err
 	}
+	return planVerifiedArchive(source, factory)
+}
+
+func planVerifiedArchive(source io.ReadSeeker, factory bool) ([]provisionEntry, error) {
 	compressed, err := gzip.NewReader(source)
 	if err != nil {
 		return nil, errors.New("runner archive must be gzip")

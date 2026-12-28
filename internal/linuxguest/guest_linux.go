@@ -164,6 +164,10 @@ func RunLinuxGuest(ctx context.Context, mode string, input io.Reader, out io.Wri
 	if os.Getuid() == 0 {
 		return errors.New("linux runner must use its dedicated non-root user")
 	}
+	if mode == "runner-capability" {
+		_, err := io.WriteString(out, RunnerCapability)
+		return err
+	}
 	if mode == "install-runner" {
 		return InstallRunner(ctx, RunnerBase, input, out)
 	}

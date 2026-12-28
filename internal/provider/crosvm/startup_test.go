@@ -83,7 +83,13 @@ func (f *startupFixture) Output(_ context.Context, binary string, args []string)
 	}
 	return nil, errors.New("unexpected startup command")
 }
-func (f *startupFixture) OutputLimit(context.Context, string, []string, int) ([]byte, error) {
+func (f *startupFixture) OutputLimit(_ context.Context, _ string, args []string, _ int) ([]byte, error) {
+	if args[len(args)-1] == "runner-capability" {
+		if f.runtimeReply == "legacy" {
+			return nil, nil
+		}
+		return []byte(linuxguest.RunnerCapability), nil
+	}
 	return nil, errors.New("unexpected startup output")
 }
 func (f *startupFixture) InputStream(_ context.Context, binary string, args []string, input io.Reader, limit int) ([]byte, error) {
@@ -125,10 +131,16 @@ func TestSSHRunnerDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := runner.WithArchive(t.Context(), a)
-	for _, reply := range []string{"invalid", a.Version} {
+	for _, reply := range []string{"invalid", "legacy", a.Version} {
 		f := &startupFixture{runtimeReply: reply, probe: []byte(a.SHA256 + "  " + linuxguest.PreparedHelper + "\n")}
 		g := &SSHGuest{opts: SSHOptions{StateDir: t.TempDir(), User: "ciuser"}, ssh: "ssh", commands: f, helperSHA256: a.SHA256}
 		err := g.Ready(ctx, r)
+		if reply == "legacy" {
+			if !errors.As(err, &runner.IncompatibleHelper{}) || f.runtimeHelper != "" || f.prepares != 0 {
+				t.Fatal("sent archive to old helper", err)
+			}
+			continue
+		}
 		if f.runtimeHelper != linuxguest.PreparedHelper || (err == nil) != (reply == a.Version) || runner.IsInvalid(err) != (reply == "invalid") || (f.prepares == 1) != (reply == a.Version) {
 			t.Fatal("unexpected SSH runner preparation", err, f.runtimeHelper, f.prepares)
 		}

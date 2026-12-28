@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/GomerPiles/bivouac/internal/provider"
 )
@@ -32,26 +33,32 @@ func (Native) Output(ctx context.Context, binary string, args []string) ([]byte,
 	return (Native{}).OutputLimit(ctx, binary, args, DefaultLimit)
 }
 func (Native) OutputLimit(ctx context.Context, binary string, args []string, limit int) ([]byte, error) {
-	return run(ctx, binary, args, nil, limit)
+	return run(ctx, "", binary, args, nil, limit)
+}
+
+func (Native) OutputInDir(ctx context.Context, dir, binary string, args []string, limit int) ([]byte, error) {
+	return run(ctx, dir, binary, args, nil, limit)
 }
 
 // Input sends opaque JIT bytes to authenticated SSH stdin, never argv or logs.
 func (Native) Input(ctx context.Context, binary string, args []string, data []byte) ([]byte, error) {
-	return run(ctx, binary, args, bytes.NewReader(data), DefaultLimit)
+	return run(ctx, "", binary, args, bytes.NewReader(data), DefaultLimit)
 }
 
 // InputStream avoids buffering a guest upload. The reader must be bounded
 // and must not block indefinitely on command cancellation.
 func (Native) InputStream(ctx context.Context, binary string, args []string, input io.Reader, limit int) ([]byte, error) {
-	return run(ctx, binary, args, input, limit)
+	return run(ctx, "", binary, args, input, limit)
 }
 
-func run(ctx context.Context, binary string, args []string, input io.Reader, limit int) ([]byte, error) {
+func run(ctx context.Context, dir, binary string, args []string, input io.Reader, limit int) ([]byte, error) {
 	if limit < 1 || limit > 45<<20 {
 		return nil, errors.New("invalid native output bound")
 	}
 	// #nosec G702 -- System vfpctrl/OpenSSH use fixed argument arrays; no shell or credential argument is used.
 	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Dir = dir
+	cmd.WaitDelay = 5 * time.Second
 	hideWindow(cmd)
 	cmd.Stdin = input
 	output := boundedOutput{limit: limit}

@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,6 +19,7 @@ import (
 )
 
 const (
+	RunnerCapability = "install-runner"
 	RunnerBase       = "/opt/actions-runner"
 	RuntimeDir       = "bivouac-runtime"
 	ManagedRunnerDir = RunnerBase + "/" + RuntimeDir
@@ -78,7 +81,10 @@ func InstallRunner(ctx context.Context, base string, in io.Reader, out io.Writer
 func probeListener(ctx context.Context, dir string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	output, err := (command.Native{}).OutputLimit(ctx, filepath.Join(dir, "bin", "Runner.Listener"), []string{"--version"}, 128)
+	output, err := (command.Native{}).OutputInDir(ctx, dir, filepath.Join(dir, "bin", "Runner.Listener"), []string{"--version"}, 128)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	return strings.TrimSpace(string(output)), err
 }
 
@@ -116,13 +122,17 @@ func installRunner(ctx context.Context, base string, in io.Reader, probe func(co
 		return "", err
 	}
 	defer func() { _ = f.Close(); _ = root.Remove(temp) }()
-	if n, err := io.Copy(f, io.LimitReader(input, a.Size+1)); err != nil || n != a.Size {
+	h := sha256.New()
+	if n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(input, a.Size+1)); err != nil || n != a.Size {
 		return "", errors.New("incomplete runner delivery")
+	}
+	if hex.EncodeToString(h.Sum(nil)) != a.SHA256 {
+		return "", runner.Invalid(errors.New("runner archive SHA-256 differs"))
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return "", err
 	}
-	entries, err := planRunnerArchive(f, a.SHA256, false)
+	entries, err := planVerifiedArchive(f, false)
 	if err != nil {
 		return "", runner.Invalid(err)
 	}
@@ -133,7 +143,10 @@ func installRunner(ctx context.Context, base string, in io.Reader, probe func(co
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	if err != nil || version != a.Version {
+	if err != nil {
+		return "", err
+	}
+	if version != a.Version {
 		return "", runner.Invalid(errors.New("runner listener failed its version check"))
 	}
 	return version, nil

@@ -193,7 +193,15 @@ func PrepareLinuxGuest(ctx context.Context, exec LinuxExecutor, cfg linuxguest.G
 		return errors.New("prepared Linux helper differs; rebuild the baseline with the selected helper")
 	}
 	if archive, ok := runner.FromContext(ctx); ok {
-		err := linuxguest.DeliverRunner(archive, func(input io.Reader) ([]byte, error) {
+		reply, err := exec(ctx, []string{linuxguest.PreparedHelper, "guest", "linux", "runner-capability"}, nil, 128)
+		var exit *guestagent.ExitError
+		if err != nil && !errors.As(err, &exit) {
+			return err
+		}
+		if err != nil || string(reply) != linuxguest.RunnerCapability {
+			return runner.IncompatibleHelper{}
+		}
+		err = linuxguest.DeliverRunner(archive, func(input io.Reader) ([]byte, error) {
 			return exec(ctx, []string{linuxguest.PreparedHelper, "guest", "linux", "install-runner"}, input, 128)
 		})
 		if err != nil {

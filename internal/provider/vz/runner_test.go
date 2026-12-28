@@ -21,6 +21,10 @@ type runnerRuntime struct {
 }
 
 func (r *runnerRuntime) Exec(ctx context.Context, name string, argv []string, in io.Reader, out io.Writer) error {
+	if len(argv) == 4 && argv[3] == "runner-capability" {
+		_, err := io.WriteString(out, linuxguest.RunnerCapability)
+		return err
+	}
 	if len(argv) >= 4 && argv[3] == "install-runner" {
 		b, err := io.ReadAll(in)
 		if err != nil {

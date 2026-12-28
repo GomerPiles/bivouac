@@ -15,7 +15,7 @@ import (
 )
 
 func TestRunnerDelivery(t *testing.T) {
-	for _, kind := range []string{"ok", "digest", "version", "traversal", "state", "transport", "tampered", "size", "receipt"} {
+	for _, kind := range []string{"ok", "digest", "version", "timeout", "traversal", "state", "transport", "tampered", "size", "receipt"} {
 		t.Run(kind, func(t *testing.T) {
 			data, hash := runnerArchiveFixture(t)
 			if kind == "traversal" {
@@ -48,6 +48,9 @@ func TestRunnerDelivery(t *testing.T) {
 				if kind == "version" {
 					return "2.100.0", nil
 				}
+				if kind == "timeout" {
+					return "", context.DeadlineExceeded
+				}
 				return a.Version, ctx.Err()
 			}
 			send := func(in io.Reader) ([]byte, error) {
@@ -74,7 +77,7 @@ func TestRunnerDelivery(t *testing.T) {
 				return []byte(version), err
 			}
 			err := DeliverRunner(a, send)
-			if (err == nil) != (kind == "ok") || probed != (kind == "ok" || kind == "version") {
+			if (err == nil) != (kind == "ok") || probed != (kind == "ok" || kind == "version" || kind == "timeout") {
 				t.Fatal("unexpected result", err, probed)
 			}
 			if runner.IsInvalid(err) != (kind == "digest" || kind == "version" || kind == "traversal" || kind == "tampered" || kind == "size") {
