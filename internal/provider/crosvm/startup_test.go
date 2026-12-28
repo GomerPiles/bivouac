@@ -4,11 +4,58 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/GomerPiles/bivouac/internal/linuxguest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/GomerPiles/bivouac/internal/command"
+	"github.com/GomerPiles/bivouac/internal/linuxguest"
 )
+
+type gpuCommands struct {
+	startupFixture
+	report string
+}
+
+func (f *gpuCommands) Input(ctx context.Context, binary string, args []string, input []byte) ([]byte, error) {
+	_, bounded := ctx.Deadline()
+	if !bounded || binary != "ssh" || !slices.Equal(args[len(args)-3:], []string{"ciuser@127.0.0.1", "/bin/bash", "-s"}) ||
+		len(input) == 0 || string(input) != gpuProbe {
+		return nil, errors.New("unexpected GPU probe command")
+	}
+	return []byte(f.report), f.failure
+}
+
+func TestGPUProbeRequiresConfirmedReadback(t *testing.T) {
+	_, r := fixture(t)
+	f := &gpuCommands{report: "gfxstream-readback-ok\n"}
+	g := &SSHGuest{opts: SSHOptions{StateDir: t.TempDir(), User: "ciuser"}, ssh: "ssh", commands: f}
+	ctx := t.Context()
+	if err := g.ExerciseGPU(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	f.failure = &command.ExitError{Name: "ssh", Code: 102}
+	if err := g.ExerciseGPU(ctx, r); err == nil || !strings.Contains(err.Error(), "device lost") {
+		t.Fatalf("device loss reported as %v", err)
+	}
+	f.failure = &command.ExitError{Name: "ssh", Code: 105}
+	if err := g.ExerciseGPU(ctx, r); err == nil || !strings.Contains(err.Error(), "mapped process exit") {
+		t.Fatalf("missing process exit reported as %v", err)
+	}
+	f.failure = nil
+	for _, report := range []string{"", "gfxstream-readback-ok\nuntrusted"} {
+		f.report = report
+		if err := g.ExerciseGPU(ctx, r); err == nil || strings.Contains(err.Error(), "untrusted") {
+			t.Fatalf("invalid report accepted or disclosed: %v", err)
+		}
+	}
+	r.GPU = false
+	f.report = "gfxstream-readback-ok\n"
+	if g.ExerciseGPU(ctx, r) == nil {
+		t.Fatal("GPU probe succeeded without a GPU")
+	}
+}
 
 type startupFixture struct {
 	probe                    []byte

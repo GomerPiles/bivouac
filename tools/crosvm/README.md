@@ -15,12 +15,33 @@ patch. These source changes preserve Crosvm's upstream licensing; the new
 module is MIT licensed. No third-party binary is redistributed here.
 
 The tested runtime uses gfxstream
-`07ee40efb0e7037a9a9b7fe59071e7c4997e7cbe` (ABI 0.1.2), rutabaga 0.1.80,
+`f2a035a1d2cbc05f77c235b4ea6654f0c2610ae5` (ABI 0.1.2), rutabaga 0.1.80,
 Vulkano 0.33 and libslirp 4.7.0. The guest uses matching Mesa 26.0.8 gfxstream.
 Keep the native DLLs beside the executable and preserve their licence notices.
 Operators supply and verify this bundle; Bivouac does not download it or
-silently replace a production runtime. Pin the tested executable digest in
+silently replace a production runtime. Pin the tested executable and DLL digests in
 configuration, and keep its complete DLL bundle immutable.
+
+Apply [gfxstream-windows.patch](gfxstream-windows.patch) to the pinned
+gfxstream checkout. In-process mappings require the lifetime patch even when
+the unpatched DLL passes compute and readback. Keep the GPU in the VMM
+process with external blobs and fixed blob mapping disabled.
+
+With LLVM-MinGW on PATH, set `CC=x86_64-w64-mingw32-clang`,
+`CXX=x86_64-w64-mingw32-clang++` and `AR=llvm-ar`. From the gfxstream root run
+
+```text
+meson setup build --buildtype=release -Dlog-level=info -Dcpp_link_args=-static -Dstrip=true --wrap-mode=nodownload
+ninja -C build
+```
+
+The ABI 0.1.2 renderer loads with the previous filtered executable. Rebuild
+Crosvm with the updated Windows patch as well. It retains the resource when
+WHPX cannot remove a mapping. Stage `build/host/libgfxstream_backend-0.dll`
+as `gfxstream_backend.dll` beside the rebuilt executable in a new bundle.
+Pin both files and run
+[`crosvm validate --exercise-gpu --exercise-recovery`](../../docs/crosvm.md#isolated-configuration)
+before switching the controller and bundle together.
 
 The portable build used Rust 1.88.0, LLVM-MinGW 20261006 UCRT/Clang 23.1.3,
 and `x86_64-pc-windows-gnullvm`. A GNU-host Rust toolchain can cross-build that

@@ -164,23 +164,24 @@ func (w WinSandbox) KernelPoolPercents() (warn, limit int) {
 }
 
 type Crosvm struct {
-	Experimental bool   `toml:"experimental"`
-	Root         string `toml:"root"`
-	Binary       string `toml:"binary"`
-	BinarySHA256 string `toml:"binary_sha256"`
-	QemuImg      string `toml:"qemu_img"`
-	BaselineName string `toml:"baseline_name"`
-	Baseline     string `toml:"baseline"`
-	Kernel       string `toml:"kernel"`
-	KernelSHA256 string `toml:"kernel_sha256"`
-	Initrd       string `toml:"initrd"`
-	InitrdSHA256 string `toml:"initrd_sha256"`
-	Helper       string `toml:"helper"`
-	SSHKey       string `toml:"ssh_key"`
-	User         string `toml:"user"`
-	CPU          int    `toml:"cpu"`
-	MemoryGB     int    `toml:"memory_gb"`
-	GPU          bool   `toml:"gpu"`
+	Experimental    bool   `toml:"experimental"`
+	Root            string `toml:"root"`
+	Binary          string `toml:"binary"`
+	BinarySHA256    string `toml:"binary_sha256"`
+	GfxstreamSHA256 string `toml:"gfxstream_sha256"`
+	QemuImg         string `toml:"qemu_img"`
+	BaselineName    string `toml:"baseline_name"`
+	Baseline        string `toml:"baseline"`
+	Kernel          string `toml:"kernel"`
+	KernelSHA256    string `toml:"kernel_sha256"`
+	Initrd          string `toml:"initrd"`
+	InitrdSHA256    string `toml:"initrd_sha256"`
+	Helper          string `toml:"helper"`
+	SSHKey          string `toml:"ssh_key"`
+	User            string `toml:"user"`
+	CPU             int    `toml:"cpu"`
+	MemoryGB        int    `toml:"memory_gb"`
+	GPU             bool   `toml:"gpu"`
 }
 
 // VZ configures the macOS provider. Guests are clones of a baseline in
@@ -584,9 +585,9 @@ func (c *Config) Validate() error {
 					errs = append(errs, fmt.Errorf("provider %q: crosvm paths must be absolute local Windows paths without option separators", name))
 				}
 			}
-			for _, hash := range []string{v.BinarySHA256, v.KernelSHA256, v.InitrdSHA256} {
+			for _, hash := range []string{v.BinarySHA256, v.GfxstreamSHA256, v.KernelSHA256, v.InitrdSHA256} {
 				if len(hash) != 64 || strings.Trim(hash, "0123456789abcdefABCDEF") != "" {
-					errs = append(errs, fmt.Errorf("provider %q: crosvm executable, kernel and initrd must be SHA-256 pinned", name))
+					errs = append(errs, fmt.Errorf("provider %q: crosvm executable, gfxstream DLL, kernel and initrd must be SHA-256 pinned", name))
 				}
 			}
 			if !nameRE.MatchString(v.User) || !nameRE.MatchString(v.BaselineName) || strings.HasPrefix(v.BaselineName, NamePrefix) || v.CPU < 1 || v.CPU > 1024 || v.MemoryGB < 1 || v.MemoryGB > 1024 {

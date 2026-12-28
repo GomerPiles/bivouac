@@ -782,6 +782,13 @@ The `crosvm` provider launches a Linux/amd64 WHPX guest with gfxstream behind
 the shared manager, state, budget and GitHub interfaces. Procedures are in
 `docs/crosvm.md`.
 
+- **GPU mappings:** the in-process backend maps native pages without Win32
+  export, which can exclude every CPU-visible memory type. The
+  [renderer patch](../tools/crosvm/gfxstream-windows.patch) bounds each
+  mapping by its Vulkan allocation and retains the allocation, device and
+  instance until both Vulkan and the virtio resource release them. Crosvm
+  must keep the resource and its offset reserved if unmapping fails. A
+  separate GPU process cannot use these pointers.
 - **Ownership:** it freezes the raw baseline path, explicit CPU/memory, a
   random loopback SSH port and the host network snapshot before creating a QCOW
   overlay. Two independent markers and native backing metadata authorize
@@ -798,7 +805,9 @@ the shared manager, state, budget and GitHub interfaces. Procedures are in
   listed as unmanaged.
 - **Disk admission** reserves full raw-sized overlay growth, metadata, the
   whole scratch disk, capped native logs and host headroom. Full baseline
-  hashing on each job would reread the image. `doctor` checks runtime, kernel and initrd digests.
+  hashing on each job would reread the image. `doctor` checks executable,
+  gfxstream DLL, kernel and initrd digests. The DLL pin also gates creation
+  and supervisor launch, independently of the executable pin.
 - **Block path:** An overlay file lock serializes Crosvm reads and writes, so
   throttled cached writes or large host flushes stall guest reads. The runtime
   uses `FILE_FLAG_WRITE_THROUGH`, advertises no discard (see `plan.go`), one
