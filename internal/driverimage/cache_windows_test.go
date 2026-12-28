@@ -220,12 +220,33 @@ func TestCachePruneRetainsRecentInUseAndFailedWorkspaces(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	// Simulate one failed workspace that Prune must never remove automatically.
-	failedDir := filepath.Join(c.root, "bivouac-gpu-deadbeef")
+	// Simulate one valid failed workspace (exact 32-hex suffix + matching owner.json)
+	// that Prune must never remove automatically, plus an ambiguous directory that
+	// PruneFailed must also preserve.
+	validFailedName := "bivouac-gpu-0123456789abcdef0123456789abcdef"
+	failedDir := filepath.Join(c.root, validFailedName)
 	if err := os.Mkdir(failedDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(failedDir, "owner.json"), []byte(`{"workspace":"x","key":"y"}`), 0600); err != nil {
+	markerBytes, _ := json.Marshal(workspaceMarker{Workspace: failedDir, Key: filepath.Base(filepath.Dir(gens[0]))})
+	if err := os.WriteFile(filepath.Join(failedDir, "owner.json"), markerBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Ambiguous failed dir with short suffix and invalid marker must never be deleted.
+	badFailedDir := filepath.Join(c.root, "bivouac-gpu-deadbeef")
+	if err := os.Mkdir(badFailedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badFailedDir, "owner.json"), []byte(`{"workspace":"wrong","key":"bad"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Forged 64-hex published directory with mismatched receipt key must be preserved.
+	forgedKey := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	forgedDir := filepath.Join(c.root, forgedKey)
+	if err := os.Mkdir(forgedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(forgedDir, "receipt.json"), []byte(`{"key":"`+forgedKey+`","base":"C:\\base.vhdx"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -235,7 +256,7 @@ func TestCachePruneRetainsRecentInUseAndFailedWorkspaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune failed: %v", err)
 	}
-	if len(res.Removed) != 1 || res.Kept != 3 || res.SkippedInUse != 1 || res.FailedWorkspaces != 1 {
+	if len(res.Removed) != 1 || res.Kept != 3 || res.SkippedInUse != 1 || res.FailedWorkspaces != 2 {
 		t.Fatalf("unexpected prune result: %+v", res)
 	}
 	if _, err := os.Stat(gens[0]); err != nil {
@@ -247,19 +268,26 @@ func TestCachePruneRetainsRecentInUseAndFailedWorkspaces(t *testing.T) {
 	if _, err := os.Stat(failedDir); err != nil {
 		t.Fatal("failed workspace was auto-deleted by Prune")
 	}
+	if _, err := os.Stat(forgedDir); err != nil {
+		t.Fatal("unverified published-shaped directory was removed")
+	}
 
 	st, err := c.Status()
-	if err != nil || len(st.Published) != 3 || len(st.Failed) != 1 {
+	if err != nil || len(st.Published) != 3 || len(st.Failed) != 2 {
 		t.Fatalf("unexpected status: %+v err=%v", st, err)
 	}
 
-	// Explicit PruneFailed removes the detached failed workspace.
+	// Explicit PruneFailed removes only the verified detached failed workspace
+	// and preserves the ambiguous directory.
 	failedRes, err := c.PruneFailed(nil)
-	if err != nil || len(failedRes.Removed) != 1 {
+	if err != nil || len(failedRes.Removed) != 1 || failedRes.Removed[0] != validFailedName {
 		t.Fatalf("PruneFailed: res=%+v err=%v", failedRes, err)
 	}
 	if _, err := os.Stat(failedDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("PruneFailed did not remove failed workspace")
+		t.Fatal("PruneFailed did not remove verified failed workspace")
+	}
+	if _, err := os.Stat(badFailedDir); err != nil {
+		t.Fatal("PruneFailed deleted ambiguous directory with invalid ownership evidence")
 	}
 }
 

@@ -472,12 +472,15 @@ func (h *Host) retainedNetworks() ([]hostnet.Plan, error) {
 }
 
 // retainedGPUImages returns every journalled guest's parent disk path.
+// Any corrupt, foreign, or incomplete journal entry fails closed so pruning
+// never removes a parent disk needed by an unrecovered differencing VHDX.
 func (h *Host) retainedGPUImages() (map[string]bool, error) {
-	return retainedGPUImagesFS(h.root.FS(), h.read)
+	return retainedGPUImagesFS(h.root.FS(), h.read, h.owner)
 }
 
 // RetainedImages inspects a VM host root directory and returns the parent disk
-// paths referenced by every retained guest journal entry.
+// paths referenced by every retained guest journal entry. Any unreadable or
+// incomplete journal fails closed.
 func RetainedImages(dir string) (map[string]bool, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -491,10 +494,10 @@ func RetainedImages(dir string) (map[string]bool, error) {
 		}
 		return json.Unmarshal(b, dst)
 	}
-	return retainedGPUImagesFS(root.FS(), read)
+	return retainedGPUImagesFS(root.FS(), read, "")
 }
 
-func retainedGPUImagesFS(rootFS fs.FS, read func(string, any) error) (map[string]bool, error) {
+func retainedGPUImagesFS(rootFS fs.FS, read func(string, any) error, expectedOwner string) (map[string]bool, error) {
 	entries, err := fs.ReadDir(rootFS, ".")
 	if err != nil {
 		return nil, err
@@ -507,11 +510,12 @@ func retainedGPUImagesFS(rootFS fs.FS, read func(string, any) error) (map[string
 		}
 		var r record
 		if err := read(entry.Name(), &r); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("incomplete or unreadable guest journal %s: %w", entry.Name(), err)
 		}
-		if r.Spec.Image != "" {
-			inUse[r.Spec.Image] = true
+		if r.Owner == "" || (expectedOwner != "" && r.Owner != expectedOwner) || r.Spec.Name != name || r.Spec.Image == "" {
+			return nil, fmt.Errorf("incomplete guest journal %s: refusing to prune GPU image cache", entry.Name())
 		}
+		inUse[r.Spec.Image] = true
 	}
 	return inUse, nil
 }
@@ -598,7 +602,9 @@ func (h *Host) Recover(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 		}
 	}
-	h.pruneGPUCache()
+	if len(errs) == 0 {
+		h.pruneGPUCache()
+	}
 	return errors.Join(errs...)
 }
 

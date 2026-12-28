@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/GomerPiles/bivouac/internal/driverimage"
@@ -71,5 +72,30 @@ func TestGPUCacheFailureCreatesNoGuest(t *testing.T) {
 	err := h.read(recordName(spec.Name), &recorded)
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("failed preparation left a guest journal", err)
+	}
+}
+
+func TestIncompleteJournalBlocksGPUCachePruning(t *testing.T) {
+	h, _ := fixture(t)
+	cache := &fakeImageCache{}
+	h.images = cache
+
+	// Write a syntactically valid but incomplete guest journal (missing owner/spec/image).
+	badJournal := filepath.Join(h.dir, "bivouac-incomplete.json")
+	if err := os.WriteFile(badJournal, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RetainedImages(h.dir); err == nil {
+		t.Fatal("RetainedImages accepted incomplete guest journal")
+	}
+	if err := h.Recover(t.Context()); err == nil {
+		t.Fatal("Recover accepted incomplete guest journal")
+	}
+	if cache.pruneCalls != 0 {
+		t.Fatalf("prune ran despite incomplete journal / failed recovery (calls=%d)", cache.pruneCalls)
+	}
+	h.pruneGPUCache()
+	if cache.pruneCalls != 0 {
+		t.Fatalf("pruneGPUCache ran despite incomplete journal (calls=%d)", cache.pruneCalls)
 	}
 }
