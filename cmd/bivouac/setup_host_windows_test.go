@@ -79,3 +79,37 @@ func TestElevationBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminExitCodes(t *testing.T) {
+	if err := setupAdminError(installHost, uint32(noHCSImage)); err.Error() != hcsImageHelp {
+		t.Fatal("missing image diagnostic lost")
+	}
+	if err := setupAdminError(installHost, 2); err.Error() == hcsImageHelp {
+		t.Fatal("CLI usage exit mistaken for missing image")
+	}
+	for _, op := range []string{repairWindows, repairSandbox} {
+		for _, code := range []uint32{2, uint32(noHCSImage), uint32(windows.ERROR_MORE_DATA), uint32(windows.ERROR_BAD_FORMAT)} {
+			if err := setupAdminError(op, code); !strings.Contains(err.Error(), "repair Windows") {
+				t.Fatal("repair returned an HCS error", err)
+			}
+		}
+	}
+}
+
+func TestRemoveServiceFiles(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "service")
+	if err := os.MkdirAll(filepath.Join(dir, "root"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"vmhost.json", "bivouac.exe", "unrelated"} {
+		if err := os.WriteFile(filepath.Join(dir, file), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := removeServiceFiles(dir); err == nil {
+		t.Fatal("unexpected directory contents ignored")
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 || files[0].Name() != "unrelated" {
+		t.Fatal("incorrect cleanup")
+	}
+}

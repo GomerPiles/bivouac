@@ -17,6 +17,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/imagefactory"
 	"github.com/GomerPiles/bivouac/internal/setup"
 	"github.com/GomerPiles/bivouac/internal/vmhost"
+	"github.com/GomerPiles/bivouac/internal/winhost"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 )
@@ -111,18 +112,36 @@ func installSetupHost(ctx context.Context, account, source string) error {
 	if err != nil {
 		return err
 	}
-	if err = vmhost.ProtectedRoot(dest); err != nil {
+	if err = winhost.CreateAdminDir(dest); err != nil {
 		return err
 	}
 	binary := filepath.Join(dest, "bivouac.exe")
 	configPath := filepath.Join(dest, "vmhost.json")
-	if err = publishNew(binary, payload); err != nil {
-		return err
+	if err = winhost.WriteAdminFile(binary, payload); err != nil {
+		return errors.Join(err, os.Remove(dest))
 	}
-	if err = publishNew(configPath, b); err != nil {
-		return err
+	if err = winhost.WriteAdminFile(configPath, b); err != nil {
+		return errors.Join(err, os.Remove(binary), os.Remove(dest))
 	}
-	return vmhost.Install(binary, configPath, cfg)
+	if err = vmhost.Install(binary, configPath, cfg); err == nil {
+		return nil
+	}
+	// Registration can fail after CreateService. A service that could still
+	// reference these paths takes precedence over reclaiming the files.
+	if exists, _, checkErr := vmhost.ServiceState(); exists || checkErr != nil {
+		return errors.Join(err, checkErr)
+	}
+	return errors.Join(err, removeServiceFiles(dest))
+}
+
+func removeServiceFiles(dest string) error {
+	var result error
+	for _, file := range []string{"root", "vmhost.json", "bivouac.exe", "."} {
+		if err := os.Remove(filepath.Join(dest, file)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			result = errors.Join(result, err)
+		}
+	}
+	return result
 }
 
 func (w wizard) ensureHost(ctx context.Context) (vmhost.Info, error) {

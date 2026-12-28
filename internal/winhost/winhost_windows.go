@@ -32,7 +32,7 @@ func CheckProtected(path string) error {
 		return errors.New("protected path must be local and absolute")
 	}
 	path = filepath.Clean(path)
-	if err := checkProtected(path, false); err != nil {
+	if err := checkAccess(path, protectedEntry, nil); err != nil {
 		return err
 	}
 	return CheckProtectedParents(path)
@@ -46,7 +46,7 @@ func CheckProtectedParents(path string) error {
 	}
 	path = filepath.Clean(path)
 	for current := filepath.Dir(path); ; current = filepath.Dir(current) {
-		if err := checkProtected(current, true); err != nil {
+		if err := checkAccess(current, protectedParent, nil); err != nil {
 			return err
 		}
 		if current == filepath.Dir(current) {
@@ -55,7 +55,15 @@ func CheckProtectedParents(path string) error {
 	}
 }
 
-func checkProtected(path string, parent bool) error {
+type accessPolicy int
+
+const (
+	protectedParent accessPolicy = iota
+	protectedEntry
+	privateHome
+)
+
+func checkAccess(path string, policy accessPolicy, user *windows.SID) error {
 	text, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return err
@@ -75,8 +83,11 @@ func checkProtected(path string, parent bool) error {
 	if err != nil {
 		return err
 	}
-	if !administrative(owner) {
-		return errors.New("protected storage owner must be Administrators, SYSTEM or TrustedInstaller")
+	trusted := func(sid *windows.SID) bool {
+		return administrative(sid) || user != nil && user.Equals(sid)
+	}
+	if !trusted(owner) {
+		return errors.New("untrusted storage owner")
 	}
 	acl, _, err := sd.DACL()
 	if err != nil || acl == nil {
@@ -90,7 +101,7 @@ func checkProtected(path string, parent bool) error {
 	if filepath.Clean(path) != filepath.VolumeName(path)+string(filepath.Separator) {
 		write |= windows.DELETE
 	}
-	if !parent {
+	if policy != protectedParent {
 		write |= windows.GENERIC_WRITE | windows.DELETE | windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows.FILE_WRITE_EA | windows.FILE_WRITE_ATTRIBUTES
 	}
 	for index := uint32(0); index < uint32(acl.AceCount); index++ {
@@ -98,19 +109,136 @@ func checkProtected(path string, parent bool) error {
 		if err = windows.GetAce(acl, index, &ace); err != nil {
 			return err
 		}
-		if ace.Header.AceFlags&0x08 != 0 || ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE {
+		if (policy != privateHome && ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0) || ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE {
 			continue
 		}
 		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
 			return errors.New("unsupported protected storage access entry")
 		}
-		if uint32(ace.Mask)&write == 0 {
+		if policy != privateHome && uint32(ace.Mask)&write == 0 {
 			continue
 		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)) // #nosec G103 -- GetAce returns a validated ACCESS_ALLOWED_ACE whose trailing field is the variable-length SID.
-		if !administrative(sid) {
-			return errors.New("protected storage grants non-administrator mutation rights")
+		if !trusted(sid) {
+			return errors.New("storage permits access by another account")
 		}
+	}
+	return nil
+}
+
+// CheckElevationSource requires a local executable and a containing directory
+// writable only by this account or administrators. Check each parent before
+// inspecting children so a junction cannot redirect a later lookup.
+func CheckElevationSource(exe string) error {
+	return userPath(exe, false)
+}
+
+// EnsurePrivateDir creates missing directories with a private DACL. Refuse
+// existing shared storage without changing its owner or permissions.
+func EnsurePrivateDir(dir string) error {
+	return userPath(dir, true)
+}
+
+func userPath(path string, home bool) error {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || len(filepath.VolumeName(path)) != 2 ||
+		len(path) <= 3 || !filepath.IsLocal(path[3:]) || strings.ContainsAny(path[3:], ":\r\n") {
+		return errors.New("expected an absolute local path")
+	}
+	root, err := windows.UTF16PtrFromString(path[:3])
+	if err != nil || windows.GetDriveType(root) != windows.DRIVE_FIXED {
+		return errors.New("expected a fixed drive")
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	sid := user.User.Sid
+	current := path[:3]
+	if err := checkAccess(current, protectedParent, sid); err != nil {
+		return err
+	}
+	parts := strings.Split(path[3:], string(filepath.Separator))
+	if !home && len(parts) < 2 {
+		return errors.New("install in a dedicated directory")
+	}
+	for i, part := range parts {
+		current = filepath.Join(current, part)
+		policy := protectedParent
+		switch {
+		case !home && i >= len(parts)-2:
+			policy = protectedEntry
+		case home && i == len(parts)-1:
+			policy = privateHome
+		}
+		err = checkAccess(current, policy, sid)
+		if home && errors.Is(err, os.ErrNotExist) {
+			if err := privateDir(current, sid); err != nil && !errors.Is(err, os.ErrExist) {
+				return err
+			}
+			err = checkAccess(current, policy, sid)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	info, err := os.Lstat(path)
+	if err != nil || (home && !info.IsDir()) || (!home && !info.Mode().IsRegular()) {
+		return errors.New("unexpected storage type")
+	}
+	return nil
+}
+
+func privateDir(path string, user *windows.SID) error {
+	return createDirectory(path, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;"+user.String()+")")
+}
+
+// CreateAdminDir exclusively creates protected storage. Set the owner at
+// creation even when local policy chooses the individual administrator.
+func CreateAdminDir(path string) error {
+	if err := CheckProtectedParents(path); err != nil {
+		return err
+	}
+	return createDirectory(path, "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+}
+
+func createDirectory(path, sddl string) error {
+	text, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return err
+	}
+	sa := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
+	return windows.CreateDirectory(text, &sa)
+}
+
+// WriteAdminFile publishes a new file in a protected directory before the
+// service is registered. Deny opens until the contents have been flushed.
+func WriteAdminFile(path string, data []byte) error {
+	if err := CheckProtected(filepath.Dir(path)); err != nil {
+		return err
+	}
+	text, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")
+	if err != nil {
+		return err
+	}
+	sa := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
+	h, err := windows.CreateFile(text, windows.GENERIC_WRITE, 0, &sa, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(h), path)
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return errors.Join(err, os.Remove(path))
 	}
 	return nil
 }

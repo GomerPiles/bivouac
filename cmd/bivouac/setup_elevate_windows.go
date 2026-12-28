@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"github.com/GomerPiles/bivouac/internal/setup"
+	"github.com/GomerPiles/bivouac/internal/winhost"
 	"golang.org/x/sys/windows"
 )
 
@@ -57,9 +58,10 @@ func (w wizard) repair(ctx context.Context, checks []setup.Check, run func(conte
 }
 
 const (
-	repairWindows = "--repair-windows"
-	repairSandbox = "--repair-sandbox"
-	installHost   = "--install-host"
+	repairWindows               = "--repair-windows"
+	repairSandbox               = "--repair-sandbox"
+	installHost                 = "--install-host"
+	noHCSImage    guestTaskExit = 0x12010001 // ERROR_FILE_NOT_FOUND collides with CLI usage.
 )
 
 func setupAdmin(ctx context.Context, args []string) error {
@@ -142,6 +144,9 @@ func elevateWithImage(ctx context.Context, operation, source string) error {
 	if err != nil {
 		return err
 	}
+	if err := winhost.CheckElevationSource(exe); err != nil {
+		return fmt.Errorf("extract a fresh copy into a private local folder such as %%LOCALAPPDATA%%\\bivouac-bin before approving administrator changes: %w", err)
+	}
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
 		return err
@@ -157,10 +162,18 @@ func elevateWithImage(ctx context.Context, operation, source string) error {
 	var info shellExecuteInfo
 	info.Size = uint32(unsafe.Sizeof(info))
 	info.Mask = noCloseProcess | noAsync
-	info.Verb, _ = windows.UTF16PtrFromString("runas")
-	info.File, _ = windows.UTF16PtrFromString(exe)
-	info.Directory, _ = windows.UTF16PtrFromString(system)
-	info.Parameters, _ = windows.UTF16PtrFromString(windows.ComposeCommandLine(args))
+	if info.Verb, err = windows.UTF16PtrFromString("runas"); err != nil {
+		return err
+	}
+	if info.File, err = windows.UTF16PtrFromString(exe); err != nil {
+		return err
+	}
+	if info.Directory, err = windows.UTF16PtrFromString(system); err != nil {
+		return err
+	}
+	if info.Parameters, err = windows.UTF16PtrFromString(windows.ComposeCommandLine(args)); err != nil {
+		return err
+	}
 	launch := windows.NewLazySystemDLL("shell32.dll").NewProc("ShellExecuteExW")
 	ok, _, err := launch.Call(uintptr(unsafe.Pointer(&info))) // #nosec G103 -- synchronous Windows API uses the fixed structure above.
 	if ok == 0 {
@@ -178,14 +191,23 @@ func elevateWithImage(ctx context.Context, operation, source string) error {
 	if err = windows.GetExitCodeProcess(info.Process, &code); err != nil {
 		return err
 	}
-	switch code {
-	case 0:
+	if code == 0 {
 		return ctx.Err()
-	case uint32(windows.ERROR_SUCCESS_REBOOT_REQUIRED):
-		return errors.New("restart the PC and run bivouac setup again")
+	}
+	return setupAdminError(operation, code)
+}
+
+func setupAdminError(operation string, code uint32) error {
+	if operation != installHost {
+		if code == uint32(windows.ERROR_SUCCESS_REBOOT_REQUIRED) {
+			return errors.New("restart the PC and run bivouac setup again")
+		}
+		return errors.New("failed to repair Windows prerequisites. Run bivouac setup --plan and check Windows servicing status")
+	}
+	switch code {
 	case uint32(windows.ERROR_INVALID_ACCOUNT_NAME):
 		return errors.New("approve setup using the same Windows account, or have an administrator install the VM host manually")
-	case uint32(windows.ERROR_FILE_NOT_FOUND):
+	case uint32(noHCSImage):
 		return errors.New(hcsImageHelp)
 	case uint32(windows.ERROR_MORE_DATA):
 		return errors.New("multiple compatible Windows images. Select a protected build directory with --hcs-image-dir")
@@ -194,9 +216,6 @@ func elevateWithImage(ctx context.Context, operation, source string) error {
 	case uint32(windows.ERROR_INVALID_DATA):
 		return errors.New("failed to import Windows image. Check protected permissions, factory manifest, disk integrity and space for a second copy")
 	default:
-		if operation == installHost {
-			return errors.New("failed to install VM host. Check for existing files and a single compatible image in the protected images directory")
-		}
-		return errors.New("failed to repair Windows prerequisites. Run bivouac setup --plan and check Windows servicing status")
+		return errors.New("failed to install VM host. Check for existing files and a single compatible image in the protected images directory")
 	}
 }

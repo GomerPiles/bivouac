@@ -155,12 +155,17 @@ func findHCSImage(dir, source string) (hcsImage, error) {
 	}
 	dest := filepath.Join(images, m.BuildID)
 	disk := filepath.Join(dest, "disk.vhdx")
-	if err := checkHCSPath(dest); err == nil && vmhost.SetupImage(disk) {
+	if err := checkHCSPath(dest); err == nil {
+		if !vmhost.SetupImage(disk) {
+			return hcsImage{}, errors.New("incompatible protected Windows build already exists")
+		}
 		existing, err := imagefactory.InspectPrepared(dest)
 		if err != nil || !strings.EqualFold(existing.SHA256, m.SHA256) {
 			return hcsImage{}, errors.New("conflicting protected Windows build")
 		}
 		return hcsImage{disk: disk}, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return hcsImage{}, err
 	}
 	return hcsImage{source: source, bytes: m.Size}, nil
 }
@@ -192,7 +197,7 @@ func installHCSImage(ctx context.Context, dir, source string) (string, error) {
 	image, err := findHCSImage(dir, source)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return "", guestTaskExit(windows.ERROR_FILE_NOT_FOUND)
+		return "", noHCSImage
 	case errors.Is(err, windows.ERROR_MORE_DATA):
 		return "", guestTaskExit(windows.ERROR_MORE_DATA)
 	case err != nil:
