@@ -54,7 +54,12 @@ jobs:
           git checkout -B "$branch"
           git add internal/pins/pins.json
           git commit -m "chore: bump pinned upstream inputs"
-          git push --force-with-lease origin "$branch"
+          if git fetch origin "$branch" 2>/dev/null; then
+            old_oid="$(git rev-parse FETCH_HEAD)"
+            git push --force-with-lease="refs/heads/$branch:$old_oid" origin "$branch"
+          else
+            git push --force-with-lease="refs/heads/$branch:" origin "$branch"
+          fi
           if gh pr list --head "$branch" --state open --json number --jq '.[0].number' | grep -q .; then
             gh pr edit "$branch" --body "$(printf 'Automated weekly refresh of SHA-256-pinned upstream inputs in `internal/pins/pins.json`.\n\n```\n%s\n```\n' "$SUMMARY")"
           else

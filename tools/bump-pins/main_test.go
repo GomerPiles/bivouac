@@ -29,7 +29,31 @@ func textResp(s string) *http.Response {
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(s))}
 }
 
-func fakeUpdater(tamperDigest bool) updater {
+type fakeFeedOpts struct {
+	tamperZstdDigest bool
+	pwshReleases     []githubRelease
+	padUbuntuStream  int
+}
+
+func fakeUpdater(opts fakeFeedOpts) updater {
+	pwsh := opts.pwshReleases
+	if pwsh == nil {
+		pwsh = []githubRelease{
+			// Newer stable line without MSI should be skipped with a warning.
+			{
+				Tag: "v7.7.1",
+				Assets: []githubAsset{
+					{Name: "PowerShell-7.7.1-win-x64.zip", State: "uploaded", Digest: "sha256:" + testHex('9'), Size: 100000000, URL: "https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-x64.zip"},
+				},
+			},
+			{
+				Tag: "v7.6.11",
+				Assets: []githubAsset{
+					{Name: "PowerShell-7.6.11-win-x64.msi", State: "uploaded", Digest: "sha256:" + testHex('6'), Size: 110000000, URL: "https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.msi"},
+				},
+			},
+		}
+	}
 	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Host + r.URL.Path {
 		case "api.github.com/repos/actions/runner/releases/latest":
@@ -43,7 +67,7 @@ func fakeUpdater(tamperDigest bool) updater {
 			}), nil
 		case "api.github.com/repos/meta/zstd/releases/latest":
 			d := "sha256:" + testHex('4')
-			if tamperDigest {
+			if opts.tamperZstdDigest {
 				d = ""
 			}
 			return jsonResp(githubRelease{
@@ -59,15 +83,10 @@ func fakeUpdater(tamperDigest bool) updater {
 					{Name: "Git-2.57.0.2-64-bit.exe", State: "uploaded", Digest: "sha256:" + testHex('5'), Size: 65000000, URL: "https://github.com/git-for-windows/git/releases/download/v2.57.0.windows.2/Git-2.57.0.2-64-bit.exe"},
 				},
 			}), nil
-		case "api.github.com/repos/PowerShell/PowerShell/releases/latest":
-			return jsonResp(githubRelease{
-				Tag: "v7.6.11",
-				Assets: []githubAsset{
-					{Name: "PowerShell-7.6.11-win-x64.msi", State: "uploaded", Digest: "sha256:" + testHex('6'), Size: 110000000, URL: "https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.msi"},
-				},
-			}), nil
+		case "api.github.com/repos/PowerShell/PowerShell/releases":
+			return jsonResp(pwsh), nil
 		case "cloud-images.ubuntu.com/releases/streams/v1/com.ubuntu.cloud:released:download.json":
-			return jsonResp(map[string]any{
+			payload := map[string]any{
 				"products": map[string]any{
 					"com.ubuntu.cloud:server:24.04:arm64": map[string]any{
 						"versions": map[string]any{
@@ -81,7 +100,12 @@ func fakeUpdater(tamperDigest bool) updater {
 						},
 					},
 				},
-			}), nil
+			}
+			b, _ := json.Marshal(payload)
+			if opts.padUbuntuStream > 0 {
+				b = append(b, bytes.Repeat([]byte(" "), opts.padUbuntuStream)...)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(b))}, nil
 		case "cloud-images.ubuntu.com/releases/noble/release-20261220/SHA256SUMS":
 			return textResp(testHex('a') + " *ubuntu-24.04-server-cloudimg-arm64.img\n" +
 				testHex('b') + " *ubuntu-24.04-server-cloudimg-amd64.img\n"), nil
@@ -99,7 +123,7 @@ func fakeUpdater(tamperDigest bool) updater {
 	}
 }
 
-func TestRunUpdatesAndIsIdempotent(t *testing.T) {
+func TestRunUpdatesAndSkipsNonMSIPowerShell(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "pins.json")
 	initial, err := pins.Current().Marshal()
@@ -109,7 +133,8 @@ func TestRunUpdatesAndIsIdempotent(t *testing.T) {
 	if err := os.WriteFile(path, initial, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	u := fakeUpdater(false)
+	// Pad Ubuntu SimpleStreams beyond 8 MiB to verify the feed-specific 64 MiB limit works.
+	u := fakeUpdater(fakeFeedOpts{padUbuntuStream: 9 << 20})
 
 	var dryOut bytes.Buffer
 	changes, err := run(context.Background(), u, path, false, &dryOut)
@@ -118,6 +143,9 @@ func TestRunUpdatesAndIsIdempotent(t *testing.T) {
 	}
 	if len(changes) != 8 {
 		t.Fatalf("expected 8 changes, got %d (%v)", len(changes), changes)
+	}
+	if !strings.Contains(dryOut.String(), "warning: PowerShell skipped v7.7.1") {
+		t.Fatalf("expected PowerShell skip warning, got:\n%s", dryOut.String())
 	}
 	afterDry, _ := os.ReadFile(path)
 	if !bytes.Equal(afterDry, initial) {
@@ -140,6 +168,7 @@ func TestRunUpdatesAndIsIdempotent(t *testing.T) {
 		got.UbuntuNobleAMD64.KernelSHA256 != testHex('c') ||
 		got.ActionsRunner.WinX64.Version != "2.340.0" ||
 		got.WindowsTools.Git.Version != "2.57.0.windows.2" ||
+		got.WindowsTools.PowerShell.Version != "7.6.11" ||
 		got.WindowsTools.VSBuildTools != pins.Current().WindowsTools.VSBuildTools {
 		t.Fatalf("unexpected updated manifest: %+v", got)
 	}
@@ -154,14 +183,48 @@ func TestRunUpdatesAndIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestRunRejectsMissingDigest(t *testing.T) {
+func TestRunRetainsPowerShellWhenNoMSIFound(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pins.json")
 	initial, _ := pins.Current().Marshal()
 	if err := os.WriteFile(path, initial, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	u := fakeUpdater(true)
+	u := fakeUpdater(fakeFeedOpts{
+		pwshReleases: []githubRelease{
+			{Tag: "v7.7.1", Assets: []githubAsset{{Name: "PowerShell-7.7.1-win-x64.zip", State: "uploaded", Digest: "sha256:" + testHex('9'), Size: 100}}},
+		},
+	})
+	var out bytes.Buffer
+	if _, err := run(context.Background(), u, path, true, &out); err != nil {
+		t.Fatalf("expected graceful retain when no MSI found, got: %v", err)
+	}
+	if !strings.Contains(out.String(), "warning: PowerShell retained") {
+		t.Fatalf("expected retain warning, got:\n%s", out.String())
+	}
+	raw, _ := os.ReadFile(path)
+	got, err := pins.Decode(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.WindowsTools.PowerShell != pins.Current().WindowsTools.PowerShell {
+		t.Fatalf("PowerShell pin changed unexpectedly: %+v", got.WindowsTools.PowerShell)
+	}
+}
+
+func TestRunRejectsOversizedStreamAndMissingDigest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pins.json")
+	initial, _ := pins.Current().Marshal()
+	if err := os.WriteFile(path, initial, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	u := fakeUpdater(fakeFeedOpts{tamperZstdDigest: true})
 	if _, err := run(context.Background(), u, path, true, &bytes.Buffer{}); err == nil {
 		t.Fatal("expected failure when release asset lacks sha256 digest")
+	}
+
+	uOver := fakeUpdater(fakeFeedOpts{padUbuntuStream: 2048})
+	uOver.streamsLimit = 1024
+	if _, err := run(context.Background(), uOver, path, false, &bytes.Buffer{}); err == nil {
+		t.Fatal("expected failure when Ubuntu stream exceeds configured limit")
 	}
 }

@@ -22,10 +22,12 @@ import (
 )
 
 const (
-	defaultPinsFile   = "internal/pins/pins.json"
-	defaultGitHubAPI  = "https://api.github.com"
-	defaultUbuntuBase = "https://cloud-images.ubuntu.com"
-	maxResponseBytes  = 8 << 20
+	defaultPinsFile        = "internal/pins/pins.json"
+	defaultGitHubAPI       = "https://api.github.com"
+	defaultUbuntuBase      = "https://cloud-images.ubuntu.com"
+	maxGitHubResponseBytes = 8 << 20
+	maxUbuntuStreamsBytes  = 64 << 20
+	maxChecksumsBytes      = 1 << 20
 )
 
 type change struct {
@@ -35,10 +37,11 @@ type change struct {
 }
 
 type updater struct {
-	client      *http.Client
-	githubAPI   string
-	ubuntuBase  string
-	githubToken string
+	client       *http.Client
+	githubAPI    string
+	ubuntuBase   string
+	githubToken  string
+	streamsLimit int64
 }
 
 func main() {
@@ -83,9 +86,12 @@ func run(ctx context.Context, u updater, file string, write bool, out io.Writer)
 	if err != nil {
 		return nil, fmt.Errorf("decode %s: %w", file, err)
 	}
-	updated, changes, err := u.refresh(ctx, current)
+	updated, changes, warnings, err := u.refresh(ctx, current)
 	if err != nil {
 		return nil, err
+	}
+	for _, w := range warnings {
+		_, _ = fmt.Fprintf(out, "warning: %s\n", w)
 	}
 	if len(changes) == 0 {
 		_, _ = fmt.Fprintln(out, "All tracked upstream pins are up to date (vs_buildtools is manual).")
@@ -108,12 +114,13 @@ func run(ctx context.Context, u updater, file string, write bool, out io.Writer)
 	return changes, nil
 }
 
-func (u updater) refresh(ctx context.Context, cur pins.Manifest) (pins.Manifest, []change, error) {
+func (u updater) refresh(ctx context.Context, cur pins.Manifest) (pins.Manifest, []change, []string, error) {
 	next := cur
 	var changes []change
+	var warnings []string
 
 	if arm, amd, err := u.latestUbuntuNoble(ctx); err != nil {
-		return pins.Manifest{}, nil, fmt.Errorf("ubuntu noble: %w", err)
+		return pins.Manifest{}, nil, nil, fmt.Errorf("ubuntu noble: %w", err)
 	} else {
 		if arm != cur.UbuntuNobleARM64 {
 			changes = append(changes, change{"ubuntu_noble_arm64", cur.UbuntuNobleARM64.Release, arm.Release})
@@ -126,7 +133,7 @@ func (u updater) refresh(ctx context.Context, cur pins.Manifest) (pins.Manifest,
 	}
 
 	if runners, err := u.latestActionsRunners(ctx); err != nil {
-		return pins.Manifest{}, nil, fmt.Errorf("actions/runner: %w", err)
+		return pins.Manifest{}, nil, nil, fmt.Errorf("actions/runner: %w", err)
 	} else {
 		if runners.LinuxARM64 != cur.ActionsRunner.LinuxARM64 {
 			changes = append(changes, change{"actions_runner.linux_arm64", cur.ActionsRunner.LinuxARM64.Version, runners.LinuxARM64.Version})
@@ -143,30 +150,35 @@ func (u updater) refresh(ctx context.Context, cur pins.Manifest) (pins.Manifest,
 	}
 
 	if zstd, err := u.latestZstd(ctx); err != nil {
-		return pins.Manifest{}, nil, fmt.Errorf("zstd: %w", err)
+		return pins.Manifest{}, nil, nil, fmt.Errorf("zstd: %w", err)
 	} else if zstd != cur.WindowsTools.Zstd {
 		changes = append(changes, change{"windows_tools.zstd", cur.WindowsTools.Zstd.Version, zstd.Version})
 		next.WindowsTools.Zstd = zstd
 	}
 
 	if gitTool, err := u.latestGitForWindows(ctx); err != nil {
-		return pins.Manifest{}, nil, fmt.Errorf("git-for-windows: %w", err)
+		return pins.Manifest{}, nil, nil, fmt.Errorf("git-for-windows: %w", err)
 	} else if gitTool != cur.WindowsTools.Git {
 		changes = append(changes, change{"windows_tools.git", cur.WindowsTools.Git.Version, gitTool.Version})
 		next.WindowsTools.Git = gitTool
 	}
 
-	if pwsh, err := u.latestPowerShell(ctx); err != nil {
-		return pins.Manifest{}, nil, fmt.Errorf("powershell: %w", err)
-	} else if pwsh != cur.WindowsTools.PowerShell {
-		changes = append(changes, change{"windows_tools.powershell", cur.WindowsTools.PowerShell.Version, pwsh.Version})
-		next.WindowsTools.PowerShell = pwsh
+	if pwsh, warn, err := u.latestPowerShell(ctx, cur.WindowsTools.PowerShell); err != nil {
+		return pins.Manifest{}, nil, nil, fmt.Errorf("powershell: %w", err)
+	} else {
+		if warn != "" {
+			warnings = append(warnings, warn)
+		}
+		if pwsh != cur.WindowsTools.PowerShell {
+			changes = append(changes, change{"windows_tools.powershell", cur.WindowsTools.PowerShell.Version, pwsh.Version})
+			next.WindowsTools.PowerShell = pwsh
+		}
 	}
 
 	if err := next.Validate(); err != nil {
-		return pins.Manifest{}, nil, fmt.Errorf("updated pins failed validation: %w", err)
+		return pins.Manifest{}, nil, nil, fmt.Errorf("updated pins failed validation: %w", err)
 	}
-	return next, changes, nil
+	return next, changes, warnings, nil
 }
 
 type githubRelease struct {
@@ -185,7 +197,7 @@ type githubAsset struct {
 }
 
 func (u updater) fetchGitHubRelease(ctx context.Context, ownerRepo string) (githubRelease, error) {
-	body, err := u.get(ctx, strings.TrimRight(u.githubAPI, "/")+"/repos/"+ownerRepo+"/releases/latest", true)
+	body, err := u.get(ctx, strings.TrimRight(u.githubAPI, "/")+"/repos/"+ownerRepo+"/releases/latest", true, maxGitHubResponseBytes)
 	if err != nil {
 		return githubRelease{}, err
 	}
@@ -197,6 +209,18 @@ func (u updater) fetchGitHubRelease(ctx context.Context, ownerRepo string) (gith
 		return githubRelease{}, fmt.Errorf("%s latest release %q is not stable", ownerRepo, rel.Tag)
 	}
 	return rel, nil
+}
+
+func (u updater) fetchGitHubReleases(ctx context.Context, ownerRepo string) ([]githubRelease, error) {
+	body, err := u.get(ctx, strings.TrimRight(u.githubAPI, "/")+"/repos/"+ownerRepo+"/releases?per_page=20", true, maxGitHubResponseBytes)
+	if err != nil {
+		return nil, err
+	}
+	var rels []githubRelease
+	if err := json.Unmarshal(body, &rels); err != nil {
+		return nil, fmt.Errorf("decode %s releases: %w", ownerRepo, err)
+	}
+	return rels, nil
 }
 
 func findGitHubAsset(rel githubRelease, name, expectedURL string) (sha256Hex string, size int64, err error) {
@@ -300,22 +324,37 @@ func (u updater) latestGitForWindows(ctx context.Context) (pins.ToolPin, error) 
 	return pins.ToolPin{Version: ver, URL: expected, SHA256: digest}, nil
 }
 
-func (u updater) latestPowerShell(ctx context.Context) (pins.ToolPin, error) {
-	rel, err := u.fetchGitHubRelease(ctx, "PowerShell/PowerShell")
+// latestPowerShell scans recent stable releases for the newest one publishing
+// a win-x64 MSI installer (some newer PowerShell lines omit MSI packages). If
+// none matches, it retains current with a warning instead of failing the run.
+func (u updater) latestPowerShell(ctx context.Context, current pins.ToolPin) (pins.ToolPin, string, error) {
+	rels, err := u.fetchGitHubReleases(ctx, "PowerShell/PowerShell")
 	if err != nil {
-		return pins.ToolPin{}, err
+		return pins.ToolPin{}, "", err
 	}
-	ver, ok := strings.CutPrefix(rel.Tag, "v")
-	if !ok || ver == "" {
-		return pins.ToolPin{}, fmt.Errorf("unexpected powershell tag %q", rel.Tag)
+	var skipped []string
+	for _, rel := range rels {
+		if rel.Draft || rel.Prerelease || rel.Tag == "" {
+			continue
+		}
+		ver, ok := strings.CutPrefix(rel.Tag, "v")
+		if !ok || ver == "" {
+			continue
+		}
+		name := "PowerShell-" + ver + "-win-x64.msi"
+		expected := "https://github.com/PowerShell/PowerShell/releases/download/" + rel.Tag + "/" + name
+		digest, _, err := findGitHubAsset(rel, name, expected)
+		if err != nil {
+			skipped = append(skipped, rel.Tag)
+			continue
+		}
+		var warn string
+		if len(skipped) > 0 {
+			warn = fmt.Sprintf("PowerShell skipped %s (no verified win-x64.msi); selected %s", strings.Join(skipped, ", "), rel.Tag)
+		}
+		return pins.ToolPin{Version: ver, URL: expected, SHA256: digest}, warn, nil
 	}
-	name := "PowerShell-" + ver + "-win-x64.msi"
-	expected := "https://github.com/PowerShell/PowerShell/releases/download/" + rel.Tag + "/" + name
-	digest, _, err := findGitHubAsset(rel, name, expected)
-	if err != nil {
-		return pins.ToolPin{}, err
-	}
-	return pins.ToolPin{Version: ver, URL: expected, SHA256: digest}, nil
+	return current, fmt.Sprintf("PowerShell retained %s (no recent stable release published a verified win-x64.msi)", current.Version), nil
 }
 
 type simpleStreams struct {
@@ -332,7 +371,11 @@ type simpleStreams struct {
 
 func (u updater) latestUbuntuNoble(ctx context.Context) (pins.UbuntuARM64, pins.UbuntuAMD64, error) {
 	base := strings.TrimRight(u.ubuntuBase, "/")
-	body, err := u.get(ctx, base+"/releases/streams/v1/com.ubuntu.cloud:released:download.json", false)
+	limit := u.streamsLimit
+	if limit <= 0 {
+		limit = maxUbuntuStreamsBytes
+	}
+	body, err := u.get(ctx, base+"/releases/streams/v1/com.ubuntu.cloud:released:download.json", false, limit)
 	if err != nil {
 		return pins.UbuntuARM64{}, pins.UbuntuAMD64{}, err
 	}
@@ -419,7 +462,7 @@ func latestStreamDisk(s simpleStreams, product string) (string, streamDisk, erro
 }
 
 func (u updater) fetchSHA256SUMS(ctx context.Context, rawURL string) (map[string]string, error) {
-	body, err := u.get(ctx, rawURL, false)
+	body, err := u.get(ctx, rawURL, false, maxChecksumsBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -441,7 +484,7 @@ func parseSHA256SUMS(r io.Reader) map[string]string {
 	return out
 }
 
-func (u updater) get(ctx context.Context, endpoint string, isGitHubAPI bool) ([]byte, error) {
+func (u updater) get(ctx context.Context, endpoint string, isGitHubAPI bool, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
@@ -462,12 +505,12 @@ func (u updater) get(ctx context.Context, endpoint string, isGitHubAPI bool) ([]
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GET %s returned HTTP %d", endpoint, resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(body) > maxResponseBytes {
-		return nil, fmt.Errorf("response from %s exceeds %d bytes", endpoint, maxResponseBytes)
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("response from %s exceeds %d bytes", endpoint, limit)
 	}
 	return body, nil
 }
