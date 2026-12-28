@@ -59,6 +59,7 @@ func TestSetupConfig(t *testing.T) {
 		t.Fatal("saved Sandbox without consent")
 	}
 	sandbox.WinSandbox.Trusted = true
+	sandbox.WinSandbox.Window = "hidden"
 	data, err = size.Config(p, id, sandbox, l)
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +69,7 @@ func TestSetupConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := c.Providers["windows"].WinSandbox
-	if w == nil || !w.Trusted || !w.GPU || w.MemoryGB != 8 || c.Cache.Enabled || c.Budget.MaxInstances != 1 || *c.Providers["linux"].Crosvm != l {
+	if w == nil || w.Window != "hidden" || !w.Trusted || !w.GPU || w.MemoryGB != 8 || c.Cache.Enabled || c.Budget.MaxInstances != 1 || *c.Providers["linux"].Crosvm != l {
 		t.Fatal("unexpected Sandbox profile")
 	}
 	if got, err := PoolFromConfig(c); err != nil || !reflect.DeepEqual(p, got) {

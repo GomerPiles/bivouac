@@ -55,6 +55,43 @@ func TestSandboxSetupSelection(t *testing.T) {
 	}
 }
 
+func TestSandboxWindow(t *testing.T) {
+	saved := &config.Config{Providers: map[string]config.Provider{"windows": {WinSandbox: &config.WinSandbox{Window: "hidden"}}}}
+	for _, tc := range []struct {
+		flags       []string
+		saved       *config.Config
+		reply, want string
+	}{
+		{nil, nil, "\n", "minimized"},
+		{nil, nil, "bad\n2\n", "hidden"},
+		{nil, nil, "Visible\n", "visible"},
+		{[]string{"--non-interactive"}, nil, "", "minimized"},
+		{[]string{"--sandbox-window=hidden"}, nil, "", "hidden"},
+		{[]string{"--check-sandbox"}, nil, "", "minimized"},
+		{nil, saved, "", "hidden"},
+		{[]string{"--check-sandbox", "--sandbox-window", "visible"}, saved, "", "visible"},
+	} {
+		var in io.Reader = noSetupInput{}
+		if tc.reply != "" {
+			in = strings.NewReader(tc.reply)
+		}
+		w, err := parseWizard(tc.flags, in, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := w.sandboxWindow(tc.saved); err != nil || got != tc.want {
+			t.Errorf("flags %v reply %q got %q, %v", tc.flags, tc.reply, got, err)
+		}
+	}
+	if _, err := parseWizard([]string{"--check-sandbox", "--sandbox-window=invalid"}, noSetupInput{}, io.Discard); err == nil {
+		t.Fatal("accepted invalid window mode")
+	}
+	w, err := parseWizard([]string{"--sandbox-window=visible"}, noSetupInput{}, io.Discard)
+	if err != nil || w.validate(false, false) == nil || w.validate(true, true) == nil {
+		t.Fatal("expected a first-install Sandbox option", err)
+	}
+}
+
 func TestSandboxCheckIsStandalone(t *testing.T) {
 	for _, flag := range []string{"--plan", "--windows=hcs", "--pool=pool.toml", "--export-pool=pool.toml"} {
 		if !errors.Is(setupCmd(t.Context(), []string{"--check-sandbox", flag}, strings.NewReader(""), io.Discard), errUsage) {

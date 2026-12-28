@@ -693,6 +693,14 @@ requests before enrollment. Sandbox disables shared caching for both guests.
 Use `setup --check-sandbox` with an empty Sandbox slot to test Windows
 alone. Keep the interactive Windows session signed in for Sandbox CI.
 
+Setup minimizes the Sandbox window by default. Restore it from the taskbar
+during a job. Choose `--sandbox-window hidden` for a dedicated PC or
+`--sandbox-window visible` for troubleshooting. Windows may briefly show the
+window during startup or shutdown. To change the setting later, edit
+`window` under `[providers.windows.winsandbox]` in `config.toml` and run
+`bivouac restart`. Try a mode once with
+`bivouac setup --check-sandbox --sandbox-window visible`.
+
 ### Linux setup inputs
 
 Use `setup --check-linux` to prepare and test Linux without GitHub credentials.

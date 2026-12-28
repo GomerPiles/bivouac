@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/GomerPiles/bivouac/internal/config"
 )
 
 // Only supplied flags are recorded. Omission prompts in the wizard, while
@@ -51,6 +53,7 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 	fs.String("pool", "", "trusted pool file from a configured host")
 	fs.String("windows", "", "Windows backend (sandbox for trusted jobs by default, hcs for a prepared image)")
 	fs.Bool("trust-sandbox", false, "confirm every Windows job is trusted to reach this PC and LAN")
+	fs.String("sandbox-window", "", "Sandbox desktop window (minimized by default, hidden or visible)")
 	fs.Bool("download-runner", false, "allow a missing pinned Windows runner ZIP to be downloaded and verified")
 	fs.String("windows-image", "", "HCS image name if the VM host has multiple images")
 	fs.String("hcs-image-dir", "", "protected HCS factory output directory for a new VM host")
@@ -94,7 +97,7 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 		if packing && !slices.Contains([]string{"pack-linux", "prepare-linux", "export-pool"}, name) || !packing && (name == "export-pool" || name == "export-linux") && len(w.flags) > 1 {
 			return wizard{}, errUsage
 		}
-		if w.on("check-sandbox") && !slices.Contains([]string{"check-sandbox", "download-runner", "non-interactive"}, name) {
+		if w.on("check-sandbox") && !slices.Contains([]string{"check-sandbox", "download-runner", "non-interactive", "sandbox-window"}, name) {
 			return wizard{}, errUsage
 		}
 		if w.on("check-linux") && !slices.Contains([]string{"check-linux", "linux", "linux-cloud", "linux-runtime", "runtime-sha256", "linux-source", "linux-user", "linux-helper", "linux-sha256", "ssh-key", "non-interactive"}, name) {
@@ -103,6 +106,9 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 		if w.on("plan") && !slices.Contains([]string{"plan", "windows", "pool", "non-interactive", "hcs-image-dir"}, name) {
 			return wizard{}, errUsage
 		}
+	}
+	if mode := w.flags["sandbox-window"]; mode != "" && !config.ValidSandboxWindow(mode) {
+		return wizard{}, errors.New("--sandbox-window must be minimized, hidden or visible")
 	}
 	if w.flags["hcs-image-dir"] != "" {
 		if w.flags["windows-image"] != "" {
@@ -145,10 +151,13 @@ func (w wizard) validate(sandbox, saved bool) error {
 	if sandbox && (w.flags["windows-image"] != "" || w.on("start-vmhost")) {
 		return errors.New("--windows-image and --start-vmhost require --windows hcs")
 	}
-	if !sandbox && (w.on("trust-sandbox") || w.on("download-runner")) {
-		return errors.New("--trust-sandbox and --download-runner require Windows Sandbox")
+	if !sandbox && (w.on("trust-sandbox") || w.on("download-runner") || w.flags["sandbox-window"] != "") {
+		return errors.New("--trust-sandbox, --download-runner and --sandbox-window require Windows Sandbox")
 	}
 	if saved {
+		if w.flags["sandbox-window"] != "" {
+			return errors.New("to change the saved Sandbox window, edit window under [providers.windows.winsandbox] and restart Bivouac")
+		}
 		for _, name := range []string{"linux", "linux-cloud", "linux-runtime", "runtime-sha256", "linux-source", "linux-sha256", "linux-user", "linux-helper", "ssh-key", "windows-image", "app-key-file", "hcs-image-dir"} {
 			if w.flags[name] != "" {
 				return fmt.Errorf("cannot replace --%s when resuming a saved setup. Omit the first-install inputs", name)

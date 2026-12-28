@@ -23,7 +23,8 @@ func buildWinSandboxProvider(name string, cfg config.WinSandbox, store *state.St
 	}
 	warn, limit := cfg.KernelPoolPercents()
 	return winsandbox.New(winsandbox.Options{
-		Name: name, ControllerID: store.ControllerID(), Dir: filepath.Join(filepath.Dir(store.Path()), "winsandbox", name),
+		Window: cfg.Window,
+		Name:   name, ControllerID: store.ControllerID(), Dir: filepath.Join(filepath.Dir(store.Path()), "winsandbox", name),
 		MemoryMB: cfg.MemoryGB * 1024, GPU: cfg.GPU, Limits: winsandbox.Limits{WarnPercent: warn, LimitPercent: limit},
 		Resolve: resolveWSB, ReadPool: winsandbox.ReadPool,
 		Executable: exe, Trusted: cfg.Trusted, RunnerArchive: cfg.RunnerArchive, RunnerSHA256: cfg.RunnerSHA256,

@@ -727,7 +727,9 @@ enables the feature once. Use HCS for guarded networking or a pinned image.
 - **Concurrency.** One sandbox per host. A sandbox the user starts holds the
   slot; bivouac never stops it and admits nothing until it is gone.
 - **Session.** Sandboxes live in the user's logon session. They survive lock
-  and disconnect and are assumed to end at sign-out.
+  and disconnect and are assumed to end at sign-out. The host window setting
+  leaves the interactive desktop connected. Bivouac changes only a Sandbox
+  client window whose session ID matches the recorded guest GUID.
 - **Host memory.** Each sandbox session leaks host kernel pool until reboot, so
   admission (`Admitter`) gates on kernel paged plus nonpaged pool: it warns
   above `kernel_pool_warn_percent` of physical memory (default 25) and admits
