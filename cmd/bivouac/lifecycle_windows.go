@@ -60,6 +60,7 @@ func (e env) prepareLaunch(ctx context.Context) (backgroundLaunch, error) {
 			return err
 		}
 		cmd := exec.Command(exe, "run")
+		cmd.Dir = filepath.Dir(exe)
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 		if err := cmd.Start(); err != nil {
 			return err
@@ -83,12 +84,46 @@ func (e env) lifecycle(ctx context.Context, cmd string, args []string) error {
 	return e.manage(ctx, cmd, force, e.prepareLaunch)
 }
 
+func waitingForCommand() {
+	fmt.Println("Waiting for the previous Bivouac command to finish...")
+}
+
+// Non-waiting commands serialize publication too. Never undo an exit already
+// in progress, even if the CLI that requested it has gone away.
+func (e env) recordMode(ctx context.Context, mode control.Mode) error {
+	lock, err := e.files.AcquireLifecycle(ctx, false, waitingForCommand)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Release() }()
+	if mode != control.ModeOff {
+		if err := e.waitForExit(ctx); err != nil {
+			return err
+		}
+		if err := e.checkForce(); err != nil {
+			return err
+		}
+	}
+	return e.publishMode(ctx, mode, false)
+}
+
+func (e env) checkForce() error {
+	pending, err := e.files.ForceRequested()
+	if err != nil {
+		return err
+	}
+	if pending {
+		return errors.New("command superseded by forced shutdown")
+	}
+	return nil
+}
+
 func (e env) manage(ctx context.Context, cmd string, force bool, prepare func(context.Context) (backgroundLaunch, error)) error {
 	start := cmd == "start" || cmd == "on"
 	restart := cmd == "restart"
 	shutdown := cmd == "shutdown" || cmd == "off" || restart
 	if force {
-		signal, err := e.files.RequestForce(ctx)
+		signal, err := e.files.RequestForce(ctx, waitingForCommand)
 		if err != nil {
 			return err
 		}
@@ -96,30 +131,30 @@ func (e env) manage(ctx context.Context, cmd string, force bool, prepare func(co
 		fmt.Println("Requesting cancellation and cleanup of owned guests...")
 	}
 	queued := false
-	if start || shutdown {
-		lock, err := e.files.AcquireLifecycle(ctx, force, func() {
-			queued = true
-			fmt.Println("Waiting for the previous Bivouac command to finish...")
-		})
-		if err != nil {
-			return err
-		}
-		defer func() { _ = lock.Release() }()
+	lock, err := e.files.AcquireLifecycle(ctx, force, func() {
+		queued = true
+		waitingForCommand()
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Release() }()
+	if err := e.waitForExit(ctx); err != nil {
+		return err
 	}
 	alive, err := e.files.Locked()
 	if err != nil {
 		return err
 	}
-	if start || shutdown {
+	if queued && !alive && (start || restart) {
 		mode, err := e.files.ReadMode()
 		if err != nil {
 			return err
 		}
-		if mode == control.ModeOff && (alive || queued) {
-			if err := e.finishShutdown(ctx, alive); err != nil || (!start && !restart) {
+		if mode == control.ModeOff {
+			if err := e.checkStopped(); err != nil {
 				return err
 			}
-			start, alive = true, false
 		}
 	}
 	if !alive && !start {
@@ -132,9 +167,9 @@ func (e env) manage(ctx context.Context, cmd string, force bool, prepare func(co
 			case restart:
 				start = true
 			case shutdown:
-				return e.setMode(ctx, control.ModeOff, nil)
+				return e.publishMode(ctx, control.ModeOff, false)
 			default:
-				return e.setMode(ctx, control.Mode(cmd), nil)
+				return e.publishMode(ctx, control.Mode(cmd), false)
 			}
 		}
 	}
@@ -162,21 +197,21 @@ func (e env) manage(ctx context.Context, cmd string, force bool, prepare func(co
 	return e.requestMode(ctx, control.ModeOn, launch)
 }
 
-func (e env) finishShutdown(ctx context.Context, alive bool) error {
-	if alive {
-		// An interrupted shutdown CLI or plain off can leave the daemon
-		// draining, possibly with its final snapshot already published.
-		fmt.Println("Waiting for Bivouac to finish shutting down...")
-		return e.awaitMode(ctx, control.ModeOff, time.Time{}, false)
+func (e env) waitForExit(ctx context.Context) error {
+	mode, err := e.files.ReadMode()
+	if err != nil || mode != control.ModeOff {
+		return err
 	}
-	s, err := e.files.ReadStatus()
+	pid, err := e.files.ReadPID()
 	if err != nil {
 		return err
 	}
-	if s != nil && (s.Mode != control.ModeOff || s.Phase != "exiting") {
-		return errors.New("previous shutdown not confirmed. Check bivouac status")
+	alive, err := e.files.Locked()
+	if err != nil || !alive {
+		return err
 	}
-	return e.checkStopped()
+	fmt.Println("Waiting for Bivouac to finish shutting down...")
+	return e.awaitMode(ctx, control.ModeOff, time.Time{}, false, pid)
 }
 
 func (e env) checkStopped() error {
@@ -209,6 +244,11 @@ func (e env) requestMode(ctx context.Context, mode control.Mode, launch backgrou
 		return err
 	}
 	requested := time.Now()
+	if mode != control.ModeOff {
+		if err := e.checkForce(); err != nil {
+			return err
+		}
+	}
 	if err := e.files.WriteMode(mode); err != nil {
 		return err
 	}
@@ -227,13 +267,19 @@ func (e env) requestMode(ctx context.Context, mode control.Mode, launch backgrou
 			return fmt.Errorf("mode %s saved but manager launch failed: %w", mode, err)
 		}
 	}
-	return e.awaitMode(ctx, mode, requested, launch != nil)
+	return e.awaitMode(ctx, mode, requested, launch != nil, 0)
 }
 
-func (e env) awaitMode(ctx context.Context, mode control.Mode, requested time.Time, launching bool) error {
+func (e env) awaitMode(ctx context.Context, mode control.Mode, requested time.Time, launching bool, exitingPID int) error {
+	observed := time.Now()
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	for {
+		if mode != control.ModeOff {
+			if err := e.checkForce(); err != nil {
+				return err
+			}
+		}
 		current, err := e.files.ReadMode()
 		if err != nil {
 			return err
@@ -250,6 +296,9 @@ func (e env) awaitMode(ctx context.Context, mode control.Mode, requested time.Ti
 			return err
 		}
 		fresh := s != nil && !s.UpdatedAt.Before(requested)
+		if requested.IsZero() && fresh {
+			fresh = (exitingPID > 0 && s.PID == exitingPID) || (exitingPID == 0 && !s.UpdatedAt.Before(observed))
+		}
 		if fresh && (!requested.IsZero() || !alive) && strings.HasPrefix(s.Phase, "error:") {
 			return errors.New(s.Phase)
 		}

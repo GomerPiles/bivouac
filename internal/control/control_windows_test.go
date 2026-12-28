@@ -15,7 +15,7 @@ import (
 
 func TestLifecycleWaitCancellationAndForcePriority(t *testing.T) {
 	f := Files{Dir: t.TempDir()}
-	signal, err := f.RequestForce(t.Context())
+	signal, err := f.RequestForce(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

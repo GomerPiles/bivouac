@@ -41,6 +41,13 @@ func (e env) setMode(ctx context.Context, mode control.Mode, args []string) erro
 	if err := e.layout.Ensure(); err != nil {
 		return err
 	}
+	if runtime.GOOS == "windows" {
+		return e.recordMode(ctx, mode)
+	}
+	return e.publishMode(ctx, mode, wait)
+}
+
+func (e env) publishMode(ctx context.Context, mode control.Mode, wait bool) error {
 	if err := e.files.WriteMode(mode); err != nil {
 		return err
 	}

@@ -26,7 +26,7 @@ func TestForceDuringShutdown(t *testing.T) {
 	defer func() { _ = command.Release() }()
 	h.setMode(control.ModeOff)
 	h.eventually("draining", func() bool { return h.m.Phase() == "draining" })
-	signal, err := h.files.RequestForce(ctx)
+	signal, err := h.files.RequestForce(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

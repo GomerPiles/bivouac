@@ -248,3 +248,87 @@ func TestLifecycleRefusesUnsafeRestart(t *testing.T) {
 		t.Fatal("restart changed mode before checking launch context", mode, err)
 	}
 }
+
+func TestForceSupersedesRestartAndDrain(t *testing.T) {
+	for _, cmd := range []string{"restart", "drain", "stop"} {
+		t.Run(cmd, func(t *testing.T) {
+			e := env{files: control.Files{Dir: t.TempDir()}}
+			if err := e.files.WriteMode(control.ModeOn); err != nil {
+				t.Fatal(err)
+			}
+			release := fakeManager(t, e, 42)
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			prepare := func(context.Context) (backgroundLaunch, error) {
+				return func(context.Context) error { return errors.New("unexpected relaunch") }, nil
+			}
+			done := make(chan error, 1)
+			go func() { done <- e.manage(ctx, cmd, false, prepare) }()
+			want := control.Mode(cmd)
+			if cmd == "restart" {
+				want = control.ModeOff
+			}
+			waitLifecycleMode(t, ctx, e, want, done)
+			forced := make(chan error, 1)
+			go func() { forced <- e.manage(ctx, "shutdown", true, prepare) }()
+			for {
+				if pending, err := e.files.ForceRequested(); err != nil {
+					t.Fatal(err)
+				} else if pending {
+					break
+				}
+				if err := ctx.Err(); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			waitLifecycleMode(t, ctx, e, control.ModeOff, forced)
+			if err := e.files.WriteStatus(&control.Status{PID: 42, Mode: control.ModeOff, Phase: "exiting"}); err != nil {
+				t.Fatal(err)
+			}
+			release()
+			if err := <-done; err == nil || !strings.Contains(err.Error(), "superseded") {
+				t.Fatalf("force lost priority: %v", err)
+			}
+			if err := <-forced; err != nil {
+				t.Fatal(err)
+			}
+			if mode, err := e.files.ReadMode(); err != nil || mode != control.ModeOff {
+				t.Fatal(mode, err)
+			}
+		})
+	}
+}
+
+func TestNonWaitingModesSerialize(t *testing.T) {
+	e := env{files: control.Files{Dir: t.TempDir()}}
+	lock, err := e.files.AcquireLifecycle(t.Context(), false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Release() }()
+	for _, mode := range []control.Mode{control.ModeOn, control.ModeDrain, control.ModeStop, control.ModeOff} {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+		err := e.recordMode(ctx, mode)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("%s bypassed command lock: %v", mode, err)
+		}
+	}
+}
+
+func TestShutdownConfirmationBelongsToLiveManager(t *testing.T) {
+	e := env{files: control.Files{Dir: t.TempDir()}}
+	if err := e.files.WriteStatus(&control.Status{PID: 10, Mode: control.ModeOff, Phase: "exiting"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.awaitMode(t.Context(), control.ModeOff, time.Time{}, false, 11); err == nil {
+		t.Fatal("accepted an old exit snapshot")
+	}
+	if err := e.files.WriteStatus(&control.Status{PID: 10, Mode: control.ModeOn, Phase: "polling"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.waitForExit(t.Context()); err != nil {
+		t.Fatalf("stale status blocked a stopped manager: %v", err)
+	}
+}

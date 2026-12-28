@@ -37,8 +37,8 @@ func (f Files) AcquireLifecycle(ctx context.Context, force bool, waiting func())
 }
 
 // RequestForce signals a draining manager even while the CLI waits its turn.
-func (f Files) RequestForce(ctx context.Context) (*Lock, error) {
-	return f.waitLock(ctx, forceByte, true, nil)
+func (f Files) RequestForce(ctx context.Context, waiting func()) (*Lock, error) {
+	return f.waitLock(ctx, forceByte, true, waiting)
 }
 
 func (f Files) waitLock(ctx context.Context, offset uint32, force bool, waiting func()) (*Lock, error) {
