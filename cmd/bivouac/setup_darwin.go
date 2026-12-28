@@ -22,6 +22,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/control"
 	"github.com/GomerPiles/bivouac/internal/guestagent"
 	"github.com/GomerPiles/bivouac/internal/hostinfo"
+	"github.com/GomerPiles/bivouac/internal/linuxguest"
 	"github.com/GomerPiles/bivouac/internal/paths"
 	"github.com/GomerPiles/bivouac/internal/provider"
 	"github.com/GomerPiles/bivouac/internal/provider/vz"
@@ -598,7 +599,7 @@ func (w wizard) resolveMacOSPool(poolPath string, pool setup.Pool, enableMacOS, 
 	return pool, nil
 }
 
-func (w wizard) stageLinuxHelper(layout paths.Layout, exe, bundledHelper string) (string, error) {
+func (w wizard) resolveLinuxHelperSource(exe, bundledHelper string) (string, error) {
 	src := w.flags["linux-helper"]
 	if src == "" {
 		src = bundledHelper
@@ -623,12 +624,26 @@ func (w wizard) stageLinuxHelper(layout paths.Layout, exe, bundledHelper string)
 	if err := (vz.GuestRuntime{OS: "linux", Helper: src}).CheckHelper(); err != nil {
 		return "", err
 	}
+	return src, nil
+}
+
+// stageLinuxHelper copies a validated static Linux ARM64 helper to a
+// content-addressed path under <home>/bin so testing or upgrading a helper
+// never overwrites an existing installation's pinned helper binary.
+func stageLinuxHelper(layout paths.Layout, src string) (string, error) {
+	digest, err := linuxguest.HelperSHA256(src)
+	if err != nil {
+		return "", err
+	}
 	binDir := filepath.Join(filepath.Dir(layout.State), "bin")
 	if err := os.MkdirAll(binDir, 0o700); err != nil {
 		return "", err
 	}
-	dst := filepath.Join(binDir, "bivouac-linux-arm64")
+	dst := filepath.Join(binDir, "bivouac-linux-arm64-"+digest[:16])
 	if src == dst {
+		return dst, nil
+	}
+	if existing, err := linuxguest.HelperSHA256(dst); err == nil && existing == digest {
 		return dst, nil
 	}
 	in, err := os.Open(src)
@@ -666,7 +681,7 @@ func (w wizard) stageLinuxHelper(layout paths.Layout, exe, bundledHelper string)
 }
 
 func (w wizard) prepareLinuxARM64Baseline(ctx context.Context, layout paths.Layout, exe string, report setup.MacOSReport, sizing setup.MacOSSizing, bundledHelper string) (baseline, helper string, tested runner.Archive, err error) {
-	helper, err = w.stageLinuxHelper(layout, exe, bundledHelper)
+	srcHelper, err := w.resolveLinuxHelperSource(exe, bundledHelper)
 	if err != nil {
 		return "", "", runner.Archive{}, err
 	}
@@ -677,19 +692,31 @@ func (w wizard) prepareLinuxARM64Baseline(ctx context.Context, layout paths.Layo
 	if strings.HasPrefix(baseline, config.NamePrefix) {
 		return "", "", runner.Archive{}, fmt.Errorf("baseline name %q may not start with %q", baseline, config.NamePrefix)
 	}
+	// Check daemon liveness and disk headroom before mutating helper files or
+	// building a baseline.
+	if (control.Files{Dir: layout.State}).Alive() {
+		return "", "", runner.Archive{}, control.ErrAlreadyRunning
+	}
 	needBuild := false
-	if _, checkErr := vz.CheckRunnerBaseline(layout.VMs, baseline, "", vz.GuestRuntime{OS: "linux", Helper: helper}); checkErr != nil {
+	if _, checkErr := vz.CheckRunnerBaseline(layout.VMs, baseline, "", vz.GuestRuntime{OS: "linux", Helper: srcHelper}); checkErr != nil {
 		needBuild = true
 	}
+	var diskGB int
 	if needBuild {
 		diskReq, err := w.intFlag("linux-disk-gb")
 		if err != nil {
 			return "", "", runner.Archive{}, err
 		}
-		diskGB, err := setup.LinuxDiskGB(report.FreeBytes, diskReq)
+		diskGB, err = setup.LinuxDiskGB(report.FreeBytes, diskReq)
 		if err != nil {
 			return "", "", runner.Archive{}, err
 		}
+	}
+	helper, err = stageLinuxHelper(layout, srcHelper)
+	if err != nil {
+		return "", "", runner.Archive{}, err
+	}
+	if needBuild {
 		_, _ = fmt.Fprintf(w.out, "\nBuilding Linux ARM64 baseline %q (%d GiB sparse disk)...\n", baseline, diskGB)
 		_, replace := os.Stat(vm.Store(layout.VMs).Dir(baseline))
 		err = vzbuild.Build(ctx, vzbuild.Options{
@@ -710,7 +737,15 @@ func (w wizard) prepareLinuxARM64Baseline(ctx context.Context, layout paths.Layo
 		_, _ = fmt.Fprintf(w.out, "Using existing verified Linux ARM64 baseline %q.\n", baseline)
 	}
 
-	tested, err = w.probeVZBaseline(ctx, layout, "linux", baseline, helper, sizing.LinuxCPU, sizing.LinuxMemoryGB, 0, false)
+	tested, _, err = w.probeVZBaseline(ctx, probeOptions{
+		layout:    layout,
+		vmsDir:    layout.VMs,
+		guestType: "linux",
+		baseline:  baseline,
+		helper:    helper,
+		cpu:       sizing.LinuxCPU,
+		memGB:     sizing.LinuxMemoryGB,
+	})
 	if err != nil {
 		return "", "", runner.Archive{}, err
 	}
@@ -721,7 +756,6 @@ func (w wizard) prepareMacOSBaseline(ctx context.Context, layout paths.Layout, e
 	baseline = w.flags["macos-baseline"]
 	source := w.flags["macos-source"]
 	runnerDir := w.flags["macos-runner-dir"]
-	importedNow := false
 
 	if baseline == "" && source == "" {
 		baseline, source, err = w.chooseMacOSBaseline(report, exe)
@@ -740,28 +774,70 @@ func (w wizard) prepareMacOSBaseline(ctx context.Context, layout paths.Layout, e
 		if strings.HasPrefix(baseline, config.NamePrefix) {
 			return "", runner.Archive{}, fmt.Errorf("baseline name %q may not start with %q", baseline, config.NamePrefix)
 		}
+		if _, statErr := os.Lstat(vm.Store(layout.VMs).Dir(baseline)); !errors.Is(statErr, os.ErrNotExist) {
+			return "", runner.Archive{}, fmt.Errorf("VM %q already exists in %s", baseline, layout.VMs)
+		}
 		if runnerDir == "" {
 			runnerDir, err = w.value("macos-runner-dir", "Runner directory inside the macOS VM", "/Users/admin/actions-runner")
 			if err != nil {
 				return "", runner.Archive{}, err
 			}
 		}
-		_, _ = fmt.Fprintf(w.out, "\nImporting macOS VM %s as %q (APFS copy-on-write when on the same volume)...\n", source, baseline)
-		if err := vm.Store(layout.VMs).Import(source, baseline, vm.Guest{AgentVersion: guestagent.Version, RunnerDir: runnerDir, Sudo: false}); err != nil {
+		// Import into a temporary staging store first so we probe readiness,
+		// runner delivery, and passwordless sudo before publishing the
+		// immutable baseline manifest via RENAME_EXCL.
+		stageRoot, err := newImportStageRoot(layout.VMs)
+		if err != nil {
 			return "", runner.Archive{}, err
 		}
-		importedNow = true
-	}
-	if strings.HasPrefix(baseline, config.NamePrefix) {
-		return "", runner.Archive{}, fmt.Errorf("baseline name %q may not start with %q", baseline, config.NamePrefix)
-	}
-	if _, err := vz.CheckRunnerBaseline(layout.VMs, baseline, "", vz.GuestRuntime{OS: "darwin"}); err != nil {
-		return "", runner.Archive{}, err
-	}
-
-	tested, err = w.probeVZBaseline(ctx, layout, "macos", baseline, "", sizing.MacOSCPU, sizing.MacOSMemoryGB, sizing.ForeignSlots, importedNow)
-	if err != nil {
-		return "", runner.Archive{}, err
+		defer func() { _ = os.RemoveAll(stageRoot) }()
+		_, _ = fmt.Fprintf(w.out, "\nImporting macOS VM %s as %q (APFS copy-on-write when on the same volume)...\n", source, baseline)
+		if err := vm.Store(stageRoot).Import(source, baseline, vm.Guest{AgentVersion: guestagent.Version, RunnerDir: runnerDir, Sudo: false}); err != nil {
+			return "", runner.Archive{}, err
+		}
+		var hasSudo bool
+		tested, hasSudo, err = w.probeVZBaseline(ctx, probeOptions{
+			layout:       layout,
+			vmsDir:       stageRoot,
+			guestType:    "macos",
+			baseline:     baseline,
+			cpu:          sizing.MacOSCPU,
+			memGB:        sizing.MacOSMemoryGB,
+			foreignSlots: sizing.ForeignSlots,
+			detectSudo:   true,
+		})
+		if err != nil {
+			return "", runner.Archive{}, err
+		}
+		stagedBaseline := vm.Store(stageRoot).Dir(baseline)
+		m, err := vm.ReadManifest(stagedBaseline)
+		if err != nil {
+			return "", runner.Archive{}, err
+		}
+		m.Guest.Sudo = hasSudo
+		if err := vm.Store(layout.VMs).PublishImport(stagedBaseline, baseline, m); err != nil {
+			return "", runner.Archive{}, err
+		}
+		_, _ = fmt.Fprintf(w.out, "Published verified macOS baseline %q (passwordless sudo: %t).\n", baseline, hasSudo)
+	} else {
+		if strings.HasPrefix(baseline, config.NamePrefix) {
+			return "", runner.Archive{}, fmt.Errorf("baseline name %q may not start with %q", baseline, config.NamePrefix)
+		}
+		if _, err := vz.CheckRunnerBaseline(layout.VMs, baseline, "", vz.GuestRuntime{OS: "darwin"}); err != nil {
+			return "", runner.Archive{}, err
+		}
+		tested, _, err = w.probeVZBaseline(ctx, probeOptions{
+			layout:       layout,
+			vmsDir:       layout.VMs,
+			guestType:    "macos",
+			baseline:     baseline,
+			cpu:          sizing.MacOSCPU,
+			memGB:        sizing.MacOSMemoryGB,
+			foreignSlots: sizing.ForeignSlots,
+		})
+		if err != nil {
+			return "", runner.Archive{}, err
+		}
 	}
 
 	// Offer optional CI tuning (disabling Spotlight/Siri/background agents) if the baseline is imported and supports passwordless sudo.
@@ -790,6 +866,22 @@ func (w wizard) prepareMacOSBaseline(ctx context.Context, layout paths.Layout, e
 		}
 	}
 	return baseline, tested, nil
+}
+
+func newImportStageRoot(vmsDir string) (string, error) {
+	if err := os.MkdirAll(vmsDir, 0o700); err != nil {
+		return "", err
+	}
+	stageRoot, err := os.MkdirTemp(vmsDir, ".i")
+	if err != nil {
+		return "", err
+	}
+	if vm.Store(stageRoot).CheckSocketPath() == nil {
+		return stageRoot, nil
+	}
+	_ = os.RemoveAll(stageRoot)
+	// Fallback to /tmp (same APFS Data volume on macOS) when vmsDir is near the 103-byte sun_path limit.
+	return os.MkdirTemp("/tmp", "biv-i")
 }
 
 func (w wizard) chooseMacOSBaseline(report setup.MacOSReport, exe string) (baseline, source string, err error) {
@@ -898,90 +990,142 @@ func (w wizard) runCheckLinux(ctx context.Context, layout paths.Layout, exe stri
 	return nil
 }
 
+type probeOptions struct {
+	layout       paths.Layout
+	vmsDir       string
+	guestType    string
+	baseline     string
+	helper       string
+	cpu          int
+	memGB        int
+	foreignSlots int
+	detectSudo   bool
+	runtime      vz.Runtime
+	fetchRunner  func(context.Context, string, runner.Target, io.Writer) (runner.Archive, error)
+}
+
 // probeVZBaseline boots one disposable clone offline (never connecting to
-// GitHub registrations), streams and verifies the latest official GitHub
-// Actions runner archive, detects passwordless sudo on freshly imported macOS
-// baselines, and cleans up the clone completely before returning.
-func (w wizard) probeVZBaseline(ctx context.Context, layout paths.Layout, guestType, baseline, helper string, cpu, memGB, foreignSlots int, detectSudo bool) (runner.Archive, error) {
-	if err := layout.Ensure(); err != nil {
-		return runner.Archive{}, err
+// GitHub registrations), verifies either freshly delivered official Actions
+// runner execution or an existing preinstalled Runner.Listener, optionally
+// detects passwordless sudo, and fails if cleanup does not remove both the
+// disposable VM and its state record.
+func (w wizard) probeVZBaseline(ctx context.Context, opts probeOptions) (staged runner.Archive, hasSudo bool, retErr error) {
+	if err := opts.layout.Ensure(); err != nil {
+		return runner.Archive{}, false, err
 	}
-	lock, err := (control.Files{Dir: layout.State}).Acquire()
+	target := runner.Target("osx-arm64")
+	guestOS := "darwin"
+	cfg := config.VZ{Baseline: opts.baseline, CPU: opts.cpu, MemoryGB: opts.memGB, HostVMLimit: 2, ForeignSlots: opts.foreignSlots}
+	if opts.guestType == "linux" {
+		target = "linux-arm64"
+		guestOS = "linux"
+		cfg = config.VZ{GuestOS: "linux", Baseline: opts.baseline, Helper: opts.helper, CPU: opts.cpu, MemoryGB: opts.memGB}
+	}
+
+	// Download and verify the official Actions runner BEFORE acquiring state
+	// locks or creating instances.json, so an interrupted download never
+	// leaves controller state behind in a fresh home.
+	fetch := opts.fetchRunner
+	if fetch == nil {
+		fetch = downloadOfficialRunner
+	}
+	var dlErr error
+	if a, err := fetch(ctx, opts.layout.BaselineInputs, target, w.out); err == nil {
+		staged = a
+	} else {
+		if ctx.Err() != nil {
+			return runner.Archive{}, false, ctx.Err()
+		}
+		dlErr = err
+		_, _ = fmt.Fprintf(w.out, "Note: could not fetch latest %s runner archive (%v); checking baseline's preinstalled runner.\n", target, err)
+	}
+
+	lock, err := (control.Files{Dir: opts.layout.State}).Acquire()
 	if err != nil {
-		return runner.Archive{}, err
+		return runner.Archive{}, false, err
 	}
 	defer func() { _ = lock.Release() }()
-	instancesPath := filepath.Join(layout.State, "instances.json")
+
+	instancesPath := filepath.Join(opts.layout.State, "instances.json")
 	_, statErr := os.Stat(instancesPath)
 	hadInstances := statErr == nil
 
-	records, err := state.Open(layout.State, newID)
+	records, err := state.Open(opts.layout.State, newID)
 	if err != nil {
-		return runner.Archive{}, err
+		return runner.Archive{}, false, err
 	}
 	if len(records.List()) != 0 {
-		return runner.Archive{}, errors.New("existing active or retained guests found; finish cleanup before setup validation")
+		return runner.Archive{}, false, errors.New("existing active or retained guests found; finish cleanup before setup validation")
 	}
 
-	target := runner.Target("osx-arm64")
-	guestOS := "darwin"
-	cfg := config.VZ{Baseline: baseline, CPU: cpu, MemoryGB: memGB, HostVMLimit: 2, ForeignSlots: foreignSlots}
-	if guestType == "linux" {
-		target = "linux-arm64"
-		guestOS = "linux"
-		cfg = config.VZ{GuestOS: "linux", Baseline: baseline, Helper: helper, CPU: cpu, MemoryGB: memGB}
+	vmsDir := opts.vmsDir
+	if vmsDir == "" {
+		vmsDir = opts.layout.VMs
 	}
-
-	// Download and verify the latest official Actions runner archive into BaselineInputs
-	// so we test real archive delivery and can seed runner.Store immediately after save.
-	var staged runner.Archive
-	if a, dlErr := downloadOfficialRunner(ctx, layout.BaselineInputs, target, w.out); dlErr == nil {
-		staged = a
-	} else {
-		_, _ = fmt.Fprintf(w.out, "Note: could not fetch latest %s runner archive (%v); testing baseline's preinstalled runner.\n", target, dlErr)
-	}
-
-	p, err := vz.New(guestType, cfg, vz.GuestRuntime{OS: guestOS, Helper: helper}, records.ControllerID(), layout.VMs, nil, nil)
+	p, err := vz.New(opts.guestType, cfg, vz.GuestRuntime{OS: guestOS, Helper: opts.helper}, records.ControllerID(), vmsDir, opts.runtime, nil)
 	if err != nil {
-		return runner.Archive{}, err
+		if !hadInstances && len(records.List()) == 0 {
+			_ = os.Remove(instancesPath)
+		}
+		return runner.Archive{}, false, err
 	}
 	p.SetRecords(records)
 
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	id := "setup" + newID()
-	name := config.NamePrefix + guestType + "-" + id
-	if err := records.Put(&state.Instance{ID: id, Provider: guestType, Name: name, RunnerProbe: true, Phase: state.PhaseCreating, CreatedAt: time.Now(), CPU: cpu, MemoryGB: memGB}); err != nil {
-		return runner.Archive{}, err
+	name := config.NamePrefix + opts.guestType + "-" + id
+	if err := records.Put(&state.Instance{ID: id, Provider: opts.guestType, Name: name, RunnerProbe: true, Phase: state.PhaseCreating, CreatedAt: time.Now(), CPU: opts.cpu, MemoryGB: opts.memGB}); err != nil {
+		if !hadInstances && len(records.List()) == 0 {
+			_ = os.Remove(instancesPath)
+		}
+		return runner.Archive{}, false, err
 	}
 	defer func() {
+		var cleanupErr error
 		c, done := context.WithTimeout(context.Background(), 45*time.Second)
 		defer done()
 		deleted := false
-		if st, err := p.Status(c, name); err == nil {
-			if !st.Exists {
-				deleted = true
-			} else if st.Owned {
-				_ = p.Stop(c, name, 15*time.Second)
-				if delErr := p.Delete(c, name); delErr == nil || errors.Is(delErr, provider.ErrNotFound) {
-					deleted = true
+		st, stErr := p.Status(c, name)
+		switch {
+		case stErr != nil:
+			cleanupErr = fmt.Errorf("status %s: %w", name, stErr)
+		case !st.Exists:
+			deleted = true
+		case !st.Owned:
+			cleanupErr = fmt.Errorf("refused cleanup of unowned VM %s", name)
+		default:
+			if st.Running {
+				if stopErr := p.Stop(c, name, 15*time.Second); stopErr != nil {
+					cleanupErr = errors.Join(cleanupErr, fmt.Errorf("stop %s: %w", name, stopErr))
 				}
+			}
+			if delErr := p.Delete(c, name); delErr != nil && !errors.Is(delErr, provider.ErrNotFound) {
+				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("delete %s: %w", name, delErr))
+			} else {
+				deleted = true
 			}
 		}
 		if deleted {
-			_ = records.Remove(id)
-			if !hadInstances && len(records.List()) == 0 {
-				_ = os.Remove(instancesPath)
+			if remErr := records.Remove(id); remErr != nil {
+				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove record %s: %w", id, remErr))
+			} else if !hadInstances && len(records.List()) == 0 {
+				if rmErr := os.Remove(instancesPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+					cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove empty state file: %w", rmErr))
+				}
 			}
+		}
+		if cleanupErr != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("disposable setup guest cleanup failed (inspect %s): %w", instancesPath, cleanupErr))
 		}
 	}()
 
-	_, _ = fmt.Fprintf(w.out, "Testing disposable %s clone from %q offline...\n", guestType, baseline)
+	_, _ = fmt.Fprintf(w.out, "Testing disposable %s clone from %q offline...\n", opts.guestType, opts.baseline)
 	spec := provider.Spec{
 		Name:     name,
-		Baseline: baseline,
-		CPU:      cpu,
-		MemoryMB: memGB * 1024,
+		Baseline: opts.baseline,
+		CPU:      opts.cpu,
+		MemoryMB: opts.memGB * 1024,
 		Meta: provider.Metadata{
 			ControllerID: records.ControllerID(),
 			InstanceID:   id,
@@ -989,10 +1133,10 @@ func (w wizard) probeVZBaseline(ctx context.Context, layout paths.Layout, guestT
 		},
 	}
 	if err := p.Create(probeCtx, spec); err != nil {
-		return runner.Archive{}, err
+		return runner.Archive{}, false, err
 	}
 	if err := p.Start(probeCtx, name, io.Discard); err != nil {
-		return runner.Archive{}, err
+		return runner.Archive{}, false, err
 	}
 	readyCtx := probeCtx
 	if staged.Path != "" {
@@ -1000,26 +1144,25 @@ func (w wizard) probeVZBaseline(ctx context.Context, layout paths.Layout, guestT
 	}
 	if err := p.WaitReady(readyCtx, name); err != nil {
 		if guestOS == "darwin" {
-			return runner.Archive{}, fmt.Errorf("macOS clone readiness failed (%w). Ensure the baseline has auto-login enabled and the bivouac guest agent installed (`sudo bivouac guest macos install-agent`)", err)
+			return runner.Archive{}, false, fmt.Errorf("macOS clone readiness failed (%w). Ensure the baseline has auto-login enabled and the bivouac guest agent installed (`sudo bivouac guest macos install-agent`)", err)
 		}
-		return runner.Archive{}, fmt.Errorf("linux clone readiness failed: %w", err)
+		return runner.Archive{}, false, fmt.Errorf("linux clone readiness failed: %w", err)
 	}
-	if guestOS == "darwin" && detectSudo {
-		if hasSudo, checkErr := p.ProbeSudo(probeCtx, name); checkErr == nil {
-			baseDir := vm.Store(layout.VMs).Dir(baseline)
-			if m, err := vm.ReadManifest(baseDir); err == nil && m.Guest.Sudo != hasSudo {
-				m.Guest.Sudo = hasSudo
-				_ = vm.WriteManifest(baseDir, m)
-			}
-			_, _ = fmt.Fprintf(w.out, "Detected passwordless sudo in %q: %t\n", baseline, hasSudo)
+	verifiedVersion := staged.Version
+	if staged.Path == "" {
+		ver, probeErr := p.ProbeRunnerVersion(probeCtx, name)
+		if probeErr != nil {
+			return runner.Archive{}, false, fmt.Errorf("runner download failed (%w) and no working preinstalled runner was found in %q (%w)", dlErr, opts.baseline, probeErr)
+		}
+		verifiedVersion = ver
+	}
+	if guestOS == "darwin" && opts.detectSudo {
+		if ok, checkErr := p.ProbeSudo(probeCtx, name); checkErr == nil {
+			hasSudo = ok
 		}
 	}
-	if staged.Version != "" {
-		_, _ = fmt.Fprintf(w.out, "Verified %s clone readiness and Actions runner %s.\n", guestType, staged.Version)
-	} else {
-		_, _ = fmt.Fprintf(w.out, "Verified %s clone readiness.\n", guestType)
-	}
-	return staged, nil
+	_, _ = fmt.Fprintf(w.out, "Verified %s clone readiness and Actions runner %s.\n", opts.guestType, verifiedVersion)
+	return staged, hasSudo, nil
 }
 
 func downloadOfficialRunner(ctx context.Context, cacheDir string, target runner.Target, out io.Writer) (runner.Archive, error) {

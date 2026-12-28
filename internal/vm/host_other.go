@@ -16,6 +16,9 @@ func (Store) Clone(string, string, CloneOptions) error { return ErrUnsupported }
 // Import is unavailable off macOS.
 func (Store) Import(string, string, Guest) error { return ErrUnsupported }
 
+// PublishImport is unavailable off macOS.
+func (Store) PublishImport(string, string, Manifest) error { return ErrUnsupported }
+
 // List is unavailable off macOS.
 func (Store) List() ([]Entry, error) { return nil, ErrUnsupported }
 

@@ -399,6 +399,27 @@ func (p *Provider) ProbeSudo(ctx context.Context, name string) (bool, error) {
 	return err == nil, nil
 }
 
+// ProbeRunnerVersion verifies that the baseline's preinstalled Runner.Listener
+// executes and reports a valid canonical version string.
+func (p *Provider) ProbeRunnerVersion(ctx context.Context, name string) (string, error) {
+	if err := p.ownsGuest(name); err != nil {
+		return "", err
+	}
+	dir, err := p.runnerDir(name)
+	if err != nil {
+		return "", err
+	}
+	out, err := p.output(ctx, name, []string{path.Join(dir, "bin", "Runner.Listener"), "--version"}, nil)
+	if err != nil {
+		return "", fmt.Errorf("preinstalled runner listener failed: %w", err)
+	}
+	ver := strings.TrimSpace(string(out))
+	if !runner.ValidVersion(ver) {
+		return "", fmt.Errorf("preinstalled runner listener reported invalid version %q", ver)
+	}
+	return ver, nil
+}
+
 func (p *Provider) proc(name string) (Process, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
