@@ -15,6 +15,7 @@ import (
 
 	"github.com/GomerPiles/bivouac/internal/guestagent"
 	"github.com/GomerPiles/bivouac/internal/guesttune"
+	"github.com/GomerPiles/bivouac/internal/selfupdate"
 	"github.com/GomerPiles/bivouac/internal/vzrecipe"
 
 	"github.com/BurntSushi/toml"
@@ -37,9 +38,20 @@ const (
 // Config is the whole file.
 type Config struct {
 	Cache     Cache               `toml:"cache"`
+	Update    Update              `toml:"update"`
 	GitHub    GitHub              `toml:"github"`
 	Budget    Budget              `toml:"budget"`
 	Providers map[string]Provider `toml:"providers"`
+}
+
+// Update configures signed bivouac binary update checks.
+type Update struct {
+	// Mode is "off" (default when no signing key is configured), "notify", or "compatible".
+	Mode string `toml:"mode"`
+	// Repo overrides the GitHub owner/repo release source (default GomerPiles/bivouac).
+	Repo string `toml:"repo"`
+	// PublicKey optionally overrides the base64 Ed25519 release signing public key.
+	PublicKey string `toml:"public_key"`
 }
 
 // Cache configures the guest download accelerator. No credentials. Enabled,
@@ -491,6 +503,17 @@ func (c *Config) Validate() error {
 		}
 		if c.Cache.MaxGB < 1 || c.Cache.MaxGB > 1024 || c.Cache.MaxObjectMB < 1 || c.Cache.MaxObjectMB > c.Cache.MaxGB*1024 {
 			errs = append(errs, errors.New("cache limits must be positive, max_gb <= 1024, and max_object_mb must fit max_gb"))
+		}
+	}
+	if c.Update.Mode != "" && c.Update.Mode != "off" && c.Update.Mode != "notify" && c.Update.Mode != "compatible" {
+		errs = append(errs, errors.New(`update.mode must be "off", "notify", or "compatible"`))
+	}
+	if c.Update.Repo != "" && !selfupdate.ValidRepo(c.Update.Repo) {
+		errs = append(errs, errors.New("update.repo must be owner/name"))
+	}
+	if c.Update.PublicKey != "" {
+		if _, err := selfupdate.ParsePublicKey(c.Update.PublicKey); err != nil {
+			errs = append(errs, fmt.Errorf("update.public_key: %w", err))
 		}
 	}
 	u, err := url.Parse(c.GitHub.URL)

@@ -30,12 +30,14 @@ const (
 func main() {
 	out := flag.String("out", "dist", "output directory")
 	runtimeDir := flag.String("runtime-dir", "", "include a separately built runtime from DIR with runtime/crosvm.exe, runtime/gfxstream_backend.dll, qemu/qemu-img.exe, adjacent DLLs and THIRD-PARTY-NOTICES.txt")
+	ver := flag.String("version", "", "optional release version stamped into bivouac version (e.g. v0.1.0)")
+	pubKey := flag.String("public-key", "", "optional base64 Ed25519 release signing public key stamped into bivouac")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(*out, *runtimeDir); err != nil {
+	if err := run(*out, *runtimeDir, *ver, *pubKey); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -43,7 +45,7 @@ func main() {
 	fmt.Println(filepath.Join(*out, archive+".sha256"))
 }
 
-func run(out, runtimeDir string) error {
+func run(out, runtimeDir, ver, pubKey string) error {
 	license, err := os.ReadFile("LICENSE")
 	if err != nil {
 		return errors.New("run go run ./tools/windows/package from the repository root")
@@ -66,17 +68,17 @@ func run(out, runtimeDir string) error {
 			return err
 		}
 	}
-	if err := build(stage, helper, "linux"); err != nil {
+	if err := build(stage, helper, "linux", ver, pubKey); err != nil {
 		return err
 	}
-	if err := build(stage, vmhost, "windows"); err != nil {
+	if err := build(stage, vmhost, "windows", ver, pubKey); err != nil {
 		return err
 	}
 	overlay, err := pinPayloads(stage, runtimePin)
 	if err != nil {
 		return err
 	}
-	if err := build(stage, manager, "windows", "-overlay="+overlay); err != nil {
+	if err := build(stage, manager, "windows", ver, pubKey, "-overlay="+overlay); err != nil {
 		return err
 	}
 	if err := publish(stage, out, license); err != nil {
@@ -88,8 +90,15 @@ func run(out, runtimeDir string) error {
 	return nil
 }
 
-func build(stage, name, system string, extra ...string) error {
-	args := []string{"build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", filepath.Join(stage, name)}
+func build(stage, name, system, ver, pubKey string, extra ...string) error {
+	ldflags := "-s -w"
+	if ver != "" {
+		ldflags += " -X main.buildVersion=" + ver
+	}
+	if pubKey != "" {
+		ldflags += " -X github.com/GomerPiles/bivouac/internal/selfupdate.DefaultPublicKey=" + pubKey
+	}
+	args := []string{"build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags=" + ldflags, "-o", filepath.Join(stage, name)}
 	cmd := exec.Command("go", append(append(args, extra...), "./cmd/bivouac")...)
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOARCH=amd64", "GOAMD64=v1", "GOOS="+system, "GOFLAGS=", "GOWORK=off")
 	cmd.Stderr = os.Stderr

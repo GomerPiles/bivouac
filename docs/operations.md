@@ -99,11 +99,28 @@ changing its template. `BIVOUAC_HOME` installs use an isolated LaunchAgent
 label without affecting the default home. An optional `biv` symlink is the
 operator's to create.
 
-To replace an installed binary, keep workflow dispatches paused, build and
-sign the replacement under a staging name, run `bivouac shutdown` (waits until
-the daemon releases its lock and leaves no retained guests), move the staged
-binary over the executable the LaunchAgent runs (its `ProgramArguments` path),
-then `bivouac start`. Never stop the daemon by process name.
+To replace an installed binary manually, keep workflow dispatches paused, build
+and sign the replacement under a staging name, run `bivouac shutdown` (waits
+until the daemon releases its lock and leaves no retained guests), move the
+staged binary over the executable the LaunchAgent runs (its `ProgramArguments`
+path), then `bivouac start`. Never stop the daemon by process name.
+
+For signed GitHub Releases, use `bivouac update`:
+
+| Command | Effect |
+| --- | --- |
+| `bivouac update status` | Show current version, contracts, last check, and rollback backup offline. |
+| `bivouac update check` | Fetch and verify `release.json` + Ed25519 signature and report contract compatibility. |
+| `bivouac update apply` | Verify bundle checksums/entitlements, drain active jobs, swap binaries atomically, and restart. |
+| `bivouac update rollback` | Drain active jobs and restore the backed-up previous binaries offline. |
+
+`update apply` refuses releases that change `guest_agent_version` or
+`windows_contract` unless `--allow-breaking` is passed. On Windows, the
+unprivileged manager never overwrites `%ProgramFiles%\bivouac\vmhost\bivouac.exe`
+silently; stop the VM host service and swap it elevated. Release bundles are
+built by `.github/workflows/release.yml` and signed with an Ed25519 key
+(`tools/release-manifest keygen`, stored in `BIVOUAC_RELEASE_SIGNING_KEY` and
+`BIVOUAC_RELEASE_PUBLIC_KEY`).
 
 A missing, changed or invalid baseline or Linux helper blocks only new
 admissions; reconciliation still adopts retained runners and cleans recorded

@@ -47,6 +47,8 @@ Setup:
 ` + setupHelp + `  doctor              check host, config, credentials, engines
   runner status       show local Actions runner versions and update health
   runner --help       update, pin, unpin or roll back guest runners
+  update status       show bivouac binary version, available updates, and rollback state
+  update --help       check, apply, or roll back signed bivouac releases
   config validate     check the config file   (also: config example, config path)
   secret set          store a credential-store item from a file or stdin
   secret check        report whether an item exists   (also: secret delete)
@@ -229,6 +231,8 @@ func dispatch(ctx context.Context, cmd string, args []string) error {
 		return e.status(args)
 	case "runner":
 		return e.runnerCmd(ctx, args, os.Stdout)
+	case "update":
+		return e.updateCmd(ctx, args, os.Stdout)
 	case "run":
 		return e.run(ctx, args)
 	case "install":
@@ -255,7 +259,13 @@ func dispatch(ctx context.Context, cmd string, args []string) error {
 	return errUsage
 }
 
+// buildVersion is stamped at release build time via -ldflags "-X main.buildVersion=vX.Y.Z".
+var buildVersion string
+
 func version() string {
+	if buildVersion != "" {
+		return buildVersion
+	}
 	v := "dev"
 	if info, ok := debug.ReadBuildInfo(); ok {
 		if info.Main.Version != "" && info.Main.Version != "(devel)" {

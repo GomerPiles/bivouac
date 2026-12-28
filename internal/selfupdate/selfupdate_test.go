@@ -1,0 +1,298 @@
+package selfupdate
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func shaHex(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+func buildTestTarGz(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	var sums strings.Builder
+	for name, data := range files {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		sums.WriteString(shaHex(data) + "  " + name + "\n")
+	}
+	sumBytes := []byte(sums.String())
+	if err := tw.WriteHeader(&tar.Header{Name: "SHA256SUMS", Mode: 0o644, Size: int64(len(sumBytes)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(sumBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func buildTestZip(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	var sums strings.Builder
+	for name, data := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		sums.WriteString(shaHex(data) + "  " + name + "\n")
+	}
+	w, err := zw.Create("SHA256SUMS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(sums.String())); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestResolveVerifyDownloadExtractSwapAndRollback(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binData := []byte("new-bivouac-binary")
+	helperData := []byte("new-linux-helper")
+	archive := buildTestTarGz(t, map[string][]byte{
+		"bivouac":             binData,
+		"bivouac-linux-arm64": helperData,
+	})
+	manifest := Manifest{
+		Schema:      SchemaVersion,
+		Version:     "v0.2.0",
+		PublishedAt: time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC),
+		Contracts:   Contracts{GuestAgentVersion: 1, WindowsContract: 3},
+		Assets: map[string]Asset{
+			"darwin/arm64": {
+				Name:              "bivouac-darwin-arm64.tar.gz",
+				URL:               "https://github.com/GomerPiles/bivouac/releases/download/v0.2.0/bivouac-darwin-arm64.tar.gz",
+				SHA256:            shaHex(archive),
+				Size:              int64(len(archive)),
+				LinuxHelperSHA256: shaHex(helperData),
+			},
+		},
+	}
+	rawManifest, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := Sign(priv, rawManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	relJSON, _ := json.Marshal(githubRelease{
+		Tag: "v0.2.0",
+		Assets: []githubAsset{
+			{Name: "release.json", State: "uploaded", Size: int64(len(rawManifest)), URL: "https://github.com/GomerPiles/bivouac/releases/download/v0.2.0/release.json"},
+			{Name: "release.json.sig", State: "uploaded", Size: int64(len(sig)), URL: "https://github.com/GomerPiles/bivouac/releases/download/v0.2.0/release.json.sig"},
+			{Name: "bivouac-darwin-arm64.tar.gz", State: "uploaded", Digest: "sha256:" + shaHex(archive), Size: int64(len(archive)), URL: "https://github.com/GomerPiles/bivouac/releases/download/v0.2.0/bivouac-darwin-arm64.tar.gz"},
+		},
+	})
+
+	tamperSig := false
+	src := Source{
+		Repo:      DefaultRepo,
+		PublicKey: pub,
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var body []byte
+			switch r.URL.String() {
+			case "https://api.github.com/repos/GomerPiles/bivouac/releases/latest":
+				body = relJSON
+			case "https://github.com/GomerPiles/bivouac/releases/download/v0.2.0/release.json":
+				body = rawManifest
+			case "https://github.com/GomerPiles/bivouac/releases/download/v0.2.0/release.json.sig":
+				if tamperSig {
+					body = []byte("invalid-sig")
+				} else {
+					body = []byte(sig)
+				}
+			case "https://github.com/GomerPiles/bivouac/releases/download/v0.2.0/bivouac-darwin-arm64.tar.gz":
+				body = archive
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(body)), Body: io.NopCloser(bytes.NewReader(body))}, nil
+		}),
+	}
+
+	// Tampered signature must fail closed.
+	tamperSig = true
+	if _, err := src.Resolve(context.Background(), ""); err == nil {
+		t.Fatal("accepted invalid signature")
+	}
+	tamperSig = false
+
+	got, err := src.Resolve(context.Background(), "")
+	if err != nil {
+		t.Fatalf("resolve failed: %v", err)
+	}
+	if got.Version != "v0.2.0" {
+		t.Fatalf("unexpected version %q", got.Version)
+	}
+
+	// Download, extract, verify.
+	tmp := t.TempDir()
+	archivePath := filepath.Join(tmp, "bundle.tar.gz")
+	f, err := os.Create(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Download(context.Background(), got.Assets["darwin/arm64"], f); err != nil {
+		t.Fatalf("download: %v", err)
+	}
+	_ = f.Close()
+
+	staged, err := ExtractAndVerify(archivePath, filepath.Join(tmp, "stage"), "darwin/arm64", got.Version, got.Assets["darwin/arm64"])
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+
+	// Install into simulated install dir, then roll back.
+	installDir := filepath.Join(tmp, "bin")
+	if err := os.MkdirAll(installDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldBin := []byte("old-bivouac-binary")
+	oldHelper := []byte("old-linux-helper")
+	if err := os.WriteFile(filepath.Join(installDir, "bivouac"), oldBin, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(installDir, "bivouac-linux-arm64"), oldHelper, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store := Store{Dir: filepath.Join(tmp, "state")}
+	backup, err := store.SwapFiles("v0.1.0", staged.Dir, installDir, []string{"bivouac", "bivouac-linux-arm64"})
+	if err != nil {
+		t.Fatalf("swap: %v", err)
+	}
+	if err := store.Write(Status{CurrentVersion: "v0.2.0", Backup: &backup}); err != nil {
+		t.Fatal(err)
+	}
+	if gotBin, _ := os.ReadFile(filepath.Join(installDir, "bivouac")); !bytes.Equal(gotBin, binData) {
+		t.Fatal("new binary not installed")
+	}
+
+	restored, err := store.Rollback()
+	if err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	if restored.Version != "v0.1.0" {
+		t.Fatalf("unexpected rollback version %q", restored.Version)
+	}
+	if gotBin, _ := os.ReadFile(filepath.Join(installDir, "bivouac")); !bytes.Equal(gotBin, oldBin) {
+		t.Fatal("rollback did not restore old binary")
+	}
+}
+
+func TestExtractZipAndRejectTraversal(t *testing.T) {
+	tmp := t.TempDir()
+	goodZip := buildTestZip(t, map[string][]byte{
+		"bivouac.exe":         []byte("exe"),
+		"bivouac-vmhost.exe":  []byte("vmhost"),
+		"bivouac-linux-amd64": []byte("helper"),
+	})
+	goodPath := filepath.Join(tmp, "good.zip")
+	if err := os.WriteFile(goodPath, goodZip, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	asset := Asset{
+		Name:              "bivouac-windows-amd64.zip",
+		URL:               "https://github.com/GomerPiles/bivouac/releases/download/v0.2.0/bivouac-windows-amd64.zip",
+		SHA256:            shaHex(goodZip),
+		Size:              int64(len(goodZip)),
+		LinuxHelperSHA256: shaHex([]byte("helper")),
+		VMHostSHA256:      shaHex([]byte("vmhost")),
+	}
+	if _, err := ExtractAndVerify(goodPath, filepath.Join(tmp, "out"), "windows/amd64", "v0.2.0", asset); err != nil {
+		t.Fatalf("valid zip rejected: %v", err)
+	}
+
+	// Traversal path must be rejected.
+	badZip := buildTestZip(t, map[string][]byte{"../evil.exe": []byte("bad")})
+	badPath := filepath.Join(tmp, "bad.zip")
+	if err := os.WriteFile(badPath, badZip, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExtractAndVerify(badPath, filepath.Join(tmp, "badout"), "windows/amd64", "v0.2.0", asset); err == nil {
+		t.Fatal("accepted path traversal in zip")
+	}
+}
+
+func TestCheckCompatibilityFlagsBreakingContracts(t *testing.T) {
+	m := Manifest{
+		Schema:      SchemaVersion,
+		Version:     "v1.0.0",
+		PublishedAt: time.Now().UTC(),
+		Contracts:   Contracts{GuestAgentVersion: 2, WindowsContract: 4, VZLinuxSourceSHA256: strings.Repeat("a", 64)},
+		Assets: map[string]Asset{
+			"darwin/arm64":  {Name: "bivouac-darwin-arm64.tar.gz", URL: "https://github.com/GomerPiles/bivouac/releases/download/v1.0.0/bivouac-darwin-arm64.tar.gz", SHA256: strings.Repeat("b", 64), Size: 100},
+			"windows/amd64": {Name: "bivouac-windows-amd64.zip", URL: "https://github.com/GomerPiles/bivouac/releases/download/v1.0.0/bivouac-windows-amd64.zip", SHA256: strings.Repeat("c", 64), Size: 100},
+		},
+	}
+
+	macCompat := CheckCompatibility(m, HostEnv{Platform: "darwin/arm64", GuestAgentVersion: 1, WindowsContract: 3, HasMacOSVZ: true, HasLinuxVZ: true, VZLinuxSourceSHA: strings.Repeat("0", 64)})
+	if macCompat.Compatible || len(macCompat.Breaking) != 1 || len(macCompat.Notices) == 0 {
+		t.Fatalf("unexpected macOS compatibility: %+v", macCompat)
+	}
+
+	winCompat := CheckCompatibility(m, HostEnv{Platform: "windows/amd64", GuestAgentVersion: 2, WindowsContract: 3, HasHCS: true, VMHostInstalled: true})
+	if winCompat.Compatible || len(winCompat.Breaking) != 1 || len(winCompat.Notices) == 0 {
+		t.Fatalf("unexpected Windows compatibility: %+v", winCompat)
+	}
+}
+
+func TestCompareVersion(t *testing.T) {
+	if cmp, err := CompareVersion("v0.1.0", "0.2.0"); err != nil || cmp != -1 {
+		t.Fatalf("expected -1, got %d err=%v", cmp, err)
+	}
+	if cmp, err := CompareVersion("v1.2.3", "1.2.3"); err != nil || cmp != 0 {
+		t.Fatalf("expected 0, got %d err=%v", cmp, err)
+	}
+	if cmp, err := CompareVersion("v1.10.0", "v1.2.0"); err != nil || cmp != 1 {
+		t.Fatalf("expected 1, got %d err=%v", cmp, err)
+	}
+}
