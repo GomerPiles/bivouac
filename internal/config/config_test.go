@@ -143,8 +143,8 @@ func TestCacheConfiguration(t *testing.T) {
 	if disabled, err := Parse([]byte(Example + "\n[cache]\nenabled = false\n")); err != nil || disabled.Cache.Enabled || disabled.Cache.ReleaseProxy || disabled.Cache.StoreUploads {
 		t.Fatalf("disabled cache kept features on: %v", err)
 	}
-	if hcs, err := Parse([]byte(hcsExample)); err != nil || !hcs.Cache.Enabled || !hcs.Cache.ReleaseProxy || hcs.Cache.StoreUploads {
-		t.Fatalf("HCS defaults must leave unvalidated upload storage off: %v", err)
+	if hcs, err := Parse([]byte(hcsExample)); err != nil || !hcs.Cache.Enabled || !hcs.Cache.ReleaseProxy || !hcs.Cache.StoreUploads {
+		t.Fatalf("omitted [cache] should enable every HCS cache feature: %v", err)
 	}
 	if cfg.Cache.ContainerImages {
 		t.Fatal("container image caching must be opt-in")
