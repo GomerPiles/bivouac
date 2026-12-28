@@ -2,6 +2,7 @@ package vzbuild
 
 import (
 	"errors"
+	"io"
 
 	"github.com/GomerPiles/bivouac/internal/config"
 	"github.com/GomerPiles/bivouac/internal/guesttune"
@@ -18,7 +19,8 @@ type Options struct {
 	Replace               bool
 	Network               config.VZNetwork
 	// Profile selects the image profile's systemd units.
-	Profile guesttune.Options
+	Profile  guesttune.Options
+	Progress io.Writer
 
 	plan guesttune.Plan
 }

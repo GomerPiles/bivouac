@@ -25,10 +25,14 @@ func RunGuest(ctx context.Context, operation, runner string, out io.Writer) erro
 	if runtime.GOOS != "darwin" {
 		return errors.New("the guest adapter requires macOS")
 	}
-	if operation == "install-runner" {
+	switch operation {
+	case "install-agent":
+		return InstallGuestAgent(ctx, runner, out)
+	case "install-runner":
 		return installGuestRunner(ctx, runner, os.Stdin, out)
+	default:
+		return runGuest(ctx, operation, guestDirectory, runner, out)
 	}
-	return runGuest(ctx, operation, guestDirectory, runner, out)
 }
 
 func installGuestRunner(ctx context.Context, runner string, in io.Reader, out io.Writer) error {

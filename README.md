@@ -14,13 +14,21 @@ Caching and command aliases are optional. Bivouac does not add itself to PATH.
 
 CLI: `bivouac` (alias `biv`).
 
-- `on` / `off` / `drain` / `stop` / `status`
-- Windows [background controls](docs/operations.md#windows-background-controls) `start`, `shutdown`, `shutdown --force`, `restart`
+- Background controls: `start`, `shutdown`, `shutdown --force`, `restart`
+- Mode & status: `on` / `off` / `drain` / `stop` / `status`
+- Setup & pool sharing (macOS Apple Silicon & Windows x64): `setup`, `setup --plan`, `setup --export-pool FILE`, `setup --pool FILE`
 - `run` (foreground daemon), `install` / `uninstall`
 - [Automatic Actions runner updates](docs/operations.md#actions-runner-updates) and `runner status`, `update`, `pin`, `unpin`, `rollback`
 - `doctor`, `config validate`, `secret set`, `image build` / `inspect` / `cleanup`, `vz import` / `list` / `cleanup`
 
 ## Build
+
+For the signed Apple Silicon macOS bundle (host binary + pinned static
+`bivouac-linux-arm64` helper + checksum), run `go run ./tools/macos/package`
+from the repository root, extract `dist/bivouac-darwin-arm64.tar.gz` into a
+private folder such as `~/.local/bivouac`, and run `./bivouac setup --plan`
+then `./bivouac setup`. One `pool.toml` (`bivouac setup --export-pool pool.toml`)
+can enroll both macOS and Windows hosts into the same GitHub runner pool.
 
 For the experimental Windows x64 ZIP and checksum, run
 `go run ./tools/windows/package` from the repository root. Extract the ZIP

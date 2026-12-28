@@ -68,6 +68,28 @@ func (h Store) Import(src, name string, guest Guest) error {
 	return h.stage(src, name, m)
 }
 
+// PublishImport writes the finalized manifest into a staged, not-yet-published
+// baseline directory and atomically moves it into the VM store as name.
+func (h Store) PublishImport(stagedDir, name string, m Manifest) error {
+	if err := validName(name); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(string(h), 0o700); err != nil {
+		return err
+	}
+	dst := h.Dir(name)
+	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("VM %q already exists", name)
+	}
+	if err := WriteManifest(stagedDir, m); err != nil {
+		return err
+	}
+	if err := unix.RenamexNp(stagedDir, dst, unix.RENAME_EXCL); err != nil {
+		return fmt.Errorf("move %q into place: %w", name, err)
+	}
+	return nil
+}
+
 func readTartConfig(dir string) (tartConfig, error) {
 	data, err := os.ReadFile(filepath.Join(dir, tartConfigFile))
 	if err != nil {

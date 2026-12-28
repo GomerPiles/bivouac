@@ -85,6 +85,12 @@ func Build(ctx context.Context, o Options) (result error) {
 	if space.Bsize <= 0 || space.Bavail < required/uint64(space.Bsize)+1 {
 		return errors.New("insufficient free space: reserve one target disk, pinned inputs, seed and 1 GiB headroom")
 	}
+	progress := func(msg string) {
+		if o.Progress != nil {
+			_, _ = fmt.Fprintln(o.Progress, msg)
+		}
+	}
+	progress("verifying Ubuntu 24.04 ARM64 cloud image and Actions runner archive...")
 	client := inputClient()
 	defer client.CloseIdleConnections()
 	image, err := obtain(ctx, o.Layout.BaselineInputs, o.Image, r.Source, client)
@@ -145,6 +151,7 @@ func Build(ctx context.Context, o Options) (result error) {
 	if err = writeRecord(f.dir, rec); err != nil {
 		return err
 	}
+	progress(fmt.Sprintf("converting Ubuntu cloud image to %d GiB sparse disk...", o.DiskGB))
 	if _, err = convert(ctx, image, filepath.Join(buildDir, vm.DiskFile), diskBytes); err != nil {
 		return err
 	}
@@ -173,6 +180,7 @@ func Build(ctx context.Context, o Options) (result error) {
 	if err = writeRecord(f.dir, rec); err != nil {
 		return err
 	}
+	progress("provisioning Linux ARM64 baseline (installing Docker, Git, and guest agent)...")
 	provisionCtx, cancel := context.WithTimeout(ctx, r.ProvisionTimeout)
 	opts := vm.RunOptions{Dir: buildDir, AgentPort: guestagent.Port, RootlessNetwork: true, Network: o.Network, Machine: vm.MachineOptions{SeedDisk: filepath.Join(buildDir, "seed.iso"), ReceiptDisk: receipt, BootDisk: bootExport, DiskSync: "full"}}
 	opts.AgentSocket, err = f.store.SocketPath(buildName)
@@ -234,6 +242,7 @@ func Build(ctx context.Context, o Options) (result error) {
 	if err = writeRecord(f.dir, rec); err != nil {
 		return err
 	}
+	progress("running cold-boot verification gate on fresh clone...")
 	gateCtx, gateCancel := context.WithTimeout(ctx, r.GateTimeout)
 	err = coldGate(gateCtx, f, exe, gateName, rec, helperDigest, diskBytes, o.Network)
 	gateCancel()
@@ -252,6 +261,7 @@ func Build(ctx context.Context, o Options) (result error) {
 	if err = syncVM(buildDir); err != nil {
 		return err
 	}
+	progress("publishing verified Linux ARM64 baseline...")
 	if err = f.publish(&rec, o.Replace); err != nil {
 		return err
 	}

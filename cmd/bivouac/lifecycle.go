@@ -6,20 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
-	"unsafe"
 
 	"github.com/GomerPiles/bivouac/internal/control"
-	"github.com/GomerPiles/bivouac/internal/install"
 	"github.com/GomerPiles/bivouac/internal/state"
-	"golang.org/x/sys/windows"
 )
 
-const lifecycleHelp = `Windows background manager (Bivouac only, never shuts down the PC):
+const lifecycleHelp = `Background manager (Bivouac only, never shuts down this machine):
   start             wait for any shutdown, then start or resume accepting jobs
   shutdown          finish jobs and exit, waiting without a time limit
   shutdown --force  cancel active jobs, clean up owned guests and exit
@@ -28,46 +23,6 @@ const lifecycleHelp = `Windows background manager (Bivouac only, never shuts dow
 `
 
 type backgroundLaunch func(context.Context) error
-
-// Prefer the verified sign-in task. A hidden window alone cannot detach a
-// manager from a development app's process job or its kill-on-close policy.
-func (e env) prepareLaunch(ctx context.Context) (backgroundLaunch, error) {
-	if _, err := e.loadConfig(""); err != nil {
-		return nil, errors.New("cannot load configuration. Run bivouac config validate or bivouac setup")
-	}
-	_, installed, err := install.Installed(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if installed {
-		return install.Kickstart, nil
-	}
-	if windows.GetCurrentProcessToken().IsElevated() {
-		return nil, errors.New("start the background manager from a non-elevated terminal")
-	}
-	var contained int32
-	check := windows.NewLazySystemDLL("kernel32.dll").NewProc("IsProcessInJob")
-	ok, _, _ := check.Call(uintptr(windows.CurrentProcess()), 0, uintptr(unsafe.Pointer(&contained))) // #nosec G103 -- IsProcessInJob writes one BOOL.
-	if ok == 0 || contained != 0 {
-		return nil, errors.New("cannot start an independent manager from this process job. Use a desktop terminal or run bivouac install to enable sign-in startup")
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
-	return func(ctx context.Context) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		cmd := exec.Command(exe, "run")
-		cmd.Dir = filepath.Dir(exe)
-		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
-		if err := cmd.Start(); err != nil {
-			return err
-		}
-		return cmd.Process.Release()
-	}, nil
-}
 
 func (e env) lifecycle(ctx context.Context, cmd string, args []string) error {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -129,6 +84,7 @@ func (e env) manage(ctx context.Context, cmd string, force bool, prepare func(co
 		}
 		defer func() { _ = signal.Release() }()
 		fmt.Println("Requesting cancellation and cleanup of owned guests...")
+		_, _ = e.wakeDaemon()
 	}
 	queued := false
 	lock, err := e.files.AcquireLifecycle(ctx, force, func() {
@@ -266,6 +222,8 @@ func (e env) requestMode(ctx context.Context, mode control.Mode, launch backgrou
 		if err := launch(ctx); err != nil {
 			return fmt.Errorf("mode %s saved but manager launch failed: %w", mode, err)
 		}
+	} else {
+		_, _ = e.wakeDaemon()
 	}
 	return e.awaitMode(ctx, mode, requested, launch != nil, 0)
 }

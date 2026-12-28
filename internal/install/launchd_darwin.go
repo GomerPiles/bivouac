@@ -5,6 +5,7 @@ package install
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -17,7 +18,9 @@ import (
 	"unicode/utf8"
 )
 
-// Label is the LaunchAgent identifier.
+// Label is the default LaunchAgent identifier. Homes selected via BIVOUAC_HOME
+// get an isolated label derived from the cleaned absolute home path so they
+// never touch the default login item.
 const Label = "com.gomerpiles.bivouac"
 
 // plistTemplate escapes every value as XML character data. It sets
@@ -53,7 +56,9 @@ var plistTemplate = template.Must(template.New("plist").Funcs(template.FuncMap{"
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>
-		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>{{if .Home}}
+		<key>BIVOUAC_HOME</key>
+		<string>{{xml .Home}}</string>{{end}}
 	</dict>
 </dict>
 </plist>
@@ -72,9 +77,28 @@ func xmlText(s string) (string, error) {
 	return b.String(), nil
 }
 
-func renderPlist(binary, logDir string) ([]byte, error) {
+func currentLabel() (label, home string, err error) {
+	raw := os.Getenv("BIVOUAC_HOME")
+	if raw == "" {
+		return Label, "", nil
+	}
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		return "", "", err
+	}
+	sum := sha256.Sum256([]byte(abs))
+	return fmt.Sprintf("%s.%x", Label, sum[:6]), abs, nil
+}
+
+func renderPlist(label, binary, logDir, home string) ([]byte, error) {
 	var buf bytes.Buffer
-	if err := plistTemplate.Execute(&buf, map[string]string{"Label": Label, "Binary": binary, "Log": filepath.Join(logDir, "launchd.log")}); err != nil {
+	data := map[string]string{
+		"Label":  label,
+		"Binary": binary,
+		"Log":    filepath.Join(logDir, "launchd.log"),
+		"Home":   home,
+	}
+	if err := plistTemplate.Execute(&buf, data); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
@@ -86,45 +110,39 @@ type Paths struct {
 	LogDir string
 }
 
-func plistPath() (string, error) {
+func plistPath(label string) (string, error) {
 	h, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(h, "Library", "LaunchAgents", Label+".plist"), nil
+	return filepath.Join(h, "Library", "LaunchAgents", label+".plist"), nil
 }
 
 func domain() string { return "gui/" + strconv.Itoa(os.Getuid()) }
-
-// errOtherHome refuses login item changes from a BIVOUAC_HOME layout: the one
-// LaunchAgent label always runs the default layout, so acting on it from a
-// validation home would start, replace, or remove the default daemon.
-var errOtherHome = errors.New("the login item runs the default home only; with BIVOUAC_HOME set, use `bivouac run` in the foreground")
-
-func otherHome() bool { return os.Getenv("BIVOUAC_HOME") != "" }
 
 // Install writes the LaunchAgent and bootstraps it. The daemon reads the
 // durable mode and exits at once when it is off, so installing never starts
 // accepting jobs by itself.
 func Install(ctx context.Context, p Paths) (string, error) {
-	if otherHome() {
-		return "", errOtherHome
+	label, home, err := currentLabel()
+	if err != nil {
+		return "", err
 	}
-	path, err := plistPath()
+	path, err := plistPath(label)
 	if err != nil {
 		return "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return "", err
 	}
-	plist, err := renderPlist(p.Binary, p.LogDir)
+	plist, err := renderPlist(label, p.Binary, p.LogDir, home)
 	if err != nil {
 		return "", err
 	}
 	if err := os.WriteFile(path, plist, 0o644); err != nil { //nolint:gosec // launchd needs world-readable plists
 		return "", err
 	}
-	_ = launchctl(ctx, "bootout", domain()+"/"+Label)
+	_ = launchctl(ctx, "bootout", domain()+"/"+label)
 	if err := launchctl(ctx, "bootstrap", domain(), path); err != nil {
 		return path, err
 	}
@@ -133,14 +151,15 @@ func Install(ctx context.Context, p Paths) (string, error) {
 
 // Uninstall boots the agent out and removes the plist.
 func Uninstall(ctx context.Context) error {
-	if otherHome() {
-		return errOtherHome
-	}
-	path, err := plistPath()
+	label, _, err := currentLabel()
 	if err != nil {
 		return err
 	}
-	_ = launchctl(ctx, "bootout", domain()+"/"+Label)
+	path, err := plistPath(label)
+	if err != nil {
+		return err
+	}
+	_ = launchctl(ctx, "bootout", domain()+"/"+label)
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -149,19 +168,20 @@ func Uninstall(ctx context.Context) error {
 
 // Kickstart starts the daemon now if it is loaded but not running.
 func Kickstart(ctx context.Context) error {
-	if otherHome() {
-		return errOtherHome
+	label, _, err := currentLabel()
+	if err != nil {
+		return err
 	}
-	return launchctl(ctx, "kickstart", domain()+"/"+Label)
+	return launchctl(ctx, "kickstart", domain()+"/"+label)
 }
 
 // Installed reports whether the plist exists and launchd knows the label.
-// A BIVOUAC_HOME layout never has a login item.
 func Installed(ctx context.Context) (plist string, loaded bool, err error) {
-	if otherHome() {
-		return "", false, nil
+	label, _, err := currentLabel()
+	if err != nil {
+		return "", false, err
 	}
-	path, err := plistPath()
+	path, err := plistPath(label)
 	if err != nil {
 		return "", false, err
 	}
@@ -171,7 +191,7 @@ func Installed(ctx context.Context) (plist string, loaded bool, err error) {
 		}
 		return path, false, err
 	}
-	return path, launchctl(ctx, "print", domain()+"/"+Label) == nil, nil
+	return path, launchctl(ctx, "print", domain()+"/"+label) == nil, nil
 }
 
 func launchctl(ctx context.Context, args ...string) error {

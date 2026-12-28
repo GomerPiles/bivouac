@@ -14,8 +14,6 @@ import (
 	"strings"
 
 	"github.com/GomerPiles/bivouac/internal/config"
-	"github.com/GomerPiles/bivouac/internal/control"
-	"github.com/GomerPiles/bivouac/internal/github"
 	"github.com/GomerPiles/bivouac/internal/hostinfo"
 	"github.com/GomerPiles/bivouac/internal/paths"
 	"github.com/GomerPiles/bivouac/internal/secret"
@@ -52,6 +50,9 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		layout, err := paths.Resolve()
 		if err != nil {
 			return err
+		}
+		if export != "" && assets == "" && pack == "" {
+			return exportPoolFile(layout, export, out)
 		}
 		c, err := config.Load(layout.Config)
 		if err != nil {
@@ -236,20 +237,34 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		return nil
 	}
 	if saved == nil && poolPath == "" {
-		_, _ = fmt.Fprintln(out, "To share routing settings, run bivouac setup --export-pool pool.toml on a pool member. Transfer only the trusted profile. A stock Linux install needs no disk from that host.")
-		path, err := w.ask("Trusted pool file", "pool.toml")
+		_, _ = fmt.Fprintln(out, "To share routing settings across Windows and macOS hosts, run bivouac setup --export-pool pool.toml on an existing host, or enter \"new\" to create a pool now.")
+		defaultChoice := "pool.toml"
+		if _, err := os.Stat(defaultChoice); errors.Is(err, os.ErrNotExist) {
+			defaultChoice = "new"
+		}
+		choice, err := w.ask("Trusted pool file or \"new\"", defaultChoice)
 		if err != nil {
 			return err
 		}
-		pool, err = readPool(path)
-		if err != nil {
-			return err
-		}
-		if err := describePool(out, pool); err != nil {
-			return err
-		}
-		if err := w.poolLinux(path, pool); err != nil {
-			return err
+		if strings.EqualFold(choice, "new") {
+			pool, err = w.promptNewPool(true, true, false, false)
+			if err != nil {
+				return err
+			}
+			if err := describePool(out, pool); err != nil {
+				return err
+			}
+		} else {
+			pool, err = readPool(choice)
+			if err != nil {
+				return err
+			}
+			if err := describePool(out, pool); err != nil {
+				return err
+			}
+			if err := w.poolLinux(choice, pool); err != nil {
+				return err
+			}
 		}
 	}
 	if sandbox {
@@ -330,75 +345,6 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 	return w.verifyAndEnroll(ctx, layout, c)
 }
 
-func (w wizard) verifyAndEnroll(ctx context.Context, layout paths.Layout, c *config.Config) error {
-	e := env{layout: layout, files: control.Files{Dir: layout.State}}
-	if err := e.doctorTo(ctx, nil, w.out); err != nil {
-		return fmt.Errorf("%w. Fix local checks before running bivouac doctor --github", err)
-	}
-	enrolled, err := w.enroll(ctx, c, func() (github.ScaleSets, error) {
-		gh, _, err := e.githubClients(ctx, c)
-		return gh, err
-	})
-	if err != nil || !enrolled {
-		return err
-	}
-	return w.startup(ctx, e.install, func(ctx context.Context) error {
-		return e.setMode(ctx, control.ModeOn, []string{"--wait"})
-	})
-}
-
-func (w wizard) startup(ctx context.Context, install, start func(context.Context) error) error {
-	_, _ = fmt.Fprintln(w.out, "Run bivouac start or bivouac restart later. Use bivouac shutdown to finish jobs and stop Bivouac only. Add --force to cancel jobs.")
-	installLogin, err := w.confirm("start-at-login", "Start the manager at sign-in? Choose yes for a dedicated PC, no for manual runs.", false)
-	if err != nil {
-		return err
-	}
-	if !installLogin {
-		_, _ = fmt.Fprintln(w.out, "CI stays off. Run bivouac start for a background manager, or bivouac install to enable sign-in startup later.")
-		return nil
-	}
-	if err := install(ctx); err != nil {
-		return err
-	}
-	accept, err := w.confirm("accept-jobs", "Accept jobs now and at future sign-ins? Choose no to review routing first.", false)
-	if err != nil {
-		return err
-	}
-	if !accept {
-		_, _ = fmt.Fprintln(w.out, "CI stays off. Run bivouac start when ready.")
-		return nil
-	}
-	return start(ctx)
-}
-
-func (w wizard) enroll(ctx context.Context, c *config.Config, connect func() (github.ScaleSets, error)) (bool, error) {
-	enroll, err := w.confirm("enroll", fmt.Sprintf("Join %s in group %q? This creates or verifies both scale sets. CI stays off until enabled.", c.GitHub.URL, c.GitHub.RunnerGroup), false)
-	if err != nil {
-		return false, err
-	}
-	if !enroll {
-		_, _ = fmt.Fprintln(w.out, "Saved locally. Run bivouac setup again to enroll.")
-		return false, nil
-	}
-	gh, err := connect()
-	if err != nil {
-		return false, errors.New("could not authenticate with GitHub. Check the App settings and retry with bivouac setup")
-	}
-	for _, name := range c.ProviderNames() {
-		p := c.Providers[name]
-		labels := p.ScaleSetLabelNames()
-		got, err := gh.Ensure(ctx, p.ScaleSet, c.GitHub.RunnerGroup, labels)
-		if err != nil {
-			return false, fmt.Errorf("could not verify the %s scale set. Retry with bivouac setup", name)
-		}
-		if missing, extra := github.LabelDiff(labels, got.Labels); len(missing)+len(extra) != 0 {
-			return false, fmt.Errorf("%s routing labels differ on GitHub. Inspect with bivouac doctor --github before activation", name)
-		}
-	}
-	_, _ = fmt.Fprintln(w.out, "Both scale sets verified.")
-	return true, nil
-}
-
 func previewSetup(host hostinfo.Info, out io.Writer, sandbox bool) error {
 	s, err := setup.Size(host)
 	if err != nil {
@@ -416,29 +362,6 @@ func previewSetup(host hostinfo.Info, out io.Writer, sandbox bool) error {
 		"Scale sets     %d shared guest slot, no idle pool\n\n",
 		host.CPUs, host.MemoryBytes>>30, s.Budget.ReserveCPU, s.Budget.ReserveMemoryGB, win, s.CPU, s.MemoryGB, s.Budget.MaxInstances)
 	return err
-}
-
-func (w wizard) ask(prompt, fallback string) (string, error) {
-	if fallback != "" {
-		prompt += " [" + fallback + "]"
-	}
-	if _, err := fmt.Fprint(w.out, prompt, "> "); err != nil {
-		return "", err
-	}
-	if w.in == nil || !w.in.Scan() {
-		return "", errors.New("setup cancelled before saving")
-	}
-	v := strings.TrimSpace(w.in.Text())
-	if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
-		v = v[1 : len(v)-1]
-	}
-	if v == "" {
-		v = fallback
-	}
-	if v == "" {
-		return "", errors.New("setup cancelled before saving")
-	}
-	return v, nil
 }
 
 func (w wizard) windowsImage(info vmhost.Info, s setup.Sizing) (config.HCS, error) {
@@ -533,17 +456,4 @@ func (w wizard) exportLinux(ctx context.Context, l paths.Layout, c *config.Confi
 	}
 	_, _ = fmt.Fprintln(out, "Created bivouac-linux.json. Transfer only the listed files and trusted manifest. Keep SSH keys and controller state separate.")
 	return "", nil
-}
-
-func readPool(path string) (setup.Pool, error) {
-	data, err := readSetupFile(path, 256<<10)
-	if err != nil {
-		return setup.Pool{}, errors.New("cannot read pool file")
-	}
-	return setup.DecodePool(data)
-}
-
-func describePool(out io.Writer, p setup.Pool) error {
-	_, err := fmt.Fprintf(out, "GitHub         %s\nRunner group   %s\nRouting        %d Windows labels, %d Linux labels\n", p.URL, p.RunnerGroup, len(p.WindowsLabels), len(p.LinuxLabels))
-	return err
 }

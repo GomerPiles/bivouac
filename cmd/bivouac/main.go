@@ -70,6 +70,14 @@ Setup:
 type env struct {
 	layout paths.Layout
 	files  control.Files
+	wake   func() (bool, error)
+}
+
+func (e env) wakeDaemon() (bool, error) {
+	if e.wake != nil {
+		return e.wake()
+	}
+	return e.files.Wake()
 }
 
 func main() {
@@ -126,6 +134,9 @@ func dispatch(ctx context.Context, cmd string, args []string) error {
 		return crosvmCmd(ctx, args, os.Stdout)
 	}
 	if cmd == "guest" {
+		if len(args) == 2 && args[0] == "macos" && args[1] == "install-agent" {
+			return vz.RunGuest(ctx, args[1], "", os.Stdout)
+		}
 		if len(args) == 3 && args[0] == "macos" {
 			return vz.RunGuest(ctx, args[1], args[2], os.Stdout)
 		}

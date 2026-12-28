@@ -3,6 +3,8 @@
 package control
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -11,6 +13,34 @@ import (
 	"testing"
 	"time"
 )
+
+func TestLifecycleWaitCancellationAndForcePriority(t *testing.T) {
+	f := Files{Dir: t.TempDir()}
+	sig, err := f.RequestForce(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sig.Release() }()
+	if forced, err := f.ForceRequested(); err != nil || !forced {
+		t.Fatalf("ForceRequested = %v, %v; want true", forced, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if lock, err := f.AcquireLifecycle(ctx, false, cancel); !errors.Is(err, context.Canceled) {
+		_ = lock.Release()
+		t.Fatalf("start overtook forced shutdown: %v", err)
+	}
+	ctx, timeout := context.WithTimeout(t.Context(), time.Second)
+	defer timeout()
+	command, err := f.AcquireLifecycle(ctx, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = command.Release() }()
+	if alive, err := f.Locked(); err != nil || alive {
+		t.Fatalf("CLI locks reported a live manager: %v, %v", alive, err)
+	}
+}
 
 func holdShared(t *testing.T, f Files) func() {
 	t.Helper()

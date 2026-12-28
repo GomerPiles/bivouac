@@ -11,6 +11,14 @@ import (
 	"github.com/GomerPiles/bivouac/internal/state"
 )
 
+func newLifecycleTestEnv(t *testing.T) env {
+	t.Helper()
+	return env{
+		files: control.Files{Dir: t.TempDir()},
+		wake:  func() (bool, error) { return true, nil },
+	}
+}
+
 func fakeManager(t *testing.T, e env, pid int) func() {
 	t.Helper()
 	lock, err := e.files.Acquire()
@@ -53,7 +61,7 @@ func waitLifecycleMode(t *testing.T, ctx context.Context, e env, want control.Mo
 func TestLifecycleShutdownAndRestart(t *testing.T) {
 	for _, action := range []string{"shutdown", "force", "restart"} {
 		t.Run(action, func(t *testing.T) {
-			e := env{files: control.Files{Dir: t.TempDir()}}
+			e := newLifecycleTestEnv(t)
 			if err := e.files.WriteMode(control.ModeOn); err != nil {
 				t.Fatal(err)
 			}
@@ -115,7 +123,7 @@ func TestLifecycleShutdownAndRestart(t *testing.T) {
 func TestStartDuringShutdown(t *testing.T) {
 	for _, phase := range []string{"draining", "exiting", "interrupted", "retained"} {
 		t.Run(phase, func(t *testing.T) {
-			e := env{files: control.Files{Dir: t.TempDir()}}
+			e := newLifecycleTestEnv(t)
 			if err := e.files.WriteMode(control.ModeOn); err != nil {
 				t.Fatal(err)
 			}
@@ -208,7 +216,7 @@ func TestStartDuringShutdown(t *testing.T) {
 }
 
 func TestShutdownRecoveryAndRefusal(t *testing.T) {
-	e := env{files: control.Files{Dir: t.TempDir()}}
+	e := newLifecycleTestEnv(t)
 	store, err := state.Open(e.files.Dir, func() string { return "test" })
 	if err != nil {
 		t.Fatal(err)
@@ -233,7 +241,7 @@ func TestShutdownRecoveryAndRefusal(t *testing.T) {
 }
 
 func TestLifecycleRefusesUnsafeRestart(t *testing.T) {
-	e := env{files: control.Files{Dir: t.TempDir()}}
+	e := newLifecycleTestEnv(t)
 	fakeManager(t, e, 10)
 	if err := e.files.WriteMode(control.ModeOn); err != nil {
 		t.Fatal(err)
@@ -252,7 +260,7 @@ func TestLifecycleRefusesUnsafeRestart(t *testing.T) {
 func TestForceSupersedesRestartAndDrain(t *testing.T) {
 	for _, cmd := range []string{"restart", "drain", "stop"} {
 		t.Run(cmd, func(t *testing.T) {
-			e := env{files: control.Files{Dir: t.TempDir()}}
+			e := newLifecycleTestEnv(t)
 			if err := e.files.WriteMode(control.ModeOn); err != nil {
 				t.Fatal(err)
 			}
@@ -301,7 +309,7 @@ func TestForceSupersedesRestartAndDrain(t *testing.T) {
 }
 
 func TestNonWaitingModesSerialize(t *testing.T) {
-	e := env{files: control.Files{Dir: t.TempDir()}}
+	e := newLifecycleTestEnv(t)
 	lock, err := e.files.AcquireLifecycle(t.Context(), false, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -318,7 +326,7 @@ func TestNonWaitingModesSerialize(t *testing.T) {
 }
 
 func TestShutdownConfirmationBelongsToLiveManager(t *testing.T) {
-	e := env{files: control.Files{Dir: t.TempDir()}}
+	e := newLifecycleTestEnv(t)
 	if err := e.files.WriteStatus(&control.Status{PID: 10, Mode: control.ModeOff, Phase: "exiting"}); err != nil {
 		t.Fatal(err)
 	}
@@ -330,5 +338,39 @@ func TestShutdownConfirmationBelongsToLiveManager(t *testing.T) {
 	}
 	if err := e.waitForExit(t.Context()); err != nil {
 		t.Fatalf("stale status blocked a stopped manager: %v", err)
+	}
+}
+
+func TestLifecycleUsesInjectedWakeWithoutSignalingExternalPID(t *testing.T) {
+	woken := 0
+	e := env{
+		files: control.Files{Dir: t.TempDir()},
+		wake: func() (bool, error) {
+			woken++
+			return true, nil
+		},
+	}
+	if err := e.files.WriteMode(control.ModeOn); err != nil {
+		t.Fatal(err)
+	}
+	release := fakeManager(t, e, 999999)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- e.manage(ctx, "shutdown", false, func(context.Context) (backgroundLaunch, error) {
+			return nil, errors.New("unexpected launch")
+		})
+	}()
+	waitLifecycleMode(t, ctx, e, control.ModeOff, done)
+	if err := e.files.WriteStatus(&control.Status{PID: 999999, Mode: control.ModeOff, Phase: "exiting"}); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if woken == 0 {
+		t.Fatal("expected injected wake hook to be called")
 	}
 }
