@@ -70,14 +70,19 @@ and receive job-completion messages.
 The daemon and `vz cleanup` take the same exclusive state-directory lock.
 
 Login startup requires an explicit choice in setup or `install`. Installation
-preserves the mode. Windows serializes start, shutdown and restart through
-manager acknowledgement and lock release. Forced shutdown signals cancellation
-during off, including an existing drain. Restart checks that a replacement
-can launch before shutdown and refuses retained guest records.
+preserves the mode. Both macOS/Unix and Windows serialize `start`, `shutdown`
+and `restart` through CLI lifecycle locks, manager acknowledgement and daemon
+lock release. Forced shutdown (`shutdown --force`) signals cancellation during
+off, including an existing drain. Restart checks that a replacement can launch
+before shutdown and refuses retained guest records.
 
-- **macOS LaunchAgent.** The daemon exits at once when off, and `on` kickstarts
-  it. VM helpers survive a controller crash. Login startup uses the default
-  layout and refuses `BIVOUAC_HOME`. See `internal/install/launchd_darwin.go`.
+- **macOS LaunchAgent.** The daemon exits at once when off, and `start` or `on`
+  kickstarts it (or spawns a detached `setsid` background daemon when no
+  LaunchAgent is installed). VM helpers survive a controller crash. Default
+  homes use `com.gomerpiles.bivouac`; `BIVOUAC_HOME` installs derive an
+  isolated label from the home path and pass `BIVOUAC_HOME` in the plist
+  environment without touching the default login item. See
+  `internal/install/launchd_darwin.go` and `internal/control/lock_unix.go`.
 - **Windows task:** the installing user's interactive `LeastPrivilege` token,
   a user logon trigger, no time limit, three one-minute retries. Names derive
   from the user SID and state directory. A durable ownership record and the
@@ -478,6 +483,16 @@ manifest records; `doctor` and `image inspect` warn when config differs.
   services running. The profile preserves Xcode, simulators, codesign,
   keychains, networking and the agent. See `internal/guesttune` and
   `internal/vzbuild/prepare_darwin.go`.
+
+- **Setup and pool sharing.** `bivouac setup` supports guided and unattended
+  onboarding on Apple Silicon macOS and Windows x64 (`internal/setup`,
+  `cmd/bivouac/setup_common.go`). One `pool.toml` can carry shared GitHub App
+  routing and optional per-OS label sets (`windows_labels`, `linux_labels`,
+  `macos_labels`, `linux_arm64_labels`) without credentials. Setup verifies
+  offline guest readiness and runner delivery before saving with CI off,
+  seeds `runner.Store` from tested archives, and writes `state/setup.sha256`
+  for safe resume. Packaged macOS (`tools/macos/package`) and Windows
+  (`tools/windows/package`) bundles pin companion binaries by SHA-256.
 
 ### Windows host foundation
 

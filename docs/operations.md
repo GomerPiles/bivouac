@@ -4,6 +4,10 @@
 
 | Command | Effect |
 | --- | --- |
+| `biv start` | start or resume the background manager and accept jobs |
+| `biv shutdown` | finish active jobs, dispose of guests, and exit |
+| `biv shutdown --force` | cancel active jobs, destroy owned guests, and exit |
+| `biv restart` | finish active jobs, exit, and start again |
 | `biv on` | accept jobs; scale-set demand or the configured REST idle pool |
 | `biv drain` | no new jobs; active jobs finish; guests disposed; idle |
 | `biv stop` | cancel now; guests destroyed; idle |
@@ -53,8 +57,29 @@ come from the image.
 
 ## Run, with optional login startup
 
-Startup is uninstalled by default. For foreground operation run `bivouac on`
-and then `bivouac run`. On macOS, to opt into login startup:
+Startup is uninstalled by default. For Apple Silicon macOS onboarding, prefer
+the packaged bundle and guided setup wizard:
+
+```bash
+go run ./tools/macos/package            # builds signed darwin/arm64 + pinned linux/arm64 helper
+tar -xzf dist/bivouac-darwin-arm64.tar.gz -C ~/.local/bivouac
+cd ~/.local/bivouac
+./bivouac setup --plan                  # read-only preflight, sizing, Tartelet & VM discovery
+./bivouac setup                         # guided Linux ARM64, macOS ARM64, or both
+```
+
+`bivouac setup` supports creating the first GitHub runner pool interactively or
+joining an existing Windows or macOS pool with `--pool pool.toml` (exported
+without credentials via `bivouac setup --export-pool pool.toml`). Test
+baselines offline before enrolling with `bivouac setup --check-linux` or
+`bivouac setup --check-macos`. Unattended Linux ARM64 example:
+
+```bash
+./bivouac setup --non-interactive --runners linux --pool pool.toml \
+  --app-key-file /path/to/app.pem --save --enroll --start-at-login --accept-jobs
+```
+
+For manual builds without `setup`:
 
 ```bash
 go build -o bin/bivouac ./cmd/bivouac
@@ -64,21 +89,21 @@ bivouac config example > "$(bivouac config path)"   # edit: url, app ids, baseli
 bivouac config validate
 bivouac doctor --github                    # creates the scale set
 bivouac install                            # optional LaunchAgent; does not change mode
-bivouac on
+bivouac start
 ```
 
 The daemon runs every VM through `bivouac vm run` from its own executable, so
 that copy must carry the virtualization entitlement; `doctor` checks it. The
 LaunchAgent's executable path is fixed at installation; reinstall after
-changing its template. An optional `biv` symlink is the operator's to create.
+changing its template. `BIVOUAC_HOME` installs use an isolated LaunchAgent
+label without affecting the default home. An optional `biv` symlink is the
+operator's to create.
 
 To replace an installed binary, keep workflow dispatches paused, build and
-sign the replacement under a staging name, run `bivouac off --wait` (it
-returns once the daemon reports `exiting`), and wait for the state directory's
-`daemon.pid` to disappear. Move
-the staged binary over the executable the LaunchAgent runs (its
-`ProgramArguments` path), then `bivouac on`. Never stop the daemon by process
-name.
+sign the replacement under a staging name, run `bivouac shutdown` (waits until
+the daemon releases its lock and leaves no retained guests), move the staged
+binary over the executable the LaunchAgent runs (its `ProgramArguments` path),
+then `bivouac start`. Never stop the daemon by process name.
 
 A missing, changed or invalid baseline or Linux helper blocks only new
 admissions; reconciliation still adopts retained runners and cleans recorded
@@ -105,13 +130,16 @@ Pass `--sudo` only if the guest user has passwordless sudo (the release proxy
 needs it). Import records this binary's agent protocol, so import again after
 installing a new agent. A Linux engine baseline needs no `--runner-dir`.
 
-**macOS baseline:** install the darwin/arm64 `bivouac` binary as
-`/usr/local/bin/bivouac` (root:wheel, 0755) and
+**macOS baseline:** inside a stopped-after-setup macOS VM with automatic login,
+run `sudo /path/to/bivouac guest macos install-agent` (for example after
+sharing the host folder with `tart run <vm> --dir=bivouac:<dir>`). It
+atomically installs `/usr/local/bin/bivouac` (`root:wheel`, `0755`),
 [`dev.bivouac.guest-agent.plist`](../tools/macos/dev.bivouac.guest-agent.plist)
-in `/Library/LaunchAgents` (root:wheel, 0644), with automatic login for the
-baseline user, and shut down cleanly. Replace the agent binary by `mv` of a new
-file, never by overwriting it in place. Reinstall the binary when its protocol
-changes and the plist when its launch policy changes; rebuilding the host
+in `/Library/LaunchAgents` (`root:wheel`, `0644`), and a writable runner
+directory, then reports auto-login, passwordless `sudo`, and SIP status. Shut
+down cleanly and import via `bivouac setup` (which auto-detects `sudo` and
+seeds the latest official `osx-arm64` Actions runner) or `bivouac vz import`.
+Reinstall the agent when its protocol or plist changes; rebuilding the host
 binary updates neither.
 
 **Prepared macOS baseline:** fresh clones of an imported baseline spend their
