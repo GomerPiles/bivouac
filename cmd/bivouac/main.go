@@ -44,16 +44,7 @@ Daemon:
   uninstall remove the login item
 
 Setup:
-  setup [--pool FILE] configure Windows Sandbox and Linux on Windows x64
-  setup --help        show all setup choices and a non-interactive example
-  setup --windows hcs use a prepared Windows image instead of Sandbox
-  setup --plan        check Windows prerequisites without making changes
-  setup --check-sandbox  test an offline Windows guest without joining a pool
-  setup --check-linux    prepare and test Linux without joining a pool
-  setup --pack-linux ZIP export a private Linux bundle from a configured host
-  setup --export-pool FILE  save shared pool settings without credentials
-  setup --export-linux DIR  hash prepared Linux assets for transfer
-  doctor              check host, config, credentials, engines
+` + setupHelp + `  doctor              check host, config, credentials, engines
   config validate     check the config file   (also: config example, config path)
   secret set          store a credential-store item from a file or stdin
   secret check        report whether an item exists   (also: secret delete)

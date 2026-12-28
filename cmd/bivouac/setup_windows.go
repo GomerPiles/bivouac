@@ -24,6 +24,17 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const setupHelp = `  setup [--pool FILE] configure Windows Sandbox and Linux on Windows x64
+  setup --help        show all setup choices and a non-interactive example
+  setup --windows hcs use a prepared Windows image instead of Sandbox
+  setup --plan        check Windows prerequisites without making changes
+  setup --check-sandbox  test an offline Windows guest without joining a pool
+  setup --check-linux    prepare and test Linux without joining a pool
+  setup --pack-linux ZIP export a private Linux bundle from a configured host
+  setup --export-pool FILE  save shared pool settings without credentials
+  setup --export-linux DIR  hash prepared Linux assets for transfer
+`
+
 func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
 	if len(args) > 0 && (args[0] == repairWindows || args[0] == repairSandbox || args[0] == installHost) {
 		return setupAdmin(ctx, args)
@@ -61,6 +72,9 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 			}
 			if _, err := os.Lstat(export); !errors.Is(err, os.ErrNotExist) {
 				return errors.New("choose a new pool file destination")
+			}
+			if dir, err := os.Stat(filepath.Dir(export)); err != nil || !dir.IsDir() {
+				return errors.New("choose an existing directory for the pool file")
 			}
 		}
 		if assets != "" || pack != "" {
@@ -109,6 +123,11 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 	var saved *config.Config
 	if w.on("plan") {
 		saved, _ = config.Load(layout.Config)
+		if saved != nil {
+			if _, ok := saved.Providers["windows"]; !ok {
+				saved = nil
+			}
+		}
 	} else {
 		if windows.GetCurrentProcessToken().IsElevated() {
 			return errors.New("run setup from a normal terminal. It requests administrator approval only for system changes")
@@ -144,6 +163,11 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 			return err
 		}
 	}
+	if !w.on("plan") {
+		if err := ensureSetupHome(layout); err != nil {
+			return err
+		}
+	}
 	host := hostinfo.Get()
 	if w.on("check-linux") {
 		if _, err := setup.Size(host); err != nil {
@@ -167,8 +191,12 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		if err != nil {
 			return err
 		}
-		if !sandboxAvailable(ctx) {
-			return errors.New("cannot access Windows Sandbox CLI. Run setup for guided repair or check the wsb.exe app alias")
+		checks := sandboxPreflight(ctx)
+		if err := setup.ManualPrerequisite(checks); err != nil {
+			return err
+		}
+		if showChecks(out, checks) {
+			return errors.New("resolve host prerequisites before Sandbox validation. Run bivouac setup for guided repair")
 		}
 		win, err := w.sandboxRunner(ctx, layout, saved)
 		if err != nil {
@@ -190,6 +218,7 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		return sizeErr
 	}
 	if w.on("plan") {
+		reportLinuxMemory(out)
 		if bundledCrosvmSHA256 == "" {
 			_, _ = fmt.Fprintln(out, "Stock Ubuntu   This build omits Crosvm and qemu-img. Use a runtime-inclusive package, trusted --linux-runtime with --runtime-sha256, or a prepared Linux bundle.")
 		} else {
@@ -259,24 +288,24 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 			win.HCS = &h
 		}
 	}
-	linux, err := w.prepareLinux(ctx, layout, saved, nil)
-	if err != nil {
-		return err
-	}
 	if sandbox {
 		win.WinSandbox, err = w.sandboxRunner(ctx, layout, saved)
 		if err != nil {
 			return err
 		}
+		if saved == nil {
+			if err := w.probeSandbox(ctx, layout, win.WinSandbox, sizing.MemoryGB); err != nil {
+				return err
+			}
+		}
+	}
+	linux, err := w.prepareLinux(ctx, layout, saved, nil)
+	if err != nil {
+		return err
 	}
 	if saved != nil {
 		_, _ = fmt.Fprintln(out, "Resuming the saved configuration. CI is off.")
 		return w.verifyAndEnroll(ctx, layout, saved)
-	}
-	if sandbox {
-		if err := w.probeSandbox(ctx, layout, win.WinSandbox, sizing.MemoryGB); err != nil {
-			return err
-		}
 	}
 	id := newID() + newID()
 	data, err := sizing.Config(pool, id, win, linux)
@@ -296,7 +325,7 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 
 func (w wizard) verifyAndEnroll(ctx context.Context, layout paths.Layout, c *config.Config) error {
 	e := env{layout: layout, files: control.Files{Dir: layout.State}}
-	if err := e.doctor(ctx, nil); err != nil {
+	if err := e.doctorTo(ctx, nil, w.out); err != nil {
 		return fmt.Errorf("%w. Fix local checks before running bivouac doctor --github", err)
 	}
 	enrolled, err := w.enroll(ctx, c, func() (github.ScaleSets, error) {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/GomerPiles/bivouac/internal/config"
+	"github.com/GomerPiles/bivouac/internal/control"
 	"github.com/GomerPiles/bivouac/internal/paths"
 	"github.com/GomerPiles/bivouac/internal/provider/winsandbox"
 	"github.com/GomerPiles/bivouac/internal/setup"
@@ -67,6 +68,14 @@ func (w wizard) trustSandbox() error {
 }
 
 func (w wizard) probeSandbox(ctx context.Context, l paths.Layout, win *config.WinSandbox, memoryGB int) error {
+	lock, err := (control.Files{Dir: l.State}).Acquire()
+	if err != nil {
+		return fmt.Errorf("cannot reserve the shared slot for the Sandbox check: %w", err)
+	}
+	defer func() { _ = lock.Release() }()
+	if err := idleForSetup(l); err != nil {
+		return err
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err

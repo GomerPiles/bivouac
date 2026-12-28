@@ -14,8 +14,19 @@ import (
 	"github.com/GomerPiles/bivouac/internal/control"
 	"github.com/GomerPiles/bivouac/internal/paths"
 	"github.com/GomerPiles/bivouac/internal/secret"
+	"github.com/GomerPiles/bivouac/internal/winhost"
 	"github.com/golang-jwt/jwt/v4"
 )
+
+func ensureSetupHome(l paths.Layout) error {
+	base := filepath.Dir(l.State)
+	for _, dir := range []string{filepath.Dir(l.Config), base, l.State, l.BaselineInputs, l.VMs, l.Cache, l.Logs, l.Diagnostics, filepath.Join(base, "guest-keys")} {
+		if err := winhost.EnsurePrivateDir(dir); err != nil {
+			return fmt.Errorf("use a private local Bivouac home accessible only to your account and administrators: %w", err)
+		}
+	}
+	return nil
+}
 
 func readSetupFile(path string, limit int64) ([]byte, error) {
 	f, err := os.Open(path)

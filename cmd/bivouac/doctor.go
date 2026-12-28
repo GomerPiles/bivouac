@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/netip"
 	"os"
@@ -37,6 +38,10 @@ type check struct {
 var errVMHostStopped = errors.New("VM host service installed and stopped; bivouac on starts it")
 
 func (e env) doctor(ctx context.Context, args []string) error {
+	return e.doctorTo(ctx, args, os.Stdout)
+}
+
+func (e env) doctorTo(ctx context.Context, args []string, out io.Writer) error {
 	var withGitHub bool
 	if err := parseFlags("doctor", args, func(fs *flag.FlagSet) {
 		fs.BoolVar(&withGitHub, "github", false, "also authenticate and ensure the scale sets exist")
@@ -57,14 +62,16 @@ func (e env) doctor(ctx context.Context, args []string) error {
 	cfg, err := e.loadConfig("")
 	if err != nil {
 		add("FAIL", "config", err.Error())
-		return report(checks)
+		return report(out, checks)
 	}
 	add("PASS", "config", fmt.Sprintf("%d provider(s), demand %s", len(cfg.Providers), cfg.GitHub.Demand))
 
 	host := hostinfo.Get()
 	add("PASS", "host", fmt.Sprintf("%d CPUs, %d GB memory", host.CPUs, host.MemoryBytes>>30))
 
-	if _, err := secret.Default().Get(ctx, cfg.GitHub.PrivateKeySecret); err != nil {
+	key, err := secret.Default().Get(ctx, cfg.GitHub.PrivateKeySecret)
+	clear(key)
+	if err != nil {
 		add("FAIL", "credential", fmt.Sprintf("item %q: %v (store it with `bivouac secret set %s --file key.pem`)", cfg.GitHub.PrivateKeySecret, err, cfg.GitHub.PrivateKeySecret))
 	} else {
 		add("PASS", "credential", fmt.Sprintf("item %q present in the credential store", cfg.GitHub.PrivateKeySecret))
@@ -185,7 +192,7 @@ func (e env) doctor(ctx context.Context, args []string) error {
 	} else {
 		add("WARN", "github", "skipped (pass --github to authenticate and ensure the scale sets)")
 	}
-	return report(checks)
+	return report(out, checks)
 }
 
 func (e env) doctorVZ(ctx context.Context, name string, p config.Provider, host hostinfo.Info, cfg *config.Config, add func(level, name, detail string)) {
@@ -257,10 +264,12 @@ func doctorVZSlots(name, guestOS string, t config.VZ, add func(string, string, s
 	}
 }
 
-func report(checks []check) error {
+func report(out io.Writer, checks []check) error {
 	failed := false
 	for _, c := range checks {
-		fmt.Printf("%-4s %-22s %s\n", c.level, c.name, c.detail)
+		if _, err := fmt.Fprintf(out, "%-4s %-22s %s\n", c.level, c.name, c.detail); err != nil {
+			return err
+		}
 		if c.level == "FAIL" {
 			failed = true
 		}

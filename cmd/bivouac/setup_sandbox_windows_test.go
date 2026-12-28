@@ -15,7 +15,23 @@ import (
 	"testing"
 
 	"github.com/GomerPiles/bivouac/internal/config"
+	"github.com/GomerPiles/bivouac/internal/control"
+	"github.com/GomerPiles/bivouac/internal/paths"
 )
+
+func TestSandboxCheckReservesSharedSlot(t *testing.T) {
+	l := paths.Layout{State: t.TempDir()}
+	files := control.Files{Dir: l.State}
+	lock, err := files.Acquire()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Release() }()
+	err = (wizard{out: io.Discard}).probeSandbox(t.Context(), l, &config.WinSandbox{}, 8)
+	if !errors.Is(err, control.ErrAlreadyRunning) {
+		t.Fatalf("probe did not respect manager ownership: %v", err)
+	}
+}
 
 func TestSandboxSetupSelection(t *testing.T) {
 	hcs := &config.Config{Providers: map[string]config.Provider{"windows": {HCS: &config.HCS{}}}}
