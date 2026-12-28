@@ -161,7 +161,7 @@ func (e env) imageBuild(ctx context.Context, args []string, out io.Writer) error
 
 func (e env) linuxImage(ctx context.Context, f imageBuildFlags, configured, target string, out io.Writer) error {
 	o := f.linux
-	o.Layout, o.Name, o.Replace = e.layout, target, f.replace
+	o.Layout, o.Name, o.Replace, o.Progress = e.layout, target, f.replace, out
 	if o.Helper != "" {
 		var err error
 		if o.Helper, err = filepath.Abs(o.Helper); err != nil {

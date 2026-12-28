@@ -304,3 +304,44 @@ func TestDarwinInstallRunnerAndDiag(t *testing.T) {
 		})
 	}
 }
+
+func TestInstallGuestAgentAndCanonicalPlist(t *testing.T) {
+	toolPlist, err := os.ReadFile(filepath.Join("..", "..", "..", "tools", "macos", "dev.bivouac.guest-agent.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(toolPlist)) != strings.TrimSpace(GuestAgentPlist) {
+		t.Fatal("embedded GuestAgentPlist drifted from tools/macos/dev.bivouac.guest-agent.plist")
+	}
+	root := t.TempDir()
+	srcBin := filepath.Join(root, "bivouac-src")
+	if err := os.WriteFile(srcBin, []byte("synthetic-bivouac-bin"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	destBin := filepath.Join(root, "usr", "local", "bin", "bivouac")
+	destPlist := filepath.Join(root, "Library", "LaunchAgents", "dev.bivouac.guest-agent.plist")
+	runnerDir := filepath.Join(root, "Users", "admin", "actions-runner")
+	var out bytes.Buffer
+	if err := applyGuestAgentInstall(guestAgentInstall{
+		sourceBinary: srcBin,
+		destBinary:   destBin,
+		destPlist:    destPlist,
+		runnerDir:    runnerDir,
+	}, &out); err != nil {
+		t.Fatal(err)
+	}
+	gotBin, err := os.ReadFile(destBin)
+	if err != nil || string(gotBin) != "synthetic-bivouac-bin" {
+		t.Fatalf("installed binary = %q, %v", gotBin, err)
+	}
+	if info, err := os.Stat(destBin); err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("installed binary mode = %v, %v", info.Mode().Perm(), err)
+	}
+	gotPlist, err := os.ReadFile(destPlist)
+	if err != nil || strings.TrimSpace(string(gotPlist)) != strings.TrimSpace(GuestAgentPlist) {
+		t.Fatalf("installed plist mismatch: %v", err)
+	}
+	if info, err := os.Stat(runnerDir); err != nil || !info.IsDir() || info.Mode().Perm() != 0o755 {
+		t.Fatalf("runner dir = %v, %v", info, err)
+	}
+}

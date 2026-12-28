@@ -390,6 +390,15 @@ func (p *Provider) LaunchPID(name string) int {
 	return 0
 }
 
+// ProbeSudo reports whether the guest agent's user has passwordless sudo.
+func (p *Provider) ProbeSudo(ctx context.Context, name string) (bool, error) {
+	if err := p.ownsGuest(name); err != nil {
+		return false, err
+	}
+	_, err := p.output(ctx, name, []string{"/usr/bin/sudo", "-n", "/usr/bin/true"}, nil)
+	return err == nil, nil
+}
+
 func (p *Provider) proc(name string) (Process, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
