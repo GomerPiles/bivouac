@@ -370,7 +370,18 @@ if ($p.Operation -eq 'query') {
 if ($actual -cne $p.Expected) { throw 'Task changed since ownership verification' }
 switch ($p.Operation) {
  'register' { $null=$folder.RegisterTask($p.Name,$p.XML,6,$null,$null,3,$null) }
- 'run' { if ($null -eq $task) { throw 'Task missing' }; $null=$task.Run($null) }
+ 'run' {
+  if ($null -eq $task) { throw 'Task missing' }
+  # IgnoreNew can discard a restart between daemon unlock and process exit.
+  $timer=[Diagnostics.Stopwatch]::StartNew()
+  while ($task.State -in 2,4) {
+   if ($timer.Elapsed.TotalSeconds -ge 30) { throw 'Previous task still active' }
+   Start-Sleep -Milliseconds 100
+   $task=$folder.GetTask($p.Name)
+  }
+  if ($task.Xml -cne $p.Expected) { throw 'Task changed while waiting' }
+  $null=$task.Run($null)
+ }
  'delete' { if ($null -ne $task) { $folder.DeleteTask($p.Name,0) } }
  default { throw 'Unknown operation' }
 }
