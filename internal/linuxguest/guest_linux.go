@@ -155,6 +155,10 @@ func RunLinuxGuest(ctx context.Context, mode string, input io.Reader, out io.Wri
 	if mode == "prepare-image" {
 		return prepareLinuxImage(ctx, self, input, out)
 	}
+	if mode == "provision-cloud" {
+		_, err := io.WriteString(out, provisionCloud(ctx))
+		return err
+	}
 	if os.Getuid() == 0 {
 		return errors.New("linux runner must use its dedicated non-root user")
 	}

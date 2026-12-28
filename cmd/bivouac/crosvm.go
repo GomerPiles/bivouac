@@ -176,7 +176,11 @@ func (t *crosvmTrial) run(ctx context.Context, out io.Writer) error {
 	id := hex.EncodeToString(idBytes[:])
 	name := "bivouac-" + opts.Name + "-" + id
 	spec := provider.Spec{Name: name, Baseline: opts.BaselineName, CPU: cpu, MemoryMB: memoryMB, Meta: provider.Metadata{ControllerID: opts.ControllerID, InstanceID: id, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}}
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Minute)
+	timeout := 12 * time.Minute
+	if opts.Seed != "" {
+		timeout = 45 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cleanup := func() error {
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)

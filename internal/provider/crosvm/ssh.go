@@ -203,6 +203,20 @@ func (g *SSHGuest) ready(ctx context.Context, r Record, preparedOnly bool) (resu
 		if _, err = g.commands.Output(ctx, g.ssh, args); err != nil {
 			return err
 		}
+		if r.Seed != "" {
+			args, err = g.arguments(r, false)
+			if err != nil {
+				return err
+			}
+			args = append(args, g.opts.User+"@127.0.0.1", "/usr/bin/sudo", "-n", "./bivouac-guest", "guest", "linux", "provision-cloud")
+			stage, err := g.commands.OutputLimit(ctx, g.ssh, args, 128)
+			if err != nil {
+				return errors.New("could not run Ubuntu provisioning over SSH")
+			}
+			if err := linuxguest.CloudResult(stage); err != nil {
+				return err
+			}
+		}
 	}
 	cfg := linuxguest.GuestConfig{Profile: linuxguest.Crosvm, Name: r.Name, ControllerID: r.Meta.ControllerID, RunnerDir: "/opt/actions-runner", GPU: r.GPU}
 	data, err := json.Marshal(cfg)
