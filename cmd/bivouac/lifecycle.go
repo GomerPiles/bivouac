@@ -84,7 +84,7 @@ func (e env) manage(ctx context.Context, cmd string, force bool, prepare func(co
 		}
 		defer func() { _ = signal.Release() }()
 		fmt.Println("Requesting cancellation and cleanup of owned guests...")
-		_, _ = e.files.Wake()
+		_, _ = e.wakeDaemon()
 	}
 	queued := false
 	lock, err := e.files.AcquireLifecycle(ctx, force, func() {
@@ -223,7 +223,7 @@ func (e env) requestMode(ctx context.Context, mode control.Mode, launch backgrou
 			return fmt.Errorf("mode %s saved but manager launch failed: %w", mode, err)
 		}
 	} else {
-		_, _ = e.files.Wake()
+		_, _ = e.wakeDaemon()
 	}
 	return e.awaitMode(ctx, mode, requested, launch != nil, 0)
 }

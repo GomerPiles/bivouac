@@ -168,7 +168,7 @@ func SizeMacOS(host hostinfo.Info, opts MacOSOptions) (MacOSSizing, error) {
 		if opts.CPU > 0 {
 			cpu = opts.CPU
 		}
-		if opts.MemoryGB > 0 && !opts.EnableMacOS {
+		if opts.MemoryGB > 0 {
 			mem = opts.MemoryGB
 		}
 		if cpu < 2 || mem < 2 || cpu > availCPU || mem > availMem {

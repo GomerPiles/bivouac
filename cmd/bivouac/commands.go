@@ -47,7 +47,7 @@ func (e env) publishMode(ctx context.Context, mode control.Mode, wait bool) erro
 	if err := e.files.WriteMode(mode); err != nil {
 		return err
 	}
-	woke, err := e.files.Wake()
+	woke, err := e.wakeDaemon()
 	if err != nil {
 		return err
 	}

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -153,7 +154,11 @@ func publishNew(path string, data []byte) error {
 }
 
 func freshHome(l paths.Layout) error {
-	for _, path := range []string{l.Config, filepath.Join(l.VMs, "linux")} {
+	pathsToCheck := []string{l.Config}
+	if runtime.GOOS == "windows" {
+		pathsToCheck = append(pathsToCheck, filepath.Join(l.VMs, "linux"))
+	}
+	for _, path := range pathsToCheck {
 		if _, err := os.Lstat(path); err == nil {
 			return errors.New("existing configuration or guest storage found. Run bivouac doctor to inspect this installation")
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -473,18 +478,26 @@ func (w wizard) promptNewPool(wantWindows, wantLinuxX64, wantMacOS, wantLinuxARM
 		p.LinuxLabels = parseLabelCSV(raw)
 	}
 	if wantMacOS {
-		raw, err := w.ask("macOS routing labels (comma-separated)", strings.Join(setup.DefaultMacOSLabels(), ","))
-		if err != nil {
-			return setup.Pool{}, err
+		if raw := w.flags["macos-labels"]; raw != "" {
+			p.MacOSLabels = parseLabelCSV(raw)
+		} else {
+			raw, err := w.ask("macOS routing labels (comma-separated)", strings.Join(setup.DefaultMacOSLabels(), ","))
+			if err != nil {
+				return setup.Pool{}, err
+			}
+			p.MacOSLabels = parseLabelCSV(raw)
 		}
-		p.MacOSLabels = parseLabelCSV(raw)
 	}
 	if wantLinuxARM64 {
-		raw, err := w.ask("Linux ARM64 routing labels (comma-separated)", strings.Join(setup.DefaultLinuxARM64Labels(), ","))
-		if err != nil {
-			return setup.Pool{}, err
+		if raw := w.flags["linux-labels"]; raw != "" {
+			p.LinuxARM64Labels = parseLabelCSV(raw)
+		} else {
+			raw, err := w.ask("Linux ARM64 routing labels (comma-separated)", strings.Join(setup.DefaultLinuxARM64Labels(), ","))
+			if err != nil {
+				return setup.Pool{}, err
+			}
+			p.LinuxARM64Labels = parseLabelCSV(raw)
 		}
-		p.LinuxARM64Labels = parseLabelCSV(raw)
 	}
 	if err := p.Validate(); err != nil {
 		return setup.Pool{}, err

@@ -70,6 +70,14 @@ Setup:
 type env struct {
 	layout paths.Layout
 	files  control.Files
+	wake   func() (bool, error)
+}
+
+func (e env) wakeDaemon() (bool, error) {
+	if e.wake != nil {
+		return e.wake()
+	}
+	return e.files.Wake()
 }
 
 func main() {

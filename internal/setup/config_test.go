@@ -145,4 +145,15 @@ func TestSizeMacOSAndConfig(t *testing.T) {
 	if _, err := LinuxDiskGB(12<<30, 0); err == nil {
 		t.Fatal("accepted 12 GiB free for Linux baseline")
 	}
+
+	// Explicit --memory-gb applies to both macOS and Linux guests on mixed hosts.
+	sOverride, err := SizeMacOS(hostinfo.Info{CPUs: 10, MemoryBytes: 32 << 30}, MacOSOptions{
+		EnableMacOS: true, EnableLinux: true, MemoryGB: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sOverride.MacOSMemoryGB != 8 || sOverride.LinuxMemoryGB != 8 {
+		t.Fatalf("mixed memory override = mac:%d linux:%d; want 8 and 8", sOverride.MacOSMemoryGB, sOverride.LinuxMemoryGB)
+	}
 }
