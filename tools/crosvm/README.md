@@ -18,9 +18,12 @@ The tested runtime uses gfxstream
 `07ee40efb0e7037a9a9b7fe59071e7c4997e7cbe` (ABI 0.1.2), rutabaga 0.1.80,
 Vulkano 0.33 and libslirp 4.7.0. The guest uses matching Mesa 26.0.8 gfxstream.
 Keep the native DLLs beside the executable and preserve their licence notices.
-Operators supply and verify this bundle; Bivouac does not download it or
-silently replace a production runtime. Pin the tested executable digest in
-configuration, and keep its complete DLL bundle immutable.
+For a runtime-inclusive build, stage `runtime/crosvm.exe` and
+`qemu/qemu-img.exe` with adjacent DLLs and a top-level
+`THIRD-PARTY-NOTICES.txt` under a separate directory. Include only tools
+you have verified and can distribute. Pass that directory to
+`go run ./tools/windows/package --runtime-dir DIR`. The packager prints the
+runtime digest and pins it in the CLI. Keep the deployed bundle immutable.
 
 The portable build used Rust 1.88.0, LLVM-MinGW 20261006 UCRT/Clang 23.1.3,
 and `x86_64-pc-windows-gnullvm`. A GNU-host Rust toolchain can cross-build that

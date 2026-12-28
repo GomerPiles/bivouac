@@ -29,18 +29,6 @@ const (
 	maxLinuxZip   = 266 << 30
 )
 
-type zipInput struct {
-	ctx context.Context
-	r   io.Reader
-}
-
-func (r zipInput) Read(b []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
-	return r.r.Read(b)
-}
-
 // The factory receipt includes the source path and the building controller's
 // identity. Only the facts consumed by CheckPreparedInputs travel with the disk.
 type portableReceipt struct {
@@ -53,7 +41,8 @@ type portableReceipt struct {
 
 func linuxFiles(c config.Crosvm) (linuxManifest, map[string]string, error) {
 	m := linuxManifest{
-		User: c.User, Binary: "runtime/crosvm.exe", QemuImg: "qemu/qemu-img.exe",
+		CloudRoot: c.CloudRoot,
+		User:      c.User, Binary: "runtime/crosvm.exe", QemuImg: "qemu/qemu-img.exe",
 		Disk: linuxDisk, Kernel: "linux/kernel", Initrd: "linux/initrd", Helper: "bivouac-linux-amd64",
 		SHA256: make(map[string]string),
 	}

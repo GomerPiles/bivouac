@@ -114,6 +114,12 @@ func rawBaselineSize(path string) (uint64, error) {
 }
 
 func verifyLaunchInputs(o Options) error {
+	if o.Seed != "" {
+		info, err := os.Stat(o.Seed)
+		if err != nil || !info.Mode().IsRegular() || info.Size() != 4<<20 || pinned(o.Seed, o.SeedSHA256) != nil {
+			return errors.New("cloud factory seed changed")
+		}
+	}
 	_, err := rawBaselineSize(o.Baseline)
 	return err
 }

@@ -167,6 +167,7 @@ func (w WinSandbox) KernelPoolPercents() (warn, limit int) {
 }
 
 type Crosvm struct {
+	CloudRoot    bool   `toml:"cloud_root,omitempty"`
 	Experimental bool   `toml:"experimental"`
 	Root         string `toml:"root"`
 	Binary       string `toml:"binary"`

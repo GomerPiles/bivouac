@@ -23,21 +23,22 @@ import (
 const portableLimit = 256 << 10
 
 type linuxManifest struct {
-	User    string            `json:"user"`
-	Binary  string            `json:"binary"`
-	QemuImg string            `json:"qemu_img"`
-	Disk    string            `json:"disk"`
-	Kernel  string            `json:"kernel"`
-	Initrd  string            `json:"initrd"`
-	Helper  string            `json:"helper"`
-	SHA256  map[string]string `json:"sha256"`
+	CloudRoot bool              `json:"cloud_root,omitempty"`
+	User      string            `json:"user"`
+	Binary    string            `json:"binary"`
+	QemuImg   string            `json:"qemu_img"`
+	Disk      string            `json:"disk"`
+	Kernel    string            `json:"kernel"`
+	Initrd    string            `json:"initrd"`
+	Helper    string            `json:"helper"`
+	SHA256    map[string]string `json:"sha256"`
 }
 
 func ExportLinux(c config.Crosvm, dir string) ([]byte, error) {
 	if rel, err := filepath.Rel(dir, c.SSHKey); err == nil && filepath.IsLocal(rel) {
 		return nil, errors.New("keep the guest SSH key outside the portable Linux directory")
 	}
-	m := linuxManifest{User: c.User}
+	m := linuxManifest{User: c.User, CloudRoot: c.CloudRoot}
 	for field, file := range map[*string]string{
 		&m.Binary: c.Binary, &m.QemuImg: c.QemuImg, &m.Disk: c.Baseline,
 		&m.Kernel: c.Kernel, &m.Initrd: c.Initrd, &m.Helper: c.Helper,
@@ -85,7 +86,7 @@ func importLinux(ctx context.Context, data []byte, dir string) (config.Crosvm, e
 	}
 	local := func(file string) string { return filepath.Join(dir, filepath.FromSlash(file)) }
 	return config.Crosvm{
-		User: m.User, Binary: local(m.Binary), BinarySHA256: hashes[m.Binary],
+		CloudRoot: m.CloudRoot, User: m.User, Binary: local(m.Binary), BinarySHA256: hashes[m.Binary],
 		QemuImg: local(m.QemuImg), Baseline: local(m.Disk), BaselineName: "prepared",
 		Kernel: local(m.Kernel), KernelSHA256: hashes[m.Kernel],
 		Initrd: local(m.Initrd), InitrdSHA256: hashes[m.Initrd], Helper: local(m.Helper),

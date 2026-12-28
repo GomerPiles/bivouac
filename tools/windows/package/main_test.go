@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/GomerPiles/bivouac/internal/setup"
 )
 
 func TestPackage(t *testing.T) {
@@ -35,7 +37,7 @@ func TestPackage(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		overlay, err := pinPayloads(stage)
+		overlay, err := pinPayloads(stage, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,5 +97,63 @@ func TestPublishCleansUpIncompleteArchive(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(out, archive)); !os.IsNotExist(err) {
 		t.Fatal("failed build left a partial archive")
+	}
+}
+
+func TestPackageRuntime(t *testing.T) {
+	stage, src, out := t.TempDir(), t.TempDir(), t.TempDir()
+	write := func(dir, name string) {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{manager, vmhost, helper} {
+		write(stage, file)
+	}
+	files := []string{"runtime/crosvm.exe", "qemu/qemu-img.exe", "runtime/render.dll"}
+	for _, file := range files {
+		write(src, file)
+	}
+	if _, err := setup.StageRuntime(t.Context(), src, stage); err == nil {
+		t.Fatal("packaged without notices")
+	}
+	write(src, setup.RuntimeNotices)
+	pin, err := setup.StageRuntime(t.Context(), src, stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pinPayloads(stage, pin); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(stage, "bundle_windows.go"))
+	if err != nil || len(pin) != 64 || !strings.Contains(string(data), `const bundledCrosvmSHA256 = "`+pin+`"`) {
+		t.Fatal("missing Windows runtime pin")
+	}
+	if err = publish(stage, out, []byte("license")); err != nil {
+		t.Fatal(err)
+	}
+	z, err := zip.OpenReader(filepath.Join(out, archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = z.Close() }()
+	sums, err := fs.ReadFile(z, "SHA256SUMS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range append(files, setup.RuntimeNotices) {
+		name := file
+		if file != setup.RuntimeNotices {
+			name = setup.RuntimeFolder + "/" + file
+		}
+		data, err := fs.ReadFile(z, name)
+		if err != nil || string(data) != file || !strings.Contains(string(sums), fmt.Sprintf("%x  %s\n", sha256.Sum256(data), name)) {
+			t.Fatalf("missing package entry or checksum for %s", name)
+		}
 	}
 }

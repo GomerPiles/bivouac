@@ -17,7 +17,8 @@ func CheckLinux(c config.Crosvm) error {
 		}
 	}
 	o := crosvm.Options{
-		Name: "linux", ControllerID: "setup", Root: c.Root,
+		CloudRoot: c.CloudRoot,
+		Name:      "linux", ControllerID: "setup", Root: c.Root,
 		Binary: c.Binary, BinarySHA256: c.BinarySHA256, QemuImg: c.QemuImg,
 		BaselineName: c.BaselineName, Baseline: c.Baseline,
 		Kernel: c.Kernel, KernelSHA256: c.KernelSHA256,
