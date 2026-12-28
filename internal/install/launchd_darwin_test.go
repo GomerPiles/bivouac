@@ -6,16 +6,14 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
-func TestPlistEscapesValues(t *testing.T) {
-	binary := `/Applications/A & B <x>/"bivouac"`
-	plist, err := renderPlist(binary, "/tmp/logs & <more>")
-	if err != nil {
-		t.Fatal(err)
-	}
+func decodeXMLStrings(t *testing.T, plist []byte) []string {
+	t.Helper()
 	d := xml.NewDecoder(bytes.NewReader(plist))
 	var strs []string
 	inString := false
@@ -38,29 +36,58 @@ func TestPlistEscapesValues(t *testing.T) {
 			}
 		}
 	}
+	return strs
+}
+
+func TestPlistEscapesValues(t *testing.T) {
+	binary := `/Applications/A & B <x>/"bivouac"`
+	plist, err := renderPlist(Label, binary, "/tmp/logs & <more>", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	strs := decodeXMLStrings(t, plist)
 	for _, want := range []string{Label, binary, "/tmp/logs & <more>/launchd.log"} {
 		if !slices.Contains(strs, want) {
 			t.Fatalf("decoded strings %q lack %q", strs, want)
 		}
 	}
-	if _, err := renderPlist("/bin/biv\nouac", "/tmp"); err == nil {
+	if strings.Contains(string(plist), "BIVOUAC_HOME") {
+		t.Fatalf("default plist unexpectedly included BIVOUAC_HOME:\n%s", plist)
+	}
+	if _, err := renderPlist(Label, "/bin/biv\nouac", "/tmp", ""); err == nil {
 		t.Fatal("control character accepted in plist value")
 	}
 }
 
-func TestOtherHomeNeverTouchesTheLoginItem(t *testing.T) {
-	t.Setenv("BIVOUAC_HOME", t.TempDir())
-	ctx := context.Background()
-	if _, err := Install(ctx, Paths{Binary: "/usr/local/bin/bivouac", LogDir: t.TempDir()}); !errors.Is(err, errOtherHome) {
-		t.Fatalf("Install = %v", err)
+func TestOtherHomeUsesIsolatedLoginItemLabel(t *testing.T) {
+	custom := filepath.Join(t.TempDir(), "isolated home & <1>")
+	t.Setenv("BIVOUAC_HOME", custom)
+	label, home, err := currentLabel()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := Uninstall(ctx); !errors.Is(err, errOtherHome) {
-		t.Fatalf("Uninstall = %v", err)
+	if label == Label || !strings.HasPrefix(label, Label+".") {
+		t.Fatalf("custom label = %q, want distinct %s.<hash>", label, Label)
 	}
-	if err := Kickstart(ctx); !errors.Is(err, errOtherHome) {
-		t.Fatalf("Kickstart = %v", err)
+	if home != custom {
+		t.Fatalf("home = %q, want %q", home, custom)
 	}
-	if plist, loaded, err := Installed(ctx); plist != "" || loaded || err != nil {
-		t.Fatalf("Installed = %q, %v, %v", plist, loaded, err)
+	plist, err := renderPlist(label, "/usr/local/bin/bivouac", "/tmp/logs", home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	strs := decodeXMLStrings(t, plist)
+	for _, want := range []string{label, home} {
+		if !slices.Contains(strs, want) {
+			t.Fatalf("decoded strings %q lack %q", strs, want)
+		}
+	}
+	// Installed must check the isolated plist path, never the default label.
+	gotPath, loaded, err := Installed(context.Background())
+	if err != nil || loaded {
+		t.Fatalf("Installed = %q, %v, %v; want unloaded", gotPath, loaded, err)
+	}
+	if !strings.HasSuffix(gotPath, label+".plist") {
+		t.Fatalf("Installed path = %q, want suffix %s.plist", gotPath, label)
 	}
 }

@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -35,16 +34,13 @@ func (e env) setMode(ctx context.Context, mode control.Mode, args []string) erro
 	}); err != nil {
 		return err
 	}
-	if wait && runtime.GOOS == "windows" {
+	if wait {
 		return e.lifecycle(ctx, string(mode), nil)
 	}
 	if err := e.layout.Ensure(); err != nil {
 		return err
 	}
-	if runtime.GOOS == "windows" {
-		return e.recordMode(ctx, mode)
-	}
-	return e.publishMode(ctx, mode, wait)
+	return e.recordMode(ctx, mode)
 }
 
 func (e env) publishMode(ctx context.Context, mode control.Mode, wait bool) error {

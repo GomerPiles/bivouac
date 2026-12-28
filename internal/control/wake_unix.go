@@ -42,6 +42,9 @@ func (f Files) Wake() (bool, error) {
 	return true, nil
 }
 
+// Locked distinguishes a live manager from an inaccessible lock.
+func (f Files) Locked() (bool, error) { return f.probeLock() }
+
 // Alive reports whether a daemon holds the state-directory lock. Unreadable
 // lock state is reported as alive: it is a status hint, never authority to
 // signal or stop anything.
