@@ -668,8 +668,10 @@ requests before enrollment. Sandbox disables shared caching for both guests.
    Transfer it privately. It shares GitHub App identifiers, runner group and
    routing labels. Each host gets unique set names, so workflows must target
    shared labels. Supply the App PEM separately. Never copy controller state.
-2. Extract the [Windows ZIP](../README.md#build) to a permanent local
-   directory on each new PC. Keep all companion files beside the CLI.
+2. Extract the [Windows ZIP](../README.md#build) to a private folder such as
+   `%LOCALAPPDATA%\bivouac-bin` on each PC. Keep all companion files beside the CLI.
+   Setup requires a private local home. If using `BIVOUAC_HOME`, choose a
+   dedicated directory inside your profile away from shared folders and links.
    Place the pool file there. From that directory in a
    normal PowerShell window run `.\bivouac.exe setup`. Add `--plan` for a
    read-only preview. Flags skip their matching questions.

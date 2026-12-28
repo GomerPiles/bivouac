@@ -23,6 +23,7 @@ CLI: `bivouac` (alias `biv`).
 
 For the experimental Windows x64 ZIP and checksum, run
 `go run ./tools/windows/package` from the repository root. Extract the ZIP
+into a private folder such as `%LOCALAPPDATA%\bivouac-bin`
 and run `.\bivouac.exe setup --plan` in a normal PowerShell window.
 [Windows setup](docs/operations.md#windows-host) shares one slot between
 Windows and Linux. The default Sandbox can reach the host and LAN.

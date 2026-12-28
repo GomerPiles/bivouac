@@ -95,8 +95,18 @@ func TestPublishCleansUpIncompleteArchive(t *testing.T) {
 	if err := publish(t.TempDir(), out, nil); err == nil {
 		t.Fatal("missing binaries accepted")
 	}
-	if _, err := os.Stat(filepath.Join(out, archive)); !os.IsNotExist(err) {
-		t.Fatal("failed build left a partial archive")
+	if entries, err := os.ReadDir(out); err != nil || len(entries) != 0 {
+		t.Fatal("failed build left temporary files")
+	}
+	checksum := filepath.Join(out, archive+".sha256")
+	if err := os.WriteFile(checksum, []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := publish(t.TempDir(), out, nil); !os.IsExist(err) {
+		t.Fatal("existing checksum did not prevent publication")
+	}
+	if data, err := os.ReadFile(checksum); err != nil || string(data) != "existing" {
+		t.Fatal("existing checksum was changed")
 	}
 }
 

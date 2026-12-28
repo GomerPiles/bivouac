@@ -51,6 +51,9 @@ func run(out, runtimeDir string) error {
 	if err := os.MkdirAll(out, 0o750); err != nil {
 		return err
 	}
+	if err := checkOutput(out); err != nil {
+		return err
+	}
 	stage, err := os.MkdirTemp(out, ".package-*")
 	if err != nil {
 		return err
@@ -126,25 +129,48 @@ const bundledCrosvmSHA256 = %q
 	return overlay, os.WriteFile(overlay, payload, 0o600)
 }
 
+func checkOutput(out string) error {
+	for _, file := range []string{archive, archive + ".sha256"} {
+		path := filepath.Join(out, file)
+		if _, err := os.Lstat(path); err == nil {
+			return &os.PathError{Op: "publish", Path: path, Err: os.ErrExist}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
 func publish(stage, out string, license []byte) error {
+	if err := checkOutput(out); err != nil {
+		return err
+	}
 	path := filepath.Join(out, archive)
-	const exclusive = os.O_WRONLY | os.O_CREATE | os.O_EXCL
-	f, err := os.OpenFile(path, exclusive, 0o600)
+	f, err := os.CreateTemp(out, ".archive-*")
 	if err != nil {
 		return err
 	}
+	defer func() { _ = os.Remove(f.Name()) }()
 	sum := sha256.New()
 	z := zip.NewWriter(io.MultiWriter(f, sum))
-	if err := errors.Join(contents(z, stage, license), z.Close(), f.Close()); err != nil {
-		return errors.Join(err, os.Remove(path))
+	if err := errors.Join(contents(z, stage, license), z.Close(), f.Sync(), f.Close()); err != nil {
+		return err
 	}
-	sidecar, err := os.OpenFile(path+".sha256", exclusive, 0o600)
+	sidecar, err := os.CreateTemp(out, ".checksum-*")
 	if err != nil {
-		return errors.Join(err, os.Remove(path))
+		return err
 	}
+	defer func() { _ = os.Remove(sidecar.Name()) }()
 	_, writeErr := fmt.Fprintf(sidecar, "%x  %s\n", sum.Sum(nil), archive)
-	if err := errors.Join(writeErr, sidecar.Close()); err != nil {
-		return errors.Join(err, os.Remove(path+".sha256"), os.Remove(path))
+	if err := errors.Join(writeErr, sidecar.Sync(), sidecar.Close()); err != nil {
+		return err
+	}
+	// Publish the complete ZIP last. Links never replace concurrent output.
+	if err := os.Link(sidecar.Name(), path+".sha256"); err != nil {
+		return err
+	}
+	if err := os.Link(f.Name(), path); err != nil {
+		return errors.Join(err, os.Remove(path+".sha256"))
 	}
 	return nil
 }
@@ -204,7 +230,8 @@ func contents(z *zip.Writer, stage string, license []byte) error {
 
 const firstUse = `Bivouac for Windows x64
 
-Extract the ZIP to a permanent local folder. Keep bivouac-vmhost.exe and
+Extract the ZIP to a private local folder such as
+%LOCALAPPDATA%\bivouac-bin. Keep bivouac-vmhost.exe and
 bivouac-linux-amd64 beside bivouac.exe. In a normal PowerShell window run
 
     .\bivouac.exe setup --plan
