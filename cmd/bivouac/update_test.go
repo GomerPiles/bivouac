@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -93,7 +94,11 @@ func TestUpdateCheckStatusAndHint(t *testing.T) {
 	if err := e.runUpdateCheck(context.Background(), src, "", &out); err != nil {
 		t.Fatalf("runUpdateCheck: %v", err)
 	}
-	if !strings.Contains(out.String(), "latest release:   v9.9.9 (compatible)") {
+	want := "latest release:   v9.9.9 (compatible)"
+	if platform := runtime.GOOS + "/" + runtime.GOARCH; platform != "darwin/arm64" && platform != "windows/amd64" {
+		want = "latest release:   v9.9.9 (breaking)"
+	}
+	if !strings.Contains(out.String(), want) {
 		t.Fatalf("unexpected status output:\n%s", out.String())
 	}
 
