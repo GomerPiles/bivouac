@@ -168,7 +168,7 @@ func (f *factory) recover(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if e.Name() == "builder.lock" {
+		if e.Name() == "builder.lock" || strings.HasPrefix(e.Name(), "rollback-") || strings.HasPrefix(e.Name(), "hold-") {
 			continue
 		}
 		if strings.HasPrefix(e.Name(), ".record-") {
@@ -273,10 +273,20 @@ func (f *factory) advisoryTargetMode(name string, replace, liveSwap, prepared bo
 		}
 		defer func() { _ = lock.Release() }()
 	}
-	_, err := f.replaceGuard(name, prepared)
-	return err
+	if _, err := f.replaceGuard(name, prepared); err != nil {
+		return err
+	}
+	if liveSwap {
+		if _, err := f.previousGuard(name, prepared); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 func (f *factory) recoverRecord(ctx context.Context, r factoryRecord) error {
+	if r.LiveSwap {
+		return f.recoverLiveRecord(ctx, r)
+	}
 	var daemonLock *control.Lock
 	if !r.Old.empty() {
 		// A crash during replacement may leave a retired baseline in staging. Hold
@@ -319,6 +329,74 @@ func (f *factory) recoverRecord(ctx context.Context, r factoryRecord) error {
 	return syncDir(f.dir)
 }
 
+// recoverLiveRecord completes or cleans up an interrupted blue/green swap
+// using the three journaled identities (New, Old, Prev) under LockBaseline(true),
+// ensuring either the original generation stays intact or the completed swap
+// retains Old at .previous-<target>.
+func (f *factory) recoverLiveRecord(ctx context.Context, r factoryRecord) error {
+	unlock, err := f.store.LockBaseline(true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := f.removeVM(ctx, r.GateDir, r.Gate, true); err != nil {
+		return err
+	}
+	targetID, err := identityOrAbsent(f.store.Dir(r.Target))
+	if err != nil {
+		return err
+	}
+	prevID, err := identityOrAbsent(f.store.Dir(previousName(r.Target)))
+	if err != nil {
+		return err
+	}
+	buildID, err := identityOrAbsent(f.store.Dir(r.BuildDir))
+	if err != nil {
+		return err
+	}
+	prepared := r.Source != ""
+	switch {
+	case targetID == r.Old && prevID == r.Prev:
+		// Crashed before first rename: original target and rollback are intact.
+		if !buildID.empty() {
+			if err := f.removeVM(ctx, r.BuildDir, r.New, true); err != nil {
+				return err
+			}
+		}
+	case targetID == r.New && buildID == r.Old && prevID == r.Prev:
+		// Crashed after first swap, before rotating Old into .previous-<target>.
+		if err := f.rotatePrevious(r.BuildDir, r.Target, r.Old, r.Prev, prepared); err != nil {
+			return err
+		}
+		if !r.Prev.empty() {
+			if err := f.removeVM(ctx, r.BuildDir, r.Prev, false); err != nil {
+				return err
+			}
+		}
+		_ = f.clearRollbackHold(r.Target)
+	case targetID == r.New && prevID == r.Old:
+		// Crashed after rotating Old into .previous-<target>.
+		if err := f.writeRollbackRecord(r.Target, r.Old, prepared); err != nil {
+			return err
+		}
+		if !buildID.empty() {
+			if r.Prev.empty() || buildID != r.Prev {
+				return errors.New("live swap recovery found unexpected staging identity; retained")
+			}
+			if err := f.removeVM(ctx, r.BuildDir, r.Prev, false); err != nil {
+				return err
+			}
+		}
+		_ = f.clearRollbackHold(r.Target)
+	default:
+		return errors.New("live swap publication identities are ambiguous; retained for inspection")
+	}
+	if err := os.Remove(filepath.Join(f.dir, r.ID+".json")); err != nil {
+		return err
+	}
+	return syncDir(f.dir)
+}
+
 // replaceGuard admits replacing only a target the same kind of factory run
 // produced: a recipe build or a macOS preparation. Imported baselines stay.
 func (f *factory) replaceGuard(name string, prepared bool) (identity, error) {
@@ -350,13 +428,16 @@ func (f *factory) publish(r *factoryRecord, replace bool) error {
 
 // publishMode supports both daemon-stopped replacement and zero-downtime
 // live blue/green replacement (serialized with vm.Store.Clone via LockBaseline,
-// retaining the swapped-out generation at .previous-<target> for rollback).
+// preflighting both target and .previous-<target>, journaling all three
+// identities before either rename, and retaining Old at .previous-<target>).
 func (f *factory) publishMode(r *factoryRecord, replace, liveSwap bool) error {
 	r.New = r.Build
 	r.Phase = "publish"
+	r.LiveSwap = liveSwap
 	var daemonLock *control.Lock
 	var unlockBaseline func()
 	var err error
+	prepared := r.Source != ""
 	if replace {
 		if liveSwap {
 			unlockBaseline, err = f.store.LockBaseline(true)
@@ -364,16 +445,27 @@ func (f *factory) publishMode(r *factoryRecord, replace, liveSwap bool) error {
 				return fmt.Errorf("lock baseline for live swap: %w", err)
 			}
 			defer unlockBaseline()
+			// Preflight BOTH target and .previous-<target> before writing swap intent
+			// or performing either rename so unrecognized rollback state never blocks
+			// mid-transaction or gets deleted.
+			r.Old, err = f.replaceGuard(r.Target, prepared)
+			if err != nil {
+				return err
+			}
+			r.Prev, err = f.previousGuard(r.Target, prepared)
+			if err != nil {
+				return err
+			}
 		} else {
 			daemonLock, err = f.daemon.Acquire()
 			if err != nil {
 				return errors.New("--replace requires this home's daemon to be stopped")
 			}
 			defer func() { _ = daemonLock.Release() }()
-		}
-		r.Old, err = f.replaceGuard(r.Target, r.Source != "")
-		if err != nil {
-			return err
+			r.Old, err = f.replaceGuard(r.Target, prepared)
+			if err != nil {
+				return err
+			}
 		}
 		r.Phase = "swap"
 	}
@@ -390,17 +482,34 @@ func (f *factory) publishMode(r *factoryRecord, replace, liveSwap bool) error {
 	if err := syncDir(string(f.store)); err != nil {
 		return err
 	}
-	r.Phase = "published"
-	if err := writeRecord(f.dir, *r); err != nil {
-		return err
-	}
-	if replace {
-		if liveSwap {
-			if err := f.retainPrevious(r.BuildDir, r.Target, r.Old); err != nil {
+	if replace && liveSwap {
+		r.Phase = "rotate"
+		if err := writeRecord(f.dir, *r); err != nil {
+			return err
+		}
+		if err := f.rotatePrevious(r.BuildDir, r.Target, r.Old, r.Prev, prepared); err != nil {
+			return err
+		}
+		r.Phase = "published"
+		if err := writeRecord(f.dir, *r); err != nil {
+			return err
+		}
+		if !r.Prev.empty() {
+			if err := f.removeVM(context.Background(), r.BuildDir, r.Prev, false); err != nil {
 				return err
 			}
-		} else if err := f.removeVM(context.Background(), r.BuildDir, r.Old, false); err != nil {
+		}
+		_ = f.clearRollbackHold(r.Target)
+	} else {
+		r.Phase = "published"
+		if err := writeRecord(f.dir, *r); err != nil {
 			return err
+		}
+		if replace {
+			if err := f.removeVM(context.Background(), r.BuildDir, r.Old, false); err != nil {
+				return err
+			}
+			_ = f.clearRollbackHold(r.Target)
 		}
 	}
 	if err := os.Remove(filepath.Join(f.dir, r.ID+".json")); err != nil {
@@ -411,32 +520,32 @@ func (f *factory) publishMode(r *factoryRecord, replace, liveSwap bool) error {
 
 func previousName(target string) string { return ".previous-" + target }
 
-// retainPrevious moves the swapped-out old baseline at buildDir into
-// .previous-<target>, replacing any older rollback generation atomically.
-func (f *factory) retainPrevious(buildDir, target string, oldID identity) error {
+// rotatePrevious moves the swapped-out old baseline at buildDir into
+// .previous-<target> and persists rollback-<target>.json with oldID.
+func (f *factory) rotatePrevious(buildDir, target string, oldID, prevID identity, prepared bool) error {
 	src := f.store.Dir(buildDir)
 	got, err := fileIdentity(src)
 	if err != nil || got != oldID {
 		return errors.New("swapped baseline identity changed before backup")
 	}
 	prevPath := f.store.Dir(previousName(target))
-	prevID, err := identityOrAbsent(prevPath)
-	if err != nil {
-		return err
+	curPrev, err := identityOrAbsent(prevPath)
+	if err != nil || curPrev != prevID {
+		return errors.New("rollback slot changed during live swap; retained for inspection")
 	}
 	if prevID.empty() {
 		if err := unix.RenamexNp(src, prevPath, unix.RENAME_EXCL); err != nil {
 			return err
 		}
-		return syncDir(string(f.store))
-	}
-	if err := unix.RenamexNp(src, prevPath, unix.RENAME_SWAP); err != nil {
-		return err
+	} else {
+		if err := unix.RenamexNp(src, prevPath, unix.RENAME_SWAP); err != nil {
+			return err
+		}
 	}
 	if err := syncDir(string(f.store)); err != nil {
 		return err
 	}
-	return f.removeVM(context.Background(), buildDir, prevID, false)
+	return f.writeRollbackRecord(target, oldID, prepared)
 }
 
 // Cleanup recovers interrupted factory work now instead of before the next

@@ -66,6 +66,11 @@ func (h Store) Clone(baseline, name string, opts CloneOptions) error {
 	if pid, err := Holder(src); err != nil || pid != 0 {
 		return fmt.Errorf("baseline %q is running", baseline)
 	}
+	if opts.Validate != nil {
+		if err := opts.Validate(m); err != nil {
+			return err
+		}
+	}
 	if opts.CPU > 0 {
 		if opts.CPU < m.CPUMin {
 			return fmt.Errorf("baseline %q needs at least %d CPUs", baseline, m.CPUMin)

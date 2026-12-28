@@ -130,6 +130,7 @@ type Manager struct {
 	presenceEval       presence.Evaluation      // owned by the control loop
 	presenceHasEval    bool                     // owned by the control loop
 	presenceStatus     *control.PresenceStatus  // guarded by mu
+	refreshCancel      context.CancelFunc       // guarded by mu; cancels an in-flight opt-in image auto-refresh
 }
 
 type admission struct {
@@ -412,9 +413,13 @@ func (m *Manager) apply(ctx context.Context, mode control.Mode) bool {
 	// Keep the session open in drain and stop. Local execution capacity is
 	// zero in those modes; assigned jobs wait for on. Only off closes it.
 	m.observeMode(mode)
-	if on := mode == control.ModeOn; m.accepting.Swap(on) != on && on {
-		// Assignments kept queued through drain or stop may launch now.
-		m.wakePollers()
+	if on := mode == control.ModeOn; m.accepting.Swap(on) != on {
+		if on {
+			// Assignments kept queued through drain or stop may launch now.
+			m.wakePollers()
+		} else {
+			m.cancelImageRefresh()
+		}
 	}
 	idlePhase := "idle"
 	if presencePaused {
@@ -805,6 +810,7 @@ func (m *Manager) launch(ctx context.Context, providerName string, scaleSetID in
 func (m *Manager) launchGuest(ctx context.Context, providerName string, scaleSetID int, sweep, probe bool) (*state.Instance, error) {
 	m.admissionMu.Lock()
 	defer m.admissionMu.Unlock()
+	m.cancelImageRefresh()
 	if !m.runtimeActive(providerName) {
 		return nil, fmt.Errorf("no capacity for provider %s: host runtime is inactive", providerName)
 	}

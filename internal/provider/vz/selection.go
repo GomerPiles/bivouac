@@ -153,19 +153,36 @@ func CheckLinuxBaseline(store, name, helper, provider string) (vm.Manifest, erro
 	if err != nil {
 		return m, err
 	}
+	if err := validateLinuxManifest(m, name, helper, provider); err != nil {
+		return m, err
+	}
+	return CheckBaseline(store, name, "linux")
+}
+
+func validateLinuxManifest(m vm.Manifest, name, helper, provider string) error {
 	if b := m.Build; b != nil {
 		r, recipeErr := vzrecipe.Lookup(b.Recipe)
 		stale := recipeErr != nil || !slices.Contains(r.Source.URLs, b.SourceURL) || b.SourceSHA256 != r.Source.SHA256 || !slices.Contains(r.Runner.URLs, b.RunnerURL) || b.RunnerSHA256 != r.Runner.SHA256 || m.Guest.AgentVersion != guestagent.Version || m.Guest.RunnerDir != "/opt/actions-runner" || !m.Guest.Sudo || m.Boot == nil
 		if stale {
-			return m, fmt.Errorf("baseline build is stale; run `%s`", BaselineBuildCommand(name, provider, true))
+			return fmt.Errorf("baseline build is stale; run `%s`", BaselineBuildCommand(name, provider, true))
 		}
 		hash, err := linuxguest.HelperSHA256(helper)
 		if err != nil {
-			return m, err
+			return err
 		}
 		if hash != b.HelperSHA256 {
-			return m, fmt.Errorf("built for another helper; run `%s`", BaselineBuildCommand(name, provider, true))
+			return fmt.Errorf("built for another helper; run `%s`", BaselineBuildCommand(name, provider, true))
 		}
 	}
-	return CheckBaseline(store, name, "linux")
+	return validateBaselineManifest(m, name, "linux")
+}
+
+func validateBaselineManifest(m vm.Manifest, name, wantOS string) error {
+	if m.OS != wantOS {
+		return fmt.Errorf("baseline %q is %s, want %s", name, m.OS, wantOS)
+	}
+	if m.Guest.AgentVersion != guestagent.Version {
+		return fmt.Errorf("baseline %q has guest agent protocol %d, this bivouac needs %d; install the matching agent and import it again", name, m.Guest.AgentVersion, guestagent.Version)
+	}
+	return nil
 }

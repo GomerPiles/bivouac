@@ -106,3 +106,31 @@ func TestPrintVZImageStatusReportsAgeAndRollback(t *testing.T) {
 		t.Fatalf("unexpected image status output:\n%s", out.String())
 	}
 }
+
+func TestLinuxRefreshPreservesDiskSize(t *testing.T) {
+	vms := t.TempDir()
+	baseDir := filepath.Join(vms, "linux-32")
+	if err := os.MkdirAll(baseDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m, err := vm.NewLinuxManifest(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Build = &vm.Build{
+		Recipe:       "ubuntu-24.04-arm64-vz-runner",
+		SourceURL:    "https://cloud-images.ubuntu.com/example.img",
+		SourceSHA256: strings.Repeat("a", 64),
+		RunnerURL:    "https://github.com/actions/runner/releases/download/v2.0.0/r.tar.gz",
+		RunnerSHA256: strings.Repeat("b", 64),
+		HelperSHA256: strings.Repeat("c", 64),
+		HostSHA256:   strings.Repeat("d", 64),
+		DiskBytes:    32 << 30,
+	}
+	if err := vm.WriteManifest(baseDir, m); err != nil {
+		t.Fatal(err)
+	}
+	if got := linuxRefreshDiskGB(vms, "linux-32"); got != 32 {
+		t.Fatalf("expected preserved disk size 32 GiB, got %d", got)
+	}
+}

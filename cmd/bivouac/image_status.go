@@ -13,6 +13,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/provider/vz"
 	"github.com/GomerPiles/bivouac/internal/vm"
 	"github.com/GomerPiles/bivouac/internal/vzbuild"
+	"github.com/GomerPiles/bivouac/internal/vzrecipe"
 )
 
 func baselineBuiltAt(m vm.Manifest) time.Time {
@@ -43,12 +44,23 @@ func baselineAgeState(m vm.Manifest, maxAge time.Duration, now time.Time) (aged 
 	return false, ageDesc
 }
 
+func linuxRefreshDiskGB(store, baseline string) int {
+	m, err := vm.ReadManifest(vm.Store(store).Dir(baseline))
+	if err != nil || m.Build == nil || m.Build.DiskBytes <= 0 {
+		return 0
+	}
+	return int(m.Build.DiskBytes / vzrecipe.GiB)
+}
+
 func (e env) imageNeedsRefresh(cfg *config.Config, name string) (bool, string) {
 	p, ok := cfg.Providers[name]
 	if !ok || p.Type != "vz" || p.VZ == nil || p.ImageOS() != "linux" || !p.Image.AutoRefresh {
 		return false, ""
 	}
 	store := e.layout.VMs
+	if vzbuild.RollbackHeld(store, p.VZ.Baseline) {
+		return false, ""
+	}
 	m, err := vm.ReadManifest(vm.Store(store).Dir(p.VZ.Baseline))
 	if err != nil || m.Build == nil {
 		return false, ""
@@ -81,6 +93,7 @@ func (e env) autoRefreshImage(ctx context.Context, cfg *config.Config, name stri
 		Layout:   e.layout,
 		Name:     p.VZ.Baseline,
 		Helper:   helper,
+		DiskGB:   linuxRefreshDiskGB(e.layout.VMs, p.VZ.Baseline),
 		LiveSwap: true,
 		Network:  p.VZ.Network,
 		Profile:  p.Image.Options(),
@@ -156,7 +169,11 @@ func (e env) printVZImageStatus(out io.Writer, name string, p config.Provider, n
 		_, _ = fmt.Fprintf(out, "  drift:        %s\n", n)
 	}
 	if p.Image.AutoRefresh {
-		_, _ = fmt.Fprintf(out, "  auto_refresh: enabled (every %s, idle blue/green)\n", p.Image.EffectiveRefreshInterval())
+		if vzbuild.RollbackHeld(store, baseline) {
+			_, _ = fmt.Fprintf(out, "  auto_refresh: paused (held after rollback; run `bivouac image refresh --provider %s` to resume)\n", name)
+		} else {
+			_, _ = fmt.Fprintf(out, "  auto_refresh: enabled (every %s, idle blue/green)\n", p.Image.EffectiveRefreshInterval())
+		}
 	}
 	if prevM, ok := vzbuild.PreviousBaseline(store, baseline); ok {
 		_, prevAge := baselineAgeState(prevM, 0, now)
@@ -202,6 +219,7 @@ func (e env) imageRefresh(ctx context.Context, args []string, out io.Writer) err
 		switch p.ImageOS() {
 		case "linux":
 			f.linux.Helper, f.linux.Network, f.linux.Profile = p.VZ.Helper, p.VZ.Network, p.Image.Options()
+			f.linux.DiskGB = linuxRefreshDiskGB(e.layout.VMs, p.VZ.Baseline)
 			return e.linuxImage(ctx, f, p.VZ.Baseline, p.VZ.Baseline, out)
 		case "darwin":
 			return e.macOSImage(ctx, f, p, p.VZ.Baseline, out)

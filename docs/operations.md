@@ -199,17 +199,20 @@ image profile's groups (`updates`, `snap`, `telemetry`, `indexing`,
 `firmware`, `maintenance`, `hardware`) take `keep` and
 `disable_services`/`enable_services` (`system/<unit>`).
 
-After changing the helper or profile, or to refresh Ubuntu security packages,
-run `bivouac image refresh --provider linux` for a zero-downtime blue/green
-rebuild (or stop the daemon and run `bivouac image build --replace`). Only a
-factory-built or prepared baseline is replaced; imported baselines stay
-untouched. Blue/green refreshes retain the previous generation so
-`bivouac image rollback --provider linux` restores it offline. Inspect baseline
-age, drift and rollback availability with `bivouac image status`. To schedule
-unattended idle refreshes on Linux `vz` providers, set `auto_refresh = true`
-(and optionally `refresh_interval = "336h"`, `max_age = "720h"`) under
-`[providers.<name>.image]`. Every build first recovers recorded
-factory staging; a failed build names its preserved
+After changing the helper, recipe, or profile, or to reinstall the provisioned
+packages against current Ubuntu package indexes, run
+`bivouac image refresh --provider linux` for a zero-downtime blue/green
+rebuild (or stop the daemon and run `bivouac image build --replace`). Base OS
+image updates advance when the pinned cloud image in `internal/vzrecipe` is
+updated or `--image FILE` is supplied. Only a factory-built or prepared
+baseline is replaced; imported baselines stay untouched. Blue/green refreshes
+retain the previous generation so `bivouac image rollback --provider linux`
+restores it offline (and pauses `auto_refresh` until the next explicit refresh).
+Inspect baseline age, drift and rollback availability with `bivouac image status`.
+To schedule unattended idle refreshes on Linux `vz` providers, set
+`auto_refresh = true` (and optionally `refresh_interval = "336h"`,
+`max_age = "720h"`) under `[providers.<name>.image]`. Every build first recovers
+recorded factory staging; a failed build names its preserved
 `factory-<id>-provision.log` or `-gate.log`. Configure:
 
 ```toml

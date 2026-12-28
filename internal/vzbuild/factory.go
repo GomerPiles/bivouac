@@ -34,10 +34,12 @@ type factoryRecord struct {
 	BuildDir string   `json:"build_dir"`
 	GateDir  string   `json:"gate_dir"`
 	Phase    string   `json:"phase"`
+	LiveSwap bool     `json:"live_swap,omitempty"`
 	Build    identity `json:"build_identity"`
 	Gate     identity `json:"gate_identity"`
 	Old      identity `json:"old_identity"`
 	New      identity `json:"new_identity"`
+	Prev     identity `json:"prev_identity,omitempty"`
 }
 
 func validID(id string) bool {
@@ -69,14 +71,14 @@ func (r factoryRecord) validate() error {
 		return errors.New("unrecognized factory recipe")
 	}
 	switch r.Phase {
-	case "staging", "provisioning", "prepared", "gate", "publish", "swap", "published":
+	case "staging", "provisioning", "prepared", "gate", "publish", "swap", "rotate", "published":
 	default:
 		return errors.New("unrecognized factory phase")
 	}
-	if (r.Phase == "publish" || r.Phase == "swap" || r.Phase == "published") && (r.New.empty() || r.New != r.Build) {
+	if (r.Phase == "publish" || r.Phase == "swap" || r.Phase == "rotate" || r.Phase == "published") && (r.New.empty() || r.New != r.Build) {
 		return errors.New("invalid factory publication identity")
 	}
-	if r.Phase == "swap" && r.Old.empty() {
+	if (r.Phase == "swap" || r.Phase == "rotate") && r.Old.empty() {
 		return errors.New("invalid factory replacement intent")
 	}
 	return nil
