@@ -85,6 +85,7 @@ func (e env) run(ctx context.Context, args []string) error {
 	if err != nil {
 		return fail(err)
 	}
+	defer clear(auth.PrivateKeyPEM)
 	gh, jit, err := clientsFor(cfg, auth)
 	if err != nil {
 		return fail(err)
@@ -94,7 +95,7 @@ func (e env) run(ctx context.Context, args []string) error {
 	if len(stores) > 0 {
 		source, err = runnerSource(cfg, auth, jit)
 		if err != nil {
-			log.Warn("runner retirement checks unavailable")
+			log.Warn("runner retirement checks unavailable", "error", err)
 		}
 	}
 	providers, err := buildProviders(ctx, cfg, store, e.layout.VMs, log)

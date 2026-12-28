@@ -19,7 +19,7 @@ type Archive struct {
 
 type archiveKey struct{}
 
-// WithArchive binds one selection to guest creation through readiness.
+// WithArchive binds one selection from guest creation through listener startup.
 func WithArchive(ctx context.Context, a Archive) context.Context {
 	return context.WithValue(ctx, archiveKey{}, a)
 }
@@ -30,6 +30,13 @@ func FromContext(ctx context.Context) (Archive, bool) {
 }
 
 type invalidArchive struct{ error }
+
+// IncompatibleHelper requires an operator to refresh the prepared Linux guest.
+type IncompatibleHelper struct{}
+
+func (IncompatibleHelper) Error() string {
+	return "Linux guest helper cannot install runners. Update the helper and rebuild the prepared image if required, then run bivouac runner update"
+}
 
 func (e invalidArchive) Unwrap() error { return e.error }
 

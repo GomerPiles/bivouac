@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/GomerPiles/bivouac/internal/config"
+	"github.com/GomerPiles/bivouac/internal/control"
 	"github.com/GomerPiles/bivouac/internal/github"
 	"github.com/GomerPiles/bivouac/internal/runner"
 )
@@ -18,7 +19,7 @@ import (
 const runnerHelp = `usage: bivouac runner <command> [--provider NAME]
 
   status       show local runner versions and update health
-  update       check for updates, respecting any version pin
+  update       request a check from the active manager or check locally
   pin VERSION  select a specific stable version, for example 2.339.1
   unpin        resume automatic updates and check for a stable release
   rollback     pin the previous verified local version
@@ -138,14 +139,21 @@ func (e env) runnerCmd(ctx context.Context, args []string, out io.Writer) error 
 	}
 	cmd := args[0]
 	var source runner.Source
-	if cmd != "status" && cmd != "rollback" {
+	mode, _ := e.files.ReadMode()
+	queue := cmd == "update" && mode == control.ModeOn && e.files.Alive()
+	if !queue && cmd != "status" && cmd != "rollback" {
 		auth, err := githubAuth(ctx, cfg)
 		if err == nil {
+			defer clear(auth.PrivateKeyPEM)
 			source, err = runnerSource(cfg, auth, nil)
 		}
 		if err != nil {
-			_, _ = fmt.Fprintln(out, "Could not load the GitHub App credential. Runner retirement checks are unavailable.")
+			return errors.New("cannot check runner eligibility. Unlock the credential store or run bivouac runner update with the manager on")
 		}
+	}
+	if cmd != "status" {
+		source = source.Cycle()
+		defer func() { _, _ = e.files.Wake() }()
 	}
 	var failures []error
 	for _, n := range cfg.ProviderNames() {
@@ -160,7 +168,13 @@ func (e env) runnerCmd(ctx context.Context, args []string, out io.Writer) error 
 		switch cmd {
 		case "rollback":
 			opErr = store.Rollback()
-		case "update", "pin", "unpin":
+		case "update":
+			if queue {
+				opErr = store.RequestUpdate()
+			} else {
+				opErr = store.CheckNow(ctx, source)
+			}
+		case "pin", "unpin":
 			opErr = store.Refresh(ctx, source, pin)
 		}
 		if opErr != nil {

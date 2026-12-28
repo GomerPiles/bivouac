@@ -6,27 +6,37 @@ import (
 	"time"
 
 	"github.com/GomerPiles/bivouac/internal/config"
+	"github.com/GomerPiles/bivouac/internal/runner"
 )
 
 // Runs with the manager lifetime. Downloads never take the admission lock.
 func (m *Manager) refreshRunners(ctx context.Context) {
 	next := map[string]time.Time{}
+	var throttle time.Time
 	for {
+		source := m.o.RunnerSource.Cycle()
+		// #nosec G404 -- spread hosts while keeping local metadata checks together.
+		cycle := time.Now().Add(rand.N(10 * time.Minute))
 		for _, name := range m.o.Config.ProviderNames() {
 			store := m.o.Runners[name]
-			if store == nil || !m.accepting.Load() || ctx.Err() != nil || time.Now().Before(next[name]) {
+			if store == nil || !m.accepting.Load() || ctx.Err() != nil || time.Now().Before(throttle) || (time.Now().Before(next[name]) && !store.UpdateRequested()) {
 				continue
 			}
 			interval := 6 * time.Hour
-			if err := store.Refresh(ctx, m.o.RunnerSource, ""); err != nil {
+			if err := store.Refresh(ctx, source, ""); err != nil {
 				if ctx.Err() != nil {
 					return
 				}
 				interval = 30 * time.Minute
+				throttle = runner.RetryAfter(err)
 				m.o.Log.Warn("runner update failed", "provider", name, "error", err)
+			} else if store.ScheduleUnavailable() {
+				interval = 30 * time.Minute
 			}
-			// #nosec G404 -- jitter spreads public API requests across hosts.
-			next[name] = time.Now().Add(interval + rand.N(10*time.Minute))
+			next[name] = cycle.Add(interval)
+			if !throttle.IsZero() {
+				next[name] = throttle
+			}
 			m.collectRunners(name)
 			m.notify()
 		}
@@ -39,12 +49,15 @@ func (m *Manager) refreshRunners(ctx context.Context) {
 func (m *Manager) collectRunners(name string) {
 	m.admissionMu.Lock()
 	defer m.admissionMu.Unlock()
-	for _, inst := range m.o.Store.List() {
-		if inst.Provider == name {
-			return
+	var inUse []string
+	m.mu.Lock()
+	for _, r := range m.runs {
+		if r.inst.Provider == name && r.archiveSHA256 != "" {
+			inUse = append(inUse, r.archiveSHA256)
 		}
 	}
-	if err := m.o.Runners[name].Collect(); err != nil {
+	m.mu.Unlock()
+	if err := m.o.Runners[name].Collect(inUse...); err != nil {
 		m.o.Log.Warn("runner archive cleanup failed", "provider", name, "error", err)
 	}
 }

@@ -175,7 +175,10 @@ Each GitHub.com provider keeps its own current, previous and pending archives
 outside the job cache. The manager checks official stable release metadata,
 size and SHA-256 on the host. Only retirement queries use App credentials.
 An unavailable schedule preserves known registration and execution cutoffs.
-Either cutoff stops new admissions for the affected version.
+Either cutoff stops new admissions for the affected version. Automatic
+discovery can advance to the latest stable release during a schedule outage.
+Explicit pins require a successful live schedule check. Offline rollback
+requires a cached successful check, including an explicit pair of null dates.
 
 A validation guest reserves normal capacity and follows the usual ownership,
 readiness and cleanup rules. It never registers, counts toward GitHub demand

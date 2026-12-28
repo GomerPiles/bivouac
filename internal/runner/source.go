@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -20,6 +21,46 @@ type Source struct {
 		RunnerSchedule(context.Context, string) (time.Time, time.Time, error)
 	}
 	transport http.RoundTripper
+	latest    *latestRelease
+}
+
+type latestRelease struct {
+	body   []byte
+	err    error
+	loaded bool
+}
+
+// Cycle shares one latest-release response across a sequential provider scan.
+func (s Source) Cycle() Source {
+	s.latest = &latestRelease{}
+	return s
+}
+
+type throttled struct{ until time.Time }
+
+func (e throttled) Error() string {
+	return "GitHub runner release requests throttled until " + e.until.UTC().Format(time.RFC3339)
+}
+
+func RetryAfter(err error) time.Time {
+	var limit throttled
+	if errors.As(err, &limit) {
+		return limit.until
+	}
+	return time.Time{}
+}
+
+func retryAt(h http.Header, now time.Time) time.Time {
+	if n, err := strconv.ParseUint(h.Get("Retry-After"), 10, 32); err == nil && n > 0 {
+		return now.Add(time.Duration(n) * time.Second)
+	}
+	if date, err := http.ParseTime(h.Get("Retry-After")); err == nil && date.After(now) {
+		return date
+	}
+	if n, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil && n > now.Unix() {
+		return time.Unix(n, 0)
+	}
+	return now.Add(6 * time.Hour)
 }
 
 func ValidTarget(t Target) bool {
@@ -85,6 +126,9 @@ func (s Source) get(ctx context.Context, endpoint string, metadata bool) (*http.
 	}
 	if resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden {
+			return nil, throttled{retryAt(resp.Header, time.Now())}
+		}
 		return nil, fmt.Errorf("GitHub runner release returned HTTP %d", resp.StatusCode)
 	}
 	return resp, nil
@@ -94,21 +138,39 @@ func validAsset(size int64, digest string) bool {
 	return size > 0 && size <= 512<<20 && len(digest) == sha256.Size*2 && strings.Trim(digest, "0123456789abcdef") == ""
 }
 
+func (s Source) metadata(ctx context.Context, version string) (body []byte, err error) {
+	path := "latest"
+	if version != "" {
+		path = "tags/v" + version
+	} else if c := s.latest; c != nil {
+		if c.loaded {
+			return c.body, c.err
+		}
+		defer func() { c.body, c.err, c.loaded = body, err, true }()
+	}
+	resp, err := s.get(ctx, "https://api.github.com/repos/actions/runner/releases/"+path, true)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	const limit = 2 << 20
+	body, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(body) > limit {
+		return nil, errors.New("invalid Actions runner release response")
+	}
+	return body, nil
+}
+
 // Resolve selects the exact official asset. An empty version follows the
 // stable release selected by actions/runner.
 func (s Source) Resolve(ctx context.Context, t Target, version string) (Archive, error) {
 	if !ValidTarget(t) || (version != "" && !ValidVersion(version)) {
 		return Archive{}, errors.New("invalid runner target or version")
 	}
-	path := "latest"
-	if version != "" {
-		path = "tags/v" + version
-	}
-	resp, err := s.get(ctx, "https://api.github.com/repos/actions/runner/releases/"+path, true)
+	b, err := s.metadata(ctx, version)
 	if err != nil {
 		return Archive{}, err
 	}
-	defer func() { _ = resp.Body.Close() }()
 	var release struct {
 		Tag               string `json:"tag_name"`
 		Draft, Prerelease bool
@@ -118,9 +180,7 @@ func (s Source) Resolve(ctx context.Context, t Target, version string) (Archive,
 			URL                 string `json:"browser_download_url"`
 		}
 	}
-	const limit = 2 << 20
-	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || len(b) > limit || json.Unmarshal(b, &release) != nil {
+	if json.Unmarshal(b, &release) != nil {
 		return Archive{}, errors.New("invalid Actions runner release response")
 	}
 	v, ok := strings.CutPrefix(release.Tag, "v")

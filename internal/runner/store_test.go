@@ -171,6 +171,105 @@ func TestRunnerRetirementAndFailedDownload(t *testing.T) {
 	}
 }
 
+func TestFailedPinPreservesSelectionAndHealth(t *testing.T) {
+	s := &Store{Dir: t.TempDir(), Target: "win-x64"}
+	r := &releases{version: "2.1.0", cutoff: map[string]time.Time{"2.0.0": time.Now().Add(-time.Hour)}}
+	if err := s.Refresh(t.Context(), r.source(), ""); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.read()
+	if err != nil || !before.Pending.ScheduleKnown {
+		t.Fatal("null dates are a checked schedule", err)
+	}
+	for _, kind := range []string{"retired", "missing", "unavailable", "download"} {
+		target := "2.0.1"
+		if kind == "retired" {
+			target = "2.0.0"
+		}
+		r.missingSchedule, r.broken = kind == "unavailable", kind == "download"
+		source := r.source()
+		if kind == "missing" {
+			source.Retirement = nil
+		}
+		if err := s.Refresh(t.Context(), source, target); err == nil {
+			t.Fatal("pin accepted", kind)
+		}
+		if after, err := s.read(); err != nil || before != after {
+			t.Fatal("rejected pin changed store", kind, err)
+		}
+	}
+}
+
+func TestRunnerRepairAndHelperPause(t *testing.T) {
+	s := &Store{Dir: t.TempDir(), Target: "win-x64"}
+	r := &releases{version: "2.1.0"}
+	refresh := func() Archive {
+		t.Helper()
+		if err := s.Refresh(t.Context(), r.source(), ""); err != nil {
+			t.Fatal(err)
+		}
+		a, err := s.Candidate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	a := refresh()
+	if err := os.Remove(a.Path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Candidate(); err == nil {
+		t.Fatal("missing candidate allowed")
+	}
+	if err := s.Validated(a, Invalid(errors.New("damaged"))); err != nil {
+		t.Fatal(err)
+	}
+	if refresh() != a {
+		t.Fatal("repair did not retry")
+	}
+	if err := s.Validated(a, fmt.Errorf("readiness: %w", IncompatibleHelper{})); err != nil {
+		t.Fatal(err)
+	}
+	if refresh().Version != "" {
+		t.Fatal("retry loop on old helper")
+	}
+	if status, warn, err := s.Health(); err != nil || !warn || !strings.Contains(status, "helper") {
+		t.Fatal(status, warn, err)
+	}
+	if err := s.RequestUpdate(); err != nil || !s.UpdateRequested() {
+		t.Fatal(err)
+	}
+	if refresh() != a || s.UpdateRequested() {
+		t.Fatal("manual retry lost")
+	}
+}
+
+func TestCollectKeepsLiveArchiveAndRecentDownloads(t *testing.T) {
+	s := &Store{Dir: t.TempDir(), Target: "win-x64"}
+	digest := strings.Repeat("a", 64)
+	live, old, recent := s.path(digest), filepath.Join(s.Dir, ".download-123"), filepath.Join(s.Dir, ".download-456")
+	for _, file := range []string{live, old, recent} {
+		if err := os.WriteFile(file, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(old, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Collect(digest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatal("stale download retained")
+	}
+	for _, file := range []string{live, recent} {
+		if _, err := os.Stat(file); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestReuseSetupArchive(t *testing.T) {
 	root := t.TempDir()
 	s := &Store{Dir: filepath.Join(root, "versions"), Target: "win-x64"}

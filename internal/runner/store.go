@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,6 +26,7 @@ type Store struct {
 
 type release struct {
 	Archive
+	ScheduleKnown bool      `json:"schedule_known,omitempty"`
 	RegisterUntil time.Time `json:"register_until,omitzero"`
 	RunUntil      time.Time `json:"run_until,omitzero"`
 }
@@ -35,6 +37,8 @@ func (r release) expired(now time.Time) bool {
 }
 
 type manifest struct {
+	NeedsHelper    bool      `json:"needs_helper,omitempty"`
+	Requested      time.Time `json:"requested,omitzero"`
 	Current        release   `json:"current,omitzero"`
 	Previous       release   `json:"previous,omitzero"`
 	Pending        release   `json:"pending,omitzero"`
@@ -84,7 +88,7 @@ func (s *Store) edit(change func(*manifest) error) error {
 	}
 	lock, err := (control.Files{Dir: s.Dir}).Acquire()
 	if err != nil {
-		return err
+		return fmt.Errorf("lock runner version store: %w", err)
 	}
 	defer func() { _ = lock.Release() }()
 	m, err := s.read()
@@ -155,12 +159,56 @@ func (s *Store) Seed(a Archive) error {
 		if *m != (manifest{}) {
 			return errors.New("runner versions already configured")
 		}
-		if err := os.Link(a.Path, s.path(a.SHA256)); err != nil {
-			return err
+		dest := s.path(a.SHA256)
+		if err := os.Link(a.Path, dest); err != nil {
+			if err := copySeed(a, dest); err != nil {
+				return err
+			}
 		}
 		m.Current = release{Archive: a}
 		return nil
 	})
+}
+
+func copySeed(a Archive, dest string) error {
+	path := a.Path
+	a.Path = dest
+	if verified(a) {
+		return nil
+	}
+	in, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	out, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, io.LimitReader(in, a.Size+1))
+	if err = errors.Join(err, out.Sync(), out.Close()); err != nil || !verified(a) {
+		return errors.Join(err, errors.New("cannot verify copied bootstrap runner"), os.Remove(dest))
+	}
+	return nil
+}
+
+// RequestUpdate leaves authentication to the running manager. In particular,
+// a remote shell may lack access to the login session's credential store.
+func (s *Store) RequestUpdate() error {
+	return s.edit(func(m *manifest) error {
+		m.Requested = time.Now().UTC()
+		return nil
+	})
+}
+
+func (s *Store) UpdateRequested() bool {
+	m, err := s.read()
+	return err == nil && !m.Requested.IsZero()
+}
+
+func (s *Store) ScheduleUnavailable() bool {
+	m, err := s.read()
+	return err != nil || m.ScheduleFailed
 }
 
 func (s *Store) Candidate() (Archive, error) {
@@ -168,11 +216,14 @@ func (s *Store) Candidate() (Archive, error) {
 	if err != nil {
 		return Archive{}, err
 	}
-	if m.Pending.Version == "" || m.Pending.expired(time.Now()) || time.Now().Before(m.Retry) {
+	if m.Pending.Version == "" || m.NeedsHelper || m.Pending.expired(time.Now()) || time.Now().Before(m.Retry) {
 		return Archive{}, nil
 	}
 	a := m.Pending.Archive
 	a.Path = s.path(a.SHA256)
+	if !regular(a) {
+		return Archive{}, errors.New("pending runner archive is missing or damaged, run bivouac runner update")
+	}
 	return a, nil
 }
 
@@ -184,6 +235,10 @@ func (s *Store) Validated(a Archive, result error) error {
 			return errors.New("runner candidate changed during validation")
 		}
 		if result != nil {
+			if errors.As(result, &IncompatibleHelper{}) {
+				m.NeedsHelper = true
+				return nil
+			}
 			delay := 10 * time.Minute
 			if IsInvalid(result) {
 				delay = 6 * time.Hour
@@ -207,15 +262,16 @@ func (s *Store) Rollback() error {
 	}
 	a := before.Previous.Archive
 	a.Path = s.path(a.SHA256)
-	if a.Version == "" || before.Previous.expired(time.Now()) || !verified(a) {
+	if a.Version == "" || !before.Previous.ScheduleKnown || before.Previous.expired(time.Now()) || !verified(a) {
 		return errors.New("no verified previous runner available for rollback")
 	}
 	return s.edit(func(m *manifest) error {
-		if m.Previous.SHA256 != a.SHA256 || m.Previous.expired(time.Now()) {
+		if m.Previous.SHA256 != a.SHA256 || !m.Previous.ScheduleKnown || m.Previous.expired(time.Now()) {
 			return errors.New("previous runner changed or retired")
 		}
 		m.Current, m.Previous, m.Pending = m.Previous, m.Current, release{}
 		m.Pin = m.Current.Version
+		m.NeedsHelper = false
 		m.Retry = time.Time{}
 		return nil
 	})
@@ -240,11 +296,26 @@ func (s *Store) Health() (string, bool, error) {
 		policy = "pinned " + m.Pin
 	}
 	parts := []string{string(s.Target), v, policy}
+	if !m.Requested.IsZero() {
+		parts = append(parts, "update queued")
+	}
 	if m.Previous.Version != "" {
 		parts = append(parts, "previous "+m.Previous.Version)
 	}
-	if m.Pending.Version != "" {
+	pendingProblem := false
+	switch {
+	case m.NeedsHelper:
+		parts = append(parts, (IncompatibleHelper{}).Error())
+		pendingProblem = true
+	case m.Pending.expired(time.Now()):
+		parts = append(parts, "pending "+m.Pending.Version+" retired")
+		pendingProblem = true
+	case m.Pending.Version != "":
 		parts = append(parts, "awaiting guest validation "+m.Pending.Version)
+		if _, err := s.Candidate(); err != nil {
+			parts = append(parts, err.Error())
+			pendingProblem = true
+		}
 		if time.Now().Before(m.Retry) {
 			parts = append(parts, "validation failed, retry "+m.Retry.Format(time.RFC3339))
 		}
@@ -264,7 +335,7 @@ func (s *Store) Health() (string, bool, error) {
 	if !m.Current.RunUntil.IsZero() {
 		parts = append(parts, "job eligibility ends "+m.Current.RunUntil.Format(time.RFC3339))
 	}
-	warn := m.ScheduleFailed || m.CheckFailed || !m.Retry.IsZero() || m.Current.expired(time.Now().Add(7*24*time.Hour))
+	warn := pendingProblem || m.ScheduleFailed || m.CheckFailed || !m.Retry.IsZero() || m.Current.expired(time.Now().Add(7*24*time.Hour))
 	if _, err := s.Active(); err != nil {
 		warn = true
 		parts = append(parts, "paused: "+err.Error())
@@ -272,9 +343,9 @@ func (s *Store) Health() (string, bool, error) {
 	return strings.Join(parts, ", "), warn, nil
 }
 
-// Collect runs only in the manager while admission is locked and no guest
-// is reading this store. Unknown files and links are never removed.
-func (s *Store) Collect() error {
+// Collect runs under the admission lock. Retain the archives selected by
+// running guests even after multiple promotions have displaced them.
+func (s *Store) Collect(inUse ...string) error {
 	if _, err := os.Stat(s.Dir); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -292,11 +363,19 @@ func (s *Store) Collect() error {
 		return err
 	}
 	for _, f := range files {
+		if suffix, ok := strings.CutPrefix(f.Name(), ".download-"); ok && suffix != "" && strings.Trim(suffix, "0123456789") == "" {
+			if info, err := f.Info(); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) > time.Hour {
+				if err := os.Remove(filepath.Join(s.Dir, f.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+			}
+			continue
+		}
 		digest, _, _ := strings.Cut(f.Name(), ".")
 		if !validAsset(1, digest) || f.Name() != filepath.Base(s.path(digest)) || !f.Type().IsRegular() {
 			continue
 		}
-		if digest != m.Current.SHA256 && digest != m.Previous.SHA256 && digest != m.Pending.SHA256 {
+		if digest != m.Current.SHA256 && digest != m.Previous.SHA256 && digest != m.Pending.SHA256 && !slices.Contains(inUse, digest) {
 			if err := os.Remove(s.path(digest)); err != nil {
 				return fmt.Errorf("remove unused runner archive: %w", err)
 			}

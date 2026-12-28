@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GomerPiles/bivouac/internal/runner"
 	"github.com/golang-jwt/jwt/v4"
 )
 
@@ -202,7 +203,7 @@ func (c *JITClient) Check(ctx context.Context, group string) error {
 // RunnerSchedule reads both deprecation dates using the configured App scope.
 // Omitted fields must not silently clear a previously observed cutoff.
 func (c *JITClient) RunnerSchedule(ctx context.Context, version string) (time.Time, time.Time, error) {
-	if len(version) < 5 || len(version) > 14 || strings.Count(version, ".") != 2 || strings.Trim(version, "0123456789.") != "" {
+	if !runner.ValidVersion(version) {
 		return time.Time{}, time.Time{}, errors.New("invalid runner version")
 	}
 	var result struct {

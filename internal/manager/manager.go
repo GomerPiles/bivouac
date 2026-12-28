@@ -108,8 +108,9 @@ type admission struct {
 }
 
 type run struct {
-	inst   *state.Instance
-	cancel context.CancelFunc
+	archiveSHA256 string
+	inst          *state.Instance
+	cancel        context.CancelFunc
 	// stopNow asks the run to abandon the job immediately (stop mode).
 	stopNow chan struct{}
 	once    sync.Once
@@ -713,6 +714,9 @@ func (m *Manager) launchGuest(ctx context.Context, providerName string, scaleSet
 func (m *Manager) track(ctx context.Context, inst *state.Instance, adopted bool) {
 	rctx, cancel := context.WithCancel(ctx)
 	r := &run{inst: inst, cancel: cancel, stopNow: make(chan struct{})}
+	if a, ok := runner.FromContext(ctx); ok {
+		r.archiveSHA256 = a.SHA256
+	}
 	m.mu.Lock()
 	m.runs[inst.ID] = r
 	m.mu.Unlock()
@@ -1197,7 +1201,7 @@ func (m *Manager) teardown(ctx context.Context, inst *state.Instance, reason str
 			return teardownRetry
 		}
 		if st.Exists {
-			if st.Running && (reason == "stop requested" || reason == "job timeout" || reason == "reconcile: unfinished teardown") {
+			if st.Running && !cur.RunnerProbe && (reason == "stop requested" || reason == "job timeout" || reason == "reconcile: unfinished teardown") {
 				// The official worker can spend 7.5 s on SIGINT and another
 				// 2.5 s on SIGTERM before killing a stubborn step. Leave time
 				// afterwards for it to report the result to GitHub.
@@ -1205,7 +1209,7 @@ func (m *Manager) teardown(ctx context.Context, inst *state.Instance, reason str
 					log.Warn("stop runner; forcing guest teardown", "error", err)
 				}
 			}
-			if st.Running && m.o.DiagDir != "" {
+			if st.Running && m.o.DiagDir != "" && reason != "runner validation complete" {
 				m.setPhaseOf(inst, state.PhaseCollecting, nil)
 				dir := filepath.Join(m.o.DiagDir, time.Now().UTC().Format("20060102T150405Z")+"-"+inst.Name)
 				if err := call(m.o.DiagTimeout, func(c context.Context) error { return diag.Collect(c, p, inst.Name, dir, cur, reason) }); err != nil {

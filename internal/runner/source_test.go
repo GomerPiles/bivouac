@@ -22,6 +22,27 @@ func releaseResponse(body string) *http.Response {
 	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), ContentLength: -1}
 }
 
+func TestShareMetadataAndRespectThrottle(t *testing.T) {
+	n := 0
+	s := Source{transport: releaseTransport(func(*http.Request) (*http.Response, error) {
+		n++
+		resp := releaseResponse("")
+		resp.StatusCode = http.StatusTooManyRequests
+		resp.Header = http.Header{"Retry-After": {"120"}}
+		return resp, nil
+	})}.Cycle()
+	start := time.Now()
+	for _, target := range []Target{"win-x64", "linux-x64"} {
+		_, err := s.Resolve(t.Context(), target, "")
+		if RetryAfter(err).Before(start.Add(2 * time.Minute)) {
+			t.Fatal(err)
+		}
+	}
+	if n != 1 {
+		t.Fatal("duplicate latest release request")
+	}
+}
+
 func TestSourceResolveAndDownload(t *testing.T) {
 	const data = "package"
 	const version = "2.339.1"
