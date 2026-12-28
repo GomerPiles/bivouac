@@ -42,7 +42,13 @@ func TestLaunchHasOnlyOwnedDiskAndMandatoryPublicPolicy(t *testing.T) {
 	if !slices.Contains(args, r.Disk+",write-through=true,sparse=false") || !slices.Contains(args, gpuOptions) || !slices.Contains(environment, "BIVOUAC_SLIRP_POLICY="+Policy) {
 		t.Fatal("missing fixed isolation/GPU fields")
 	}
+	if !strings.Contains(gpuOptions, ",external-blob=false,") || strings.Count(gpuOptions, "external-blob=") != 1 {
+		t.Fatal("GPU must use in-process mappings")
+	}
 	for _, argument := range args {
+		if strings.HasPrefix(argument, "--vhost-user") {
+			t.Fatal("GPU mappings require the in-process backend")
+		}
 		if strings.HasPrefix(argument, "--dir") || strings.HasPrefix(argument, "--shared-dir") || strings.HasPrefix(argument, "--disable-sandbox") || strings.HasPrefix(argument, "--vsock") {
 			t.Fatal("host exposure in fixed plan")
 		}

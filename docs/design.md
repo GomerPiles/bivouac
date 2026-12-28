@@ -782,6 +782,13 @@ The `crosvm` provider launches a Linux/amd64 WHPX guest with gfxstream behind
 the shared manager, state, budget and GitHub interfaces. Procedures are in
 `docs/crosvm.md`.
 
+- **GPU mappings:** the in-process backend maps native pages without Win32
+  export, which can exclude every CPU-visible memory type. The
+  [renderer patch](../tools/crosvm/gfxstream-windows.patch) bounds each
+  mapping by its Vulkan allocation and retains the allocation, device and
+  instance until both Vulkan and the virtio resource release them. Crosvm
+  must keep the resource and its offset reserved if unmapping fails. A
+  separate GPU process cannot use these pointers.
 - **Ownership:** it freezes the raw baseline path, explicit CPU/memory, a
   random loopback SSH port and the host network snapshot before creating a QCOW
   overlay. Two independent markers and native backing metadata authorize

@@ -19,7 +19,9 @@ import (
 )
 
 const Policy = "public-ipv4-v1"
-const gpuOptions = "backend=gfxstream,context-types=gfxstream-vulkan,gles=false,egl=false,vulkan=true,surfaceless=true,external-blob=true,system-blob=true,pci-bar-size=1073741824,displays=[[hidden=true,mode=windowed[800,600]]]"
+
+// Keep the GPU in-process. Win32 export can exclude every CPU-visible memory type.
+const gpuOptions = "backend=gfxstream,context-types=gfxstream-vulkan,gles=false,egl=false,vulkan=true,surfaceless=true,external-blob=false,pci-bar-size=1073741824,displays=[[hidden=true,mode=windowed[800,600]]]"
 
 // One eight-entry virtio-blk queue bounds the guest requests waiting behind
 // Crosvm's serialized QCOW host path; linuxguest tunes the rest of the queue.

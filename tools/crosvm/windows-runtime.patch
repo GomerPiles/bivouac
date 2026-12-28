@@ -74,6 +74,61 @@ index cabf446..06bffa8 100644
          warn!("Starting new queue handler without stopping old handler");
          backend.stop_queue(idx)?;
      }
+diff --git a/devices/src/virtio/gpu/virtio_gpu.rs b/devices/src/virtio/gpu/virtio_gpu.rs
+index 7592c9b..cbb2f96 100644
+--- a/devices/src/virtio/gpu/virtio_gpu.rs
++++ b/devices/src/virtio/gpu/virtio_gpu.rs
+@@ -1049,24 +1049,21 @@ impl VirtioGpu {
+
+     /// Releases guest kernel reference on the resource.
+     pub fn unref_resource(&mut self, resource_id: u32) -> VirtioGpuResult {
++        // The renderer owns the pages until the VMM has removed the mapping.
++        // On failure keep both the resource ID and its backing reserved.
+         let resource = self
+             .resources
+-            .remove(&resource_id)
++            .get_mut(&resource_id)
+             .ok_or(ErrInvalidResourceId)?;
+-
+-        if let Some(shmem_offset) = resource.shmem_offset {
+-            if let Some(mapper) = self.mapper.lock().as_mut() {
+-                if let Err(e) = mapper.remove_mapping(shmem_offset) {
+-                    error!("failed to remove memory mapping: {:#}", e);
+-                }
+-            }
+-        }
+-
+-        if resource.rutabaga_external_mapping {
++        if resource.shmem_offset.is_some() {
++            self.resource_unmap_blob(resource_id)?;
++        } else if resource.rutabaga_external_mapping {
+             self.rutabaga.unmap(resource_id)?;
++            resource.rutabaga_external_mapping = false;
+         }
+
+         self.rutabaga.unref_resource(resource_id)?;
++        self.resources.remove(&resource_id);
+         Ok(OkNoData)
+     }
+
+@@ -1173,6 +1170,8 @@ impl VirtioGpu {
+             .with_context(|| format!("can't find the resource with id {resource_id}"))
+             .context(ErrInvalidResourceId)?;
+
++        anyhow::ensure!(resource.shmem_offset.is_none(), "resource already mapped");
++
+         let map_info = self
+             .rutabaga
+             .map_info(resource_id)
+@@ -1272,7 +1271,7 @@ impl VirtioGpu {
+         self.mapper
+             .lock()
+             .as_mut()
+-            .expect("No backend request connection found")
++            .ok_or(ErrUnspec)?
+             .remove_mapping(shmem_offset)
+             .map_err(|_| ErrUnspec)?;
+         resource.shmem_offset = None;
 diff --git a/devices/src/virtio/input/mod.rs b/devices/src/virtio/input/mod.rs
 index 8e805e3..f22faca 100644
 --- a/devices/src/virtio/input/mod.rs
@@ -100,6 +155,33 @@ index 8e805e3..f22faca 100644
                          Err(e) => error!("error receiving events: {}", e),
                          Ok(_cnt) => eventq_needs_interrupt |= self.send_events(),
                      },
+diff --git a/devices/src/virtio/virtio_pci_device.rs b/devices/src/virtio/virtio_pci_device.rs
+index 1fd6a95..3bc68a8 100644
+--- a/devices/src/virtio/virtio_pci_device.rs
++++ b/devices/src/virtio/virtio_pci_device.rs
+@@ -1488,6 +1488,7 @@ impl SharedMemoryMapper for VmRequester {
+         prot: Protection,
+         cache: MemCacheType,
+     ) -> anyhow::Result<()> {
++        anyhow::ensure!(!self.mappings.contains_key(&offset), "offset already mapped");
+         if !self.prepared {
+             if let SharedMemoryPrepareType::SingleMappingOnFirst(prepare_cache_type) =
+                 self.prepare_type
+@@ -1533,10 +1534,12 @@ impl SharedMemoryMapper for VmRequester {
+     }
+
+     fn remove_mapping(&mut self, offset: u64) -> anyhow::Result<()> {
+-        let id = self.mappings.remove(&offset).context("invalid offset")?;
++        let id = *self.mappings.get(&offset).context("invalid offset")?;
+         self.vm_memory_client
+             .unregister_memory(id)
+-            .context("unregister_memory failed")
++            .context("unregister_memory failed")?;
++        self.mappings.remove(&offset);
++        Ok(())
+     }
+
+     fn as_raw_descriptor(&self) -> Option<RawDescriptor> {
 diff --git a/disk/src/composite.rs b/disk/src/composite.rs
 index 0eecfa7..831f09f 100644
 --- a/disk/src/composite.rs
