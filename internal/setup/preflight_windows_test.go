@@ -35,6 +35,19 @@ func TestPreflightChecks(t *testing.T) {
 	}
 }
 
+func TestNestedHypervisorNeedsHostAction(t *testing.T) {
+	other := func() uint32 { return 0 }
+	if c := checkPlatform(whpInactive, true, false, other); !c.manual || c.repair != "" || !c.Blocked {
+		t.Fatal(c)
+	}
+	if c := checkPlatform(whpActive, true, false, other); c.Blocked {
+		t.Fatal(c)
+	}
+	if c := checkPlatform(whpInactive, true, false, func() uint32 { return 0x31237648 }); c.manual || !c.Blocked {
+		t.Fatal(c)
+	}
+}
+
 func TestPreflightLocalReport(t *testing.T) {
 	seen := map[string]bool{}
 	for _, c := range Preflight() {

@@ -16,7 +16,7 @@ func Preflight() []Check {
 	ssh, scp, err := winhost.OpenSSH()
 	drivers, gpuErr := driverimage.Discover()
 	return []Check{
-		hypervisorCheck(platformStatus(), cpuHypervisorPresent(), windows.IsProcessorFeaturePresent(windows.PF_VIRT_FIRMWARE_ENABLED)),
+		checkPlatform(platformStatus(), cpuHypervisorPresent(), windows.IsProcessorFeaturePresent(windows.PF_VIRT_FIRMWARE_ENABLED), cpuHypervisorInterface),
 		serviceCheck("vmcompute"),
 		serviceCheck("hns"),
 		sshCheck(err == nil && regularFile(ssh) && regularFile(scp)),
@@ -50,6 +50,14 @@ func platformStatus() whpStatus {
 		return whpInactive
 	}
 	return whpActive
+}
+
+func checkPlatform(platform whpStatus, detected, firmware bool, signature func() uint32) Check {
+	// The Hyper-V TLFS specifies the Hv#1 interface signature for compatibility.
+	if platform != whpActive && detected && !firmware && signature() != 0x31237648 {
+		return Check{Name: "Hypervisor", Blocked: true, manual: true, Detail: "another hypervisor is active and Windows cannot see virtualization extensions. Enable nested virtualization on the outer host or use a physical Windows PC"}
+	}
+	return hypervisorCheck(platform, detected, firmware)
 }
 
 func hypervisorCheck(platform whpStatus, detected, firmware bool) Check {
