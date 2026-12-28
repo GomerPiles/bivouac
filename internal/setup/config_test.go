@@ -80,3 +80,69 @@ func TestSetupConfig(t *testing.T) {
 		t.Fatal("generated an invalid config")
 	}
 }
+
+func TestSizeMacOSAndConfig(t *testing.T) {
+	// 16 GiB / 8-core Mac shares 1 slot between macOS and Linux.
+	s16, err := SizeMacOS(hostinfo.Info{CPUs: 8, MemoryBytes: 16 << 30}, MacOSOptions{EnableMacOS: true, EnableLinux: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s16.Budget.MaxInstances != 1 || s16.MacOSCPU != 4 || s16.MacOSMemoryGB != 8 || s16.LinuxCPU != 4 || s16.LinuxMemoryGB != 4 {
+		t.Fatalf("16 GiB sizing = %+v", s16)
+	}
+
+	// 32 GiB / 10-core Mac runs macOS + Linux concurrently.
+	s32, err := SizeMacOS(hostinfo.Info{CPUs: 10, MemoryBytes: 32 << 30}, MacOSOptions{EnableMacOS: true, EnableLinux: true, ForeignSlots: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s32.Budget.MaxInstances != 2 || s32.Budget.ReserveCPU != 2 || s32.Budget.ReserveMemoryGB != 8 || s32.AvailableMacVMs != 1 {
+		t.Fatalf("32 GiB sizing = %+v", s32)
+	}
+
+	// foreign_slots=2 blocks macOS runners cleanly, while Linux-only still works.
+	if _, err := SizeMacOS(hostinfo.Info{CPUs: 10, MemoryBytes: 32 << 30}, MacOSOptions{EnableMacOS: true, ForeignSlots: 2}); err == nil {
+		t.Fatal("accepted macOS with zero available Apple VM slots")
+	}
+	sLinuxOnly, err := SizeMacOS(hostinfo.Info{CPUs: 10, MemoryBytes: 32 << 30}, MacOSOptions{EnableLinux: true, ForeignSlots: 2})
+	if err != nil || sLinuxOnly.Budget.MaxInstances != 2 {
+		t.Fatalf("linux-only sizing = %+v, %v", sLinuxOnly, err)
+	}
+
+	// Emit config and verify parser defaults (cache enabled) and pool round-trip.
+	pool := Pool{
+		URL: "https://github.com/example", AppClientID: "123", AppInstallationID: 42, RunnerGroup: "Default",
+		MacOSLabels: DefaultMacOSLabels(), LinuxARM64Labels: DefaultLinuxARM64Labels(),
+	}
+	data, err := s32.Config(pool, "0123456789abcdef",
+		&config.VZ{Baseline: "ci-macos"},
+		&config.VZ{Baseline: "ubuntu-24.04-arm64-vz-runner", Helper: "/opt/bivouac/bivouac-linux-arm64"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Cache.Enabled || !c.Cache.ReleaseProxy || !c.Cache.StoreUploads {
+		t.Fatal("generated macOS config shadowed cache defaults")
+	}
+	if c.Providers["macos"].VZ.ForeignSlots != 1 || c.Providers["linux"].VZ.GuestOS != "linux" {
+		t.Fatalf("unexpected generated providers: %+v", c.Providers)
+	}
+	if got, err := PoolFromConfig(c); err != nil || !reflect.DeepEqual(got, pool) {
+		t.Fatalf("macOS pool round-trip = %+v, %v", got, err)
+	}
+
+	// Disk sizing scales down gracefully on tighter volumes.
+	if gb, err := LinuxDiskGB(80<<30, 0); err != nil || gb != 64 {
+		t.Fatalf("80 GiB free -> %d, %v", gb, err)
+	}
+	if gb, err := LinuxDiskGB(45<<30, 0); err != nil || gb != 32 {
+		t.Fatalf("45 GiB free -> %d, %v", gb, err)
+	}
+	if _, err := LinuxDiskGB(12<<30, 0); err == nil {
+		t.Fatal("accepted 12 GiB free for Linux baseline")
+	}
+}

@@ -21,6 +21,19 @@ func poolSource() *config.Config {
 	}
 }
 
+func macOSPoolSource() *config.Config {
+	return &config.Config{
+		GitHub: config.GitHub{
+			URL: "https://github.com/example", AppClientID: "123", AppInstallationID: 42,
+			Demand: config.DemandScaleSet, RunnerGroup: "Default", PrivateKeySecret: "local-item",
+		},
+		Providers: map[string]config.Provider{
+			"macos": {Type: "vz", ScaleSet: "bivouac-local-mac", ScaleSetLabels: []string{"self-hosted", "macOS", "ARM64"}, VZ: &config.VZ{Baseline: "ci-macos"}},
+			"linux": {Type: "vz", ScaleSet: "bivouac-local-lin", ScaleSetLabels: []string{"self-hosted", "Linux", "ARM64"}, VZ: &config.VZ{GuestOS: "linux", Baseline: "ci-linux", Helper: "/opt/bivouac/linux-arm64"}},
+		},
+	}
+}
+
 func TestPoolRoundTrip(t *testing.T) {
 	c := poolSource()
 	p, err := PoolFromConfig(c)
@@ -71,6 +84,71 @@ func TestPoolRoundTrip(t *testing.T) {
 	}
 }
 
+func TestUnifiedCrossOSPoolRoundTrip(t *testing.T) {
+	// One shared pool.toml can enroll both Windows PCs and Apple Silicon Macs.
+	unified := Pool{
+		URL: "https://github.com/example", AppClientID: "123", AppInstallationID: 42, RunnerGroup: "Default",
+		WindowsLabels:    DefaultWindowsLabels(),
+		LinuxLabels:      DefaultLinuxLabels(),
+		MacOSLabels:      DefaultMacOSLabels(),
+		LinuxARM64Labels: DefaultLinuxARM64Labels(),
+	}
+	data, err := unified.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := DecodePool(data)
+	if err != nil || !reflect.DeepEqual(got, unified) {
+		t.Fatalf("unified pool did not round trip: %v", err)
+	}
+	// Apply to a macOS host with both macOS and Linux ARM64 providers.
+	macCfg := config.Config{Providers: map[string]config.Provider{
+		"macos": {Type: "vz", VZ: &config.VZ{Baseline: "ci-macos"}},
+		"linux": {Type: "vz", VZ: &config.VZ{GuestOS: "linux", Baseline: "ci-linux", Helper: "/opt/helper"}},
+	}}
+	if err := got.Apply(&macCfg, "0123456789abcdef"); err != nil {
+		t.Fatal(err)
+	}
+	if macCfg.Providers["macos"].ScaleSet != "bivouac-0123456789abcdef-macos" ||
+		macCfg.Providers["linux"].ScaleSet != "bivouac-0123456789abcdef-linux" {
+		t.Fatalf("unexpected macOS scale set names: %+v", macCfg.Providers)
+	}
+	// Apply to a Linux-ARM64-only Mac.
+	linuxOnly := config.Config{Providers: map[string]config.Provider{
+		"linux": {Type: "vz", VZ: &config.VZ{GuestOS: "linux", Baseline: "ci-linux", Helper: "/opt/helper"}},
+	}}
+	if err := got.Apply(&linuxOnly, "abcdef0123456789"); err != nil {
+		t.Fatal(err)
+	}
+	exported, err := PoolFromConfig(&linuxOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(exported.LinuxARM64Labels, DefaultLinuxARM64Labels()) || len(exported.MacOSLabels) != 0 {
+		t.Fatalf("unexpected single-OS export: %+v", exported)
+	}
+	// Apply to a Windows host with the same pool file.
+	winCfg := config.Config{Providers: map[string]config.Provider{
+		"windows": {Type: "winsandbox", WinSandbox: &config.WinSandbox{}},
+		"linux":   {Type: "crosvm", Crosvm: &config.Crosvm{}},
+	}}
+	if err := got.Apply(&winCfg, "fedcba9876543210"); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(winCfg.Providers["windows"].ScaleSetLabels, DefaultWindowsLabels()) ||
+		!reflect.DeepEqual(winCfg.Providers["linux"].ScaleSetLabels, DefaultLinuxLabels()) {
+		t.Fatalf("unexpected Windows labels: %+v", winCfg.Providers)
+	}
+	// Export from a dual-provider macOS config round-trips cleanly.
+	macPool, err := PoolFromConfig(macOSPoolSource())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(macPool.MacOSLabels, DefaultMacOSLabels()) || !reflect.DeepEqual(macPool.LinuxARM64Labels, DefaultLinuxARM64Labels()) {
+		t.Fatalf("unexpected macOS pool export: %+v", macPool)
+	}
+}
+
 func TestDecodePoolRejectsUnsafeSettings(t *testing.T) {
 	p, err := PoolFromConfig(poolSource())
 	if err != nil {
@@ -117,12 +195,19 @@ func TestPoolApplyRejectsConflictsBeforeMutation(t *testing.T) {
 	if c.GitHub != (config.GitHub{}) || c.Providers["windows"].ScaleSet != "" || c.Providers["linux"].ScaleSet != "" {
 		t.Fatal("mutated config on failed application")
 	}
+	// Applying a Windows-only pool to a macOS provider fails cleanly.
+	macOnly := &config.Config{Providers: map[string]config.Provider{
+		"macos": {Type: "vz", VZ: &config.VZ{Baseline: "ci-macos"}},
+	}}
+	if err := p.Apply(macOnly, "0123456789abcdef"); err == nil {
+		t.Fatal("applied pool without macos_labels to macOS provider")
+	}
 }
 
 func TestPoolRejectsAmbiguousSource(t *testing.T) {
 	for _, mutate := range []func(*config.Config){
 		func(c *config.Config) { c.GitHub.Demand = config.DemandJIT },
-		func(c *config.Config) { delete(c.Providers, "lin") },
+		func(c *config.Config) { c.Providers = nil },
 		func(c *config.Config) { c.Providers["extra"] = c.Providers["win"] },
 		func(c *config.Config) { c.Providers["win"].ScaleSetLabels[0] = c.Providers["lin"].ScaleSet },
 	} {
