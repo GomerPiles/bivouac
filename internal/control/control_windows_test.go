@@ -1,15 +1,42 @@
 package control
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
+
+func TestLifecycleWaitCancellationAndForcePriority(t *testing.T) {
+	f := Files{Dir: t.TempDir()}
+	signal, err := f.RequestForce(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = signal.Release() }()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if lock, err := f.AcquireLifecycle(ctx, false, cancel); !errors.Is(err, context.Canceled) {
+		_ = lock.Release()
+		t.Fatal("start overtook forced shutdown", err)
+	}
+	ctx, timeout := context.WithTimeout(t.Context(), time.Second)
+	defer timeout()
+	command, err := f.AcquireLifecycle(ctx, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = command.Release() }()
+	if alive, err := f.Locked(); err != nil || alive {
+		t.Fatal("CLI locks reported a live manager", err)
+	}
+}
 
 func holdShared(t *testing.T, f Files) func() {
 	t.Helper()

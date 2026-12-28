@@ -787,7 +787,9 @@ Use `bivouac uninstall` to remove login startup.
 | `bivouac status` | Inspect the manager and jobs. |
 
 Shutdown leaves CI off across sign-ins until you start it again. Graceful
-shutdown has no time limit. These commands affect Bivouac only.
+shutdown has no time limit. A concurrent `start` waits for shutdown and
+guest cleanup. Use `shutdown --force` to cancel jobs during that wait.
+These commands affect Bivouac only.
 
 ### Portable operation
 

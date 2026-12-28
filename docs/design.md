@@ -69,9 +69,10 @@ and receive job-completion messages.
 The daemon and `vz cleanup` take the same exclusive state-directory lock.
 
 Login startup requires an explicit choice in setup or `install`. Installation
-preserves the mode. On Windows, `shutdown` waits for off and lock release.
-Forced shutdown first waits for stop to cancel jobs. Restart checks that a
-replacement can launch before shutdown and refuses retained guest records.
+preserves the mode. Windows serializes start, shutdown and restart through
+manager acknowledgement and lock release. Forced shutdown signals cancellation
+during off, including an existing drain. Restart checks that a replacement
+can launch before shutdown and refuses retained guest records.
 
 - **macOS LaunchAgent.** The daemon exits at once when off, and `on` kickstarts
   it. VM helpers survive a controller crash. Login startup uses the default

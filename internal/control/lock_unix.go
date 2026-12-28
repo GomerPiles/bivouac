@@ -14,6 +14,9 @@ type Lock struct {
 	f *os.File
 }
 
+// ForceRequested is only used by Windows background controls.
+func (Files) ForceRequested() (bool, error) { return false, nil }
+
 // Acquire takes the exclusive flock in the state directory, or fails with
 // ErrAlreadyRunning. Only one daemon may manage the state and poll GitHub.
 // The kernel releases the lock when the process exits, including a crash.

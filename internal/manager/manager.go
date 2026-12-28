@@ -302,7 +302,16 @@ func (m *Manager) apply(ctx context.Context, mode control.Mode) bool {
 		// launch until stopPollers returns.
 		m.stopPollers()
 		if m.activeCount() > 0 {
-			m.setPhase("draining")
+			force, err := m.o.Files.ForceRequested()
+			if err != nil {
+				m.o.Log.Error("check forced shutdown", "error", err)
+			}
+			if force {
+				m.setPhase("stopping")
+				m.cancelRuns(true)
+			} else {
+				m.setPhase("draining")
+			}
 		} else {
 			m.setPhase("releasing host runtimes")
 			return true

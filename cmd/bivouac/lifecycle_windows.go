@@ -20,7 +20,7 @@ import (
 )
 
 const lifecycleHelp = `Windows background manager (Bivouac only, never shuts down the PC):
-  start             start or resume accepting jobs
+  start             wait for any shutdown, then start or resume accepting jobs
   shutdown          finish jobs and exit, waiting without a time limit
   shutdown --force  cancel active jobs, clean up owned guests and exit
   restart           finish jobs, exit and start again
@@ -84,13 +84,44 @@ func (e env) lifecycle(ctx context.Context, cmd string, args []string) error {
 }
 
 func (e env) manage(ctx context.Context, cmd string, force bool, prepare func(context.Context) (backgroundLaunch, error)) error {
+	start := cmd == "start" || cmd == "on"
+	restart := cmd == "restart"
+	shutdown := cmd == "shutdown" || cmd == "off" || restart
+	if force {
+		signal, err := e.files.RequestForce(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = signal.Release() }()
+		fmt.Println("Requesting cancellation and cleanup of owned guests...")
+	}
+	queued := false
+	if start || shutdown {
+		lock, err := e.files.AcquireLifecycle(ctx, force, func() {
+			queued = true
+			fmt.Println("Waiting for the previous Bivouac command to finish...")
+		})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = lock.Release() }()
+	}
 	alive, err := e.files.Locked()
 	if err != nil {
 		return err
 	}
-	start := cmd == "start" || cmd == "on"
-	restart := cmd == "restart"
-	shutdown := cmd == "shutdown" || cmd == "off" || restart
+	if start || shutdown {
+		mode, err := e.files.ReadMode()
+		if err != nil {
+			return err
+		}
+		if mode == control.ModeOff && (alive || queued) {
+			if err := e.finishShutdown(ctx, alive); err != nil || (!start && !restart) {
+				return err
+			}
+			start, alive = true, false
+		}
+	}
 	if !alive && !start {
 		kept, err := e.retained()
 		if err != nil {
@@ -125,16 +156,38 @@ func (e env) manage(ctx context.Context, cmd string, force bool, prepare func(co
 	if !shutdown {
 		return e.requestMode(ctx, control.Mode(cmd), recovery)
 	}
-	if force {
-		if err := e.requestMode(ctx, control.ModeStop, recovery); err != nil {
-			return err
-		}
-		recovery = nil
-	}
 	if err := e.requestMode(ctx, control.ModeOff, recovery); err != nil || !restart {
 		return err
 	}
 	return e.requestMode(ctx, control.ModeOn, launch)
+}
+
+func (e env) finishShutdown(ctx context.Context, alive bool) error {
+	if alive {
+		// An interrupted shutdown CLI or plain off can leave the daemon
+		// draining, possibly with its final snapshot already published.
+		fmt.Println("Waiting for Bivouac to finish shutting down...")
+		return e.awaitMode(ctx, control.ModeOff, time.Time{}, false)
+	}
+	s, err := e.files.ReadStatus()
+	if err != nil {
+		return err
+	}
+	if s != nil && (s.Mode != control.ModeOff || s.Phase != "exiting") {
+		return errors.New("previous shutdown not confirmed. Check bivouac status")
+	}
+	return e.checkStopped()
+}
+
+func (e env) checkStopped() error {
+	kept, err := e.retained()
+	if err != nil {
+		return err
+	}
+	if kept {
+		return errors.New("manager exited with retained guest records. Check bivouac status before restarting")
+	}
+	return nil
 }
 
 // A missing daemon can leave guests behind. Only the manager may reconcile
@@ -197,16 +250,12 @@ func (e env) awaitMode(ctx context.Context, mode control.Mode, requested time.Ti
 			return err
 		}
 		fresh := s != nil && !s.UpdatedAt.Before(requested)
-		if fresh && strings.HasPrefix(s.Phase, "error:") {
+		if fresh && (!requested.IsZero() || !alive) && strings.HasPrefix(s.Phase, "error:") {
 			return errors.New(s.Phase)
 		}
 		if !alive && fresh && mode == control.ModeOff && s.Mode == mode && s.Phase == "exiting" {
-			kept, err := e.retained()
-			if err != nil {
+			if err := e.checkStopped(); err != nil {
 				return err
-			}
-			if kept {
-				return errors.New("manager exited with retained guest records. Check bivouac status before restarting")
 			}
 			fmt.Println("Bivouac stopped.")
 			return nil
