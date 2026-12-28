@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -33,6 +34,9 @@ func (e env) setMode(ctx context.Context, mode control.Mode, args []string) erro
 		fs.BoolVar(&wait, "wait", false, "wait until the daemon reaches the resulting state")
 	}); err != nil {
 		return err
+	}
+	if wait && runtime.GOOS == "windows" {
+		return e.lifecycle(ctx, string(mode), nil)
 	}
 	if err := e.layout.Ensure(); err != nil {
 		return err

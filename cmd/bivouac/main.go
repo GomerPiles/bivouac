@@ -31,7 +31,7 @@ import (
 
 const usage = `usage: bivouac <command> [flags]
 
-Control (durable; survive reboots):
+` + lifecycleHelp + `Control (durable; survive reboots):
   on        accept jobs
   drain     accept no new jobs, finish active jobs, dispose of guests, idle
   stop      cancel active jobs now, destroy guests, reclaim resources, idle
@@ -217,6 +217,8 @@ func dispatch(ctx context.Context, cmd string, args []string) error {
 	}
 	e := env{layout: layout, files: control.Files{Dir: layout.State}}
 	switch cmd {
+	case "start", "restart", "shutdown":
+		return e.lifecycle(ctx, cmd, args)
 	case "on", "drain", "stop", "off":
 		return e.setMode(ctx, control.Mode(cmd), args)
 	case "status":
