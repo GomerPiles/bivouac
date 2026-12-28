@@ -68,9 +68,10 @@ and receive job-completion messages.
 
 The daemon and `vz cleanup` take the same exclusive state-directory lock.
 
-Login startup is opt-in: only the explicit `install` command creates it, and
-it never changes the mode. Nothing else installs a login item, alias or PATH
-entry.
+Login startup requires an explicit choice in setup or `install`. Installation
+preserves the mode. On Windows, `shutdown` waits for off and lock release.
+Forced shutdown first waits for stop to cancel jobs. Restart checks that a
+replacement can launch before shutdown and refuses retained guest records.
 
 - **macOS LaunchAgent.** The daemon exits at once when off, and `on` kickstarts
   it. VM helpers survive a controller crash. Login startup uses the default
@@ -81,9 +82,10 @@ entry.
   native definition must agree before update, start or removal. The action
   carries `BIVOUAC_HOME` explicitly and refuses an elevated manager; the VM host
   service is installed separately by an administrator.
-- **Portable `Control.ps1`:** a manager inherits its launcher's Windows job, so
+- **Windows background launch.** A manager inherits its launcher's Windows job, so
   a development app closing that job would kill the manager while native
-  guests survive. The launcher refuses to start a manager from a contained or
+  guests survive. Without a verified task, `start` and `Control.ps1`
+  refuse to start a manager from a contained or
   unverifiable job, before any mode or record change; mode commands to a
   running manager still work from such shells.
 
@@ -800,6 +802,11 @@ The `crosvm` provider launches a Linux/amd64 WHPX guest with gfxstream behind
 the shared manager, state, budget and GitHub interfaces. Procedures are in
 `docs/crosvm.md`.
 
+- The Windows stock factory uses a digest-pinned runtime and Ubuntu cloud
+  inputs. Its first boot alone gets a read-only NoCloud disk with a public
+  SSH key. The private key stays in the user's local home. The vda1 root
+  selection survives capture and transfer, the seed does not. Both the
+  factory and ordinary guests use the same supervised network policy.
 - A trusted pool profile can pin a Linux ZIP for first install. Setup verifies
   the archive before extraction and the files before use. Credentials and
   controller identity stay outside the transfer. Factory and cold boots use

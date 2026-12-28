@@ -56,7 +56,15 @@ func linuxBuildID(ctx context.Context, source config.Crosvm) (string, error) {
 }
 
 func (w wizard) buildLinux(ctx context.Context, l paths.Layout, source config.Crosvm, run func(*crosvmTrial, context.Context, io.Writer) error) (config.Crosvm, error) {
+	return w.captureLinux(ctx, l, source, "", "", run)
+}
+
+func (w wizard) captureLinux(ctx context.Context, l paths.Layout, source config.Crosvm, seed, seedPin string, run func(*crosvmTrial, context.Context, io.Writer) error) (config.Crosvm, error) {
 	trial := linuxTrial(l, source)
+	trial.options.Seed, trial.options.SeedSHA256 = seed, seedPin
+	if seed != "" {
+		trial.memoryMB = 4096
+	}
 	if err := trial.options.Validate(); err != nil {
 		return source, err
 	}
@@ -79,6 +87,10 @@ func (w wizard) buildLinux(ctx context.Context, l paths.Layout, source config.Cr
 	id, err := linuxBuildID(ctx, source)
 	if err != nil {
 		return source, err
+	}
+	if source.CloudRoot || seed != "" {
+		// A replacement SSH identity must never select an inaccessible old disk.
+		id = fmt.Sprintf("%x", sha256.Sum256([]byte(id+"/vda1/"+seedPin)))
 	}
 	dir := filepath.Join(l.BaselineInputs, "factory", id)
 	if err := os.MkdirAll(dir, 0700); err != nil {

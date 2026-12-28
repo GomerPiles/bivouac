@@ -145,20 +145,23 @@ func verifyColdBoots(ctx context.Context, trial *crosvmTrial, run func(*crosvmTr
 	return nil
 }
 
-func (w wizard) poolLinux(path string, p setup.Pool) error {
+func (w *wizard) poolLinux(path string, p setup.Pool) error {
 	if p.LinuxSHA256 == "" || w.flags["linux-source"] != "" || w.flags["linux"] != "" && !linuxZIP(w.flags["linux"]) {
 		return nil
 	}
 	if pin := w.flags["linux-sha256"]; pin != "" && !strings.EqualFold(pin, p.LinuxSHA256) {
 		return errors.New("--linux-sha256 differs from the trusted pool file")
 	}
-	w.flags["linux-sha256"] = p.LinuxSHA256
+	w.poolDigest = p.LinuxSHA256
 	if w.flags["linux"] == "" {
 		zip := filepath.Join(filepath.Dir(path), "bivouac-linux.zip")
 		if info, err := os.Stat(zip); err == nil && info.Mode().IsRegular() {
 			w.flags["linux"] = zip
 			_, _ = fmt.Fprintln(w.out, "Found bivouac-linux.zip beside the pool file. Setup will verify its SHA-256 before running the bundled Linux tools.")
 		}
+	}
+	if linuxZIP(w.flags["linux"]) {
+		w.flags["linux-sha256"] = w.poolDigest
 	}
 	return w.checkLinuxFlags(w.flags["linux"])
 }
@@ -169,22 +172,31 @@ func (w wizard) linuxImage(ctx context.Context, l paths.Layout) (config.Crosvm, 
 	path := w.flags["linux"]
 	if source == "" && path == "" {
 		_, _ = fmt.Fprintln(w.out, `Prepare Linux
-  For a new PC, run bivouac setup --pack-linux bivouac-linux.zip on a configured host.
-  Use its private ZIP or HTTPS URL and the SHA-256 from that host.
-  To reuse local files, choose bivouac-linux.json or prepared-options.json.
-  Type build to prepare a guest from an existing bootable Linux source and patched Crosvm.
-Use trusted inputs only. Setup will start the supplied runtime and disposable guests.`)
-		fallback := "bivouac-linux.zip"
-		for _, file := range []string{fallback, portableLinuxFile, "prepared-options.json"} {
-			if info, err := os.Stat(file); err == nil && info.Mode().IsRegular() {
-				fallback = file
-				break
-			}
-		}
+  ubuntu  Download Ubuntu Server 24.04 LTS for general CI (recommended).
+          Create a local SSH key and install Git, Docker and the GitHub runner.
+          Requires the Bivouac Crosvm tools and internet during preparation.
+  cloud   Use your own pinned Ubuntu 24.04 cloud image, kernel and initrd.
+  build   Prepare an existing generic runner disk from native options.
+  file    Enter a prepared ZIP, HTTPS URL, bivouac-linux.json or options path
+          for faster setup with an existing image and matching SSH key.
+Use trusted inputs only. Setup will run disposable guests.`)
 		var err error
-		path, err = w.ask("Linux file, URL or build", fallback)
+		path, err = w.ask("Linux choice or image path", "ubuntu")
 		if err != nil {
 			return guest, err
+		}
+		if strings.EqualFold(path, "file") {
+			path, err = w.ask("Trusted prepared image path or URL", "bivouac-linux.zip")
+			if err != nil {
+				return guest, err
+			}
+		}
+		if strings.EqualFold(path, "cloud") {
+			w.flags["linux-cloud"], err = w.ask("Trusted cloud image manifest", "cloud.json")
+			if err != nil {
+				return guest, err
+			}
+			path = "ubuntu"
 		}
 		if strings.EqualFold(path, "build") {
 			if w.flags["linux-sha256"] != "" {
@@ -202,6 +214,8 @@ Use trusted inputs only. Setup will start the supplied runtime and disposable gu
 	}
 	var err error
 	switch {
+	case strings.EqualFold(path, "ubuntu"):
+		return w.cloudLinux(ctx, l)
 	case linuxZIP(path):
 		guest, err = w.installLinuxZIP(ctx, path, l.BaselineInputs)
 	case portableLinux(path):
@@ -229,7 +243,11 @@ Use trusted inputs only. Setup will start the supplied runtime and disposable gu
 
 func (w wizard) installLinuxZIP(ctx context.Context, path, parent string) (config.Crosvm, error) {
 	var guest config.Crosvm
-	pin, err := w.value("linux-sha256", "Trusted SHA-256 from the host that created the ZIP", "")
+	pin := w.poolDigest
+	var err error
+	if pin == "" {
+		pin, err = w.value("linux-sha256", "Trusted SHA-256 from the host that created the ZIP", "")
+	}
 	if err != nil {
 		return guest, err
 	}
@@ -270,7 +288,7 @@ func (w wizard) linuxOptionsFile(path string) (config.Crosvm, error) {
 		return guest, err
 	}
 	// Never adopt the source machine's controller or disposable instance root.
-	guest = config.Crosvm{Binary: o.Binary, BinarySHA256: o.BinarySHA256, QemuImg: o.QemuImg, BaselineName: o.BaselineName, Baseline: o.Baseline, Kernel: o.Kernel, KernelSHA256: o.KernelSHA256, Initrd: o.Initrd, InitrdSHA256: o.InitrdSHA256}
+	guest = config.Crosvm{CloudRoot: o.CloudRoot, Binary: o.Binary, BinarySHA256: o.BinarySHA256, QemuImg: o.QemuImg, BaselineName: o.BaselineName, Baseline: o.Baseline, Kernel: o.Kernel, KernelSHA256: o.KernelSHA256, Initrd: o.Initrd, InitrdSHA256: o.InitrdSHA256}
 	var helper string
 	if bundledLinuxHelperSHA256 != "" {
 		exe, err := os.Executable()

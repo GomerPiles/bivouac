@@ -16,9 +16,10 @@ import (
 // Only supplied flags are recorded. Omission prompts in the wizard, while
 // --flag=false explicitly declines even when the interactive default is yes.
 type wizard struct {
-	in    *bufio.Scanner
-	out   io.Writer
-	flags map[string]string
+	in         *bufio.Scanner
+	out        io.Writer
+	flags      map[string]string
+	poolDigest string
 }
 
 func parseWizard(args []string, in io.Reader, out io.Writer) (wizard, error) {
@@ -29,9 +30,9 @@ func parseWizard(args []string, in io.Reader, out io.Writer) (wizard, error) {
 		_, _ = fmt.Fprint(out, `bivouac setup [options]
 
 Press Enter for the value in brackets. Supply flags to skip individual questions.
-For a prepared PC with trusted jobs, save locally with
+For a runtime-inclusive download and trusted jobs, save locally with
 
-  bivouac setup --non-interactive --pool pool.toml --trust-sandbox --download-runner --linux bivouac-linux.zip --linux-sha256 HASH --ssh-key PATH --app-key-file FILE --save
+  bivouac setup --non-interactive --pool pool.toml --trust-sandbox --download-runner --linux ubuntu --app-key-file FILE --save
 
 Use --enroll to join the pool, then add --start-at-login and --accept-jobs
 to run unattended after sign-in. Use file paths only. Never paste key material.
@@ -54,8 +55,11 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 	fs.String("windows-image", "", "HCS image name if the VM host has multiple images")
 	fs.String("hcs-image-dir", "", "protected HCS factory output directory for a new VM host")
 	fs.Bool("start-vmhost", false, "start an already installed HCS VM host if stopped")
-	fs.String("linux", "", "trusted Linux ZIP, HTTPS URL, bivouac-linux.json or prepared options")
+	fs.String("linux", "", "ubuntu (stock 24.04 LTS), trusted Linux ZIP, HTTPS URL, bivouac-linux.json or prepared options")
 	fs.String("linux-sha256", "", "trusted SHA-256 from --pack-linux for a local or downloaded ZIP")
+	fs.String("linux-cloud", "", "custom Ubuntu 24.04 amd64 cloud image JSON with pinned QCOW2 disk, kernel and initrd")
+	fs.String("linux-runtime", "", "trusted local Crosvm and qemu-img directory if omitted from the download")
+	fs.String("runtime-sha256", "", "trusted runtime directory digest for --linux-runtime")
 	fs.String("linux-source", "", "build a fresh image from trusted native Crosvm options and a bootable generic source")
 	fs.String("linux-helper", "", "Linux guest helper file for native or prepared options (default packaged helper)")
 	fs.String("linux-user", "", "Linux guest account for native or prepared options (default ciuser)")
@@ -93,7 +97,7 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 		if w.on("check-sandbox") && !slices.Contains([]string{"check-sandbox", "download-runner", "non-interactive"}, name) {
 			return wizard{}, errUsage
 		}
-		if w.on("check-linux") && !slices.Contains([]string{"check-linux", "linux", "linux-source", "linux-user", "linux-helper", "linux-sha256", "ssh-key", "non-interactive"}, name) {
+		if w.on("check-linux") && !slices.Contains([]string{"check-linux", "linux", "linux-cloud", "linux-runtime", "runtime-sha256", "linux-source", "linux-user", "linux-helper", "linux-sha256", "ssh-key", "non-interactive"}, name) {
 			return wizard{}, errUsage
 		}
 		if w.on("plan") && !slices.Contains([]string{"plan", "windows", "pool", "non-interactive", "hcs-image-dir"}, name) {
@@ -110,6 +114,12 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 		if w.flags["windows"] == "" {
 			w.flags["windows"] = "hcs"
 		}
+	}
+	if w.flags["linux-cloud"] != "" || w.flags["linux-runtime"] != "" || w.flags["runtime-sha256"] != "" {
+		if w.flags["linux"] != "" && !strings.EqualFold(w.flags["linux"], "ubuntu") {
+			return wizard{}, errors.New("cloud image and runtime flags require --linux ubuntu")
+		}
+		w.flags["linux"] = "ubuntu"
 	}
 	if w.flags["linux-source"] != "" && (w.flags["linux"] != "" || w.flags["linux-sha256"] != "") {
 		return wizard{}, errors.New("choose either --linux-source for a build or --linux for a prepared image")
@@ -139,7 +149,7 @@ func (w wizard) validate(sandbox, saved bool) error {
 		return errors.New("--trust-sandbox and --download-runner require Windows Sandbox")
 	}
 	if saved {
-		for _, name := range []string{"linux", "linux-source", "linux-sha256", "linux-user", "linux-helper", "ssh-key", "windows-image", "app-key-file", "hcs-image-dir"} {
+		for _, name := range []string{"linux", "linux-cloud", "linux-runtime", "runtime-sha256", "linux-source", "linux-sha256", "linux-user", "linux-helper", "ssh-key", "windows-image", "app-key-file", "hcs-image-dir"} {
 			if w.flags[name] != "" {
 				return fmt.Errorf("cannot replace --%s when resuming a saved setup. Omit the first-install inputs", name)
 			}
@@ -164,7 +174,14 @@ func (w wizard) validate(sandbox, saved bool) error {
 		if path == "" && source == "" {
 			missing = append(missing, "--linux or --linux-source")
 		}
-		if w.flags["ssh-key"] == "" {
+		if strings.EqualFold(path, "ubuntu") {
+			if w.flags["linux-runtime"] == "" && bundledCrosvmSHA256 == "" {
+				missing = append(missing, "--linux-runtime")
+			}
+			if w.flags["linux-runtime"] != "" && w.flags["runtime-sha256"] == "" {
+				missing = append(missing, "--runtime-sha256")
+			}
+		} else if w.flags["ssh-key"] == "" {
 			missing = append(missing, "--ssh-key")
 		}
 		if linuxZIP(path) && w.flags["linux-sha256"] == "" {
@@ -194,8 +211,10 @@ func (w wizard) backend() (string, error) {
      Stay signed in. Repeated launches consume kernel memory until reboot.
      Jobs can reach this PC and LAN. Shared caching is off for both guests.
 
-  2  HCS (prepared Windows VM)
-     Choose this for guarded networking, shared caching or preinstalled tools.
+  2  HCS (recommended for dedicated CI and jobs that need stronger isolation)
+     Guarded networking, shared caching and a controlled Windows image.
+     HCS is the isolation option to evaluate for untrusted Windows code.
+     Today all backends require trusted jobs, including HCS and Linux.
      Requires a prepared image, more disk space and a VM host service.
 
 Both share one slot with Linux. Press Enter for the option in brackets.
@@ -265,6 +284,14 @@ func (w wizard) confirm(name, prompt string, defaultYes bool) (bool, error) {
 }
 
 func (w wizard) checkLinuxFlags(path string) error {
+	if strings.EqualFold(path, "ubuntu") {
+		if w.flags["ssh-key"] != "" || w.flags["linux-user"] != "" {
+			return errors.New("stock Ubuntu creates a dedicated guest account and local SSH key. Omit --ssh-key and --linux-user")
+		}
+		if w.flags["runtime-sha256"] != "" && w.flags["linux-runtime"] == "" {
+			return errors.New("--runtime-sha256 requires --linux-runtime")
+		}
+	}
 	if path != "" && !linuxZIP(path) && w.flags["linux-sha256"] != "" {
 		return errors.New("--linux-sha256 requires a Linux ZIP or HTTPS URL")
 	}

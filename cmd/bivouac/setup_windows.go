@@ -190,6 +190,11 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		return sizeErr
 	}
 	if w.on("plan") {
+		if bundledCrosvmSHA256 == "" {
+			_, _ = fmt.Fprintln(out, "Stock Ubuntu   This build omits Crosvm and qemu-img. Use a runtime-inclusive package, trusted --linux-runtime with --runtime-sha256, or a prepared Linux bundle.")
+		} else {
+			_, _ = fmt.Fprintln(out, "Stock Ubuntu   Includes Crosvm and qemu-img. Setup verifies the tools before preparing the image.")
+		}
 		if !sandbox {
 			if err := hcsPlan(ctx, out, w.flags["hcs-image-dir"]); err != nil {
 				return err
@@ -202,7 +207,7 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		return nil
 	}
 	if saved == nil && poolPath == "" {
-		_, _ = fmt.Fprintln(out, "On a configured host, run bivouac setup --export-pool pool.toml --pack-linux bivouac-linux.zip and bring both files here.")
+		_, _ = fmt.Fprintln(out, "To share routing settings, run bivouac setup --export-pool pool.toml on a pool member. Transfer only the trusted profile. A stock Linux install needs no disk from that host.")
 		path, err := w.ask("Trusted pool file", "pool.toml")
 		if err != nil {
 			return err
@@ -307,12 +312,13 @@ func (w wizard) verifyAndEnroll(ctx context.Context, layout paths.Layout, c *con
 }
 
 func (w wizard) startup(ctx context.Context, install, start func(context.Context) error) error {
+	_, _ = fmt.Fprintln(w.out, "Run bivouac start or bivouac restart later. Use bivouac shutdown to finish jobs and stop Bivouac only. Add --force to cancel jobs.")
 	installLogin, err := w.confirm("start-at-login", "Start the manager at sign-in? Choose yes for a dedicated PC, no for manual runs.", false)
 	if err != nil {
 		return err
 	}
 	if !installLogin {
-		_, _ = fmt.Fprintln(w.out, "CI stays off. For foreground use, run bivouac on and then bivouac run.")
+		_, _ = fmt.Fprintln(w.out, "CI stays off. Run bivouac start for a background manager, or bivouac install to enable sign-in startup later.")
 		return nil
 	}
 	if err := install(ctx); err != nil {
@@ -323,7 +329,7 @@ func (w wizard) startup(ctx context.Context, install, start func(context.Context
 		return err
 	}
 	if !accept {
-		_, _ = fmt.Fprintln(w.out, "CI stays off. Run bivouac on when ready.")
+		_, _ = fmt.Fprintln(w.out, "CI stays off. Run bivouac start when ready.")
 		return nil
 	}
 	return start(ctx)

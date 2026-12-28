@@ -663,35 +663,24 @@ Sandbox needs no Windows image or VM host service. **Only accept trusted
 jobs.** Sandbox permits access to the host and LAN. Exclude untrusted pull
 requests before enrollment. Sandbox disables shared caching for both guests.
 
-1. On a configured Windows scale set host, run the new CLI with that host's
-   `BIVOUAC_HOME`. For a credential-free generic disk, wait for CI to be
-   off and the manager stopped. Only use a source safe to share in full.
-   Setup prepares a copy and tests it before export. Omit `--prepare-linux`
-   for a disk already captured by the factory.
-
-   ```powershell
-   .\bivouac.exe setup --export-pool pool.toml --pack-linux bivouac-linux.zip --prepare-linux
-   ```
-
-   Transfer both files privately. The trusted pool file pins the ZIP and
-   shares GitHub App identifiers, runner group and routing labels. Each host
-   gets unique set names, so workflows must target shared labels. Keep the
-   guest SSH key and App PEM separate. Never copy controller state.
+1. Obtain a trusted `pool.toml`. A configured Windows pool member can create
+   it with `bivouac setup --export-pool pool.toml` in its home environment.
+   Transfer it privately. It shares GitHub App identifiers, runner group and
+   routing labels. Each host gets unique set names, so workflows must target
+   shared labels. Supply the App PEM separately. Never copy controller state.
 2. Extract the [Windows ZIP](../README.md#build) to a permanent local
-   directory on each new PC. Keep the two companion binaries beside the
-   CLI. Place the pool file and Linux ZIP there. From that directory in a
+   directory on each new PC. Keep all companion files beside the CLI.
+   Place the pool file there. From that directory in a
    normal PowerShell window run `.\bivouac.exe setup`. Add `--plan` for a
    read-only preview. Flags skip their matching questions.
 3. Choose Sandbox or [HCS](#hcs-setup) and select the trusted pool file.
-   If setup cannot confirm firmware
-   virtualization, follow its UEFI instructions and check AMD SVM Mode or
+   If setup cannot confirm firmware virtualization, follow its UEFI
+   instructions and check AMD SVM Mode or
    Intel VT-x. Review Windows changes before approving elevation. Restart
    if prompted and repeat the command. If `wsb.exe` remains unavailable,
    update Windows Sandbox in Microsoft Store and check its app execution alias.
-4. Setup finds
-   `bivouac-linux.zip` beside the profile, verifies it and installs the
-   image and tools. Supply the absolute path to the SSH key authorized by
-   that image. Two sequential cold boots check readiness, unique machine
+4. Accept Ubuntu for a fresh CI guest or select [existing inputs](#linux-setup-inputs).
+   Two sequential cold boots check readiness, unique machine
    IDs and SSH host keys. For Sandbox, Enter approves the pinned runner
    download. An offline guest checks desktop access, hardware D3D12,
    encrypted delivery and listener startup.
@@ -707,6 +696,25 @@ alone. Keep the interactive Windows session signed in for Sandbox CI.
 Use `setup --check-linux` to prepare and test Linux without GitHub credentials.
 Only use trusted inputs. Setup executes the supplied runtime.
 
+- **Ubuntu** (default) downloads a pinned Ubuntu Server 24.04 LTS amd64
+  cloud image, kernel and initrd. It provisions Git, build tools, Docker,
+  graphics and an unregistered runner on a disposable clone. Setup creates
+  the guest SSH key locally. Allow 24 GiB for the expanded root, space for
+  capture and [guest storage](crosvm.md), and public internet access.
+  Run `setup --check-linux --linux ubuntu` with a [runtime-inclusive build](../tools/crosvm/README.md).
+  For a separate runtime supply `--linux-runtime DIR --runtime-sha256 HASH`
+  with the extracted `bivouac-runtime` directory and digest from its builder.
+- **Custom cloud image** uses `--linux-cloud cloud.json`. Supply a trusted
+  JSON object with `Disk`, `Kernel`, `Initrd` (absolute local paths or
+  plain HTTPS URLs), `DiskSHA256`, `KernelSHA256` and `InitrdSHA256`.
+  Use the same Ubuntu version and architecture, standalone QCOW2 up to
+  24 GiB, root on vda1, cloud-init NoCloud, OpenSSH and matching boot files.
+- **Paired export** combines `--export-pool pool.toml` with
+  `--pack-linux bivouac-linux.zip` on a host with a prepared image.
+  For a credential-free generic disk safe to share in full, add
+  `--prepare-linux` while CI is off and the manager is stopped.
+  Setup discovers the ZIP beside the profile and verifies its digest.
+  Provide the matching guest SSH key separately with `--ssh-key PATH`.
 - For a separate ZIP, run `setup --pack-linux bivouac-linux.zip` on the
   source host. Supply `--linux PATH --linux-sha256 HASH` using the hash from
   that host. An HTTPS URL without credentials, query or fragment also works.
@@ -726,7 +734,9 @@ Only use trusted inputs. Setup executes the supplied runtime.
 
 ### HCS setup
 
-Choose HCS for guarded networking, shared caching or preinstalled tools.
+Prefer HCS for dedicated Windows CI, guarded networking and preinstalled
+tools. All providers require trusted jobs. See
+[untrusted workflow readiness](https://github.com/GomerPiles/bivouac/issues/67).
 Preview with `setup --plan --windows hcs`. Setup selects the sole compatible
 image on a running VM host. With several choices use `--windows-image NAME`.
 
@@ -743,12 +753,12 @@ installation under the same account running setup.
 
 Use a normal signed-in session on a prepared host. `--non-interactive`
 never reads stdin or requests elevation. Use interactive setup for missing
-Windows features or VM host installation. With the paired export above,
+Windows features or VM host installation. With a runtime-inclusive ZIP,
 this saves a trusted Sandbox configuration locally.
 
 ```powershell
 .\bivouac.exe setup --non-interactive --pool .\pool.toml `
-  --trust-sandbox --download-runner --ssh-key D:\Keys\guest `
+  --trust-sandbox --download-runner --linux ubuntu `
   --app-key-file D:\Keys\app.pem --save
 ```
 
@@ -761,6 +771,23 @@ manager stopped. Omit first-install paths on resume.
 For HCS, replace `--trust-sandbox --download-runner` with `--windows hcs`.
 Use `--start-vmhost` to allow starting a stopped service. See
 `setup --help` for all flags.
+
+### Windows background controls
+
+Run these commands from a normal desktop terminal in the configured
+home. Choose startup at sign-in in setup or run `bivouac install` later.
+Use `bivouac uninstall` to remove login startup.
+
+| Command | Effect |
+| --- | --- |
+| `bivouac start` | Launch or resume the manager and accept jobs. |
+| `bivouac shutdown` | Stop intake, wait for current jobs and exit. |
+| `bivouac shutdown --force` | Request cancellation immediately, wait for owned guest cleanup and exit. |
+| `bivouac restart` | Finish current jobs, exit, then resume intake. |
+| `bivouac status` | Inspect the manager and jobs. |
+
+Shutdown leaves CI off across sign-ins until you start it again. Graceful
+shutdown has no time limit. These commands affect Bivouac only.
 
 ### Portable operation
 

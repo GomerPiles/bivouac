@@ -15,6 +15,7 @@ Caching and command aliases are optional. Bivouac does not add itself to PATH.
 CLI: `bivouac` (alias `biv`).
 
 - `on` / `off` / `drain` / `stop` / `status`
+- Windows [background controls](docs/operations.md#windows-background-controls) `start`, `shutdown`, `shutdown --force`, `restart`
 - `run` (foreground daemon), `install` / `uninstall`
 - `doctor`, `config validate`, `secret set`, `image build` / `inspect` / `cleanup`, `vz import` / `list` / `cleanup`
 
@@ -25,12 +26,10 @@ For the experimental Windows x64 ZIP and checksum, run
 and run `.\bivouac.exe setup --plan` in a normal PowerShell window.
 [Windows setup](docs/operations.md#windows-host) shares one slot between
 Windows and Linux. The default Sandbox can reach the host and LAN.
-Use it only for trusted jobs. Choose `setup --windows hcs` for HCS.
-On a configured Windows host with a prepared Linux image, run
-`bivouac setup --export-pool pool.toml --pack-linux bivouac-linux.zip`.
-For a credential-free generic disk, [add `--prepare-linux`](docs/operations.md#join-a-pool-from-windows-x64).
-Bring both files privately. Setup verifies, installs and tests Linux.
-It can also [prepare a bootable generic source](docs/operations.md#linux-setup-inputs).
+Use it only for trusted jobs. Prefer `setup --windows hcs` for dedicated CI.
+For a fresh Ubuntu guest, build the ZIP with `--runtime-dir DIR` containing
+[the Windows tools](tools/crosvm/README.md). A plain build omits those
+tools and accepts a separately verified runtime or prepared Linux inputs.
 Run `.\bivouac.exe setup` for guided choices or see
 [unattended Windows setup](docs/operations.md#unattended-windows-setup).
 

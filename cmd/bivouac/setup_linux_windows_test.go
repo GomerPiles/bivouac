@@ -106,7 +106,7 @@ func TestSetupLinuxBuildPackInstall(t *testing.T) {
 	src := config.Crosvm{
 		Root: filepath.Join(dir, "root"), User: "runner",
 		Binary: write(dir, "crosvm.exe", data), BinarySHA256: pin, QemuImg: write(dir, "qemu-img.exe", data),
-		BaselineName: "generic", Baseline: write(dir, "source.raw", data),
+		CloudRoot: true, BaselineName: "generic", Baseline: write(dir, "source.raw", data),
 		Kernel: write(dir, "kernel", data), KernelSHA256: pin, Initrd: write(dir, "initrd", data), InitrdSHA256: pin,
 		Helper: write(dir, "helper", helper), SSHKey: write(dir, "placeholder", data),
 	}
@@ -197,7 +197,7 @@ func TestSetupLinuxBuildPackInstall(t *testing.T) {
 	if err := setup.CheckLinux(got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Baseline == built.Baseline || got.Root != filepath.Join(l.VMs, "linux") || got.SSHKey != src.SSHKey || !got.GPU {
+	if !got.CloudRoot || got.Baseline == built.Baseline || got.Root != filepath.Join(l.VMs, "linux") || got.SSHKey != src.SSHKey || !got.GPU {
 		t.Fatal("import did not rebase paths")
 	}
 	write(filepath.Dir(built.Baseline), "manifest.json", []byte("{}"))
