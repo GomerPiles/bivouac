@@ -1,0 +1,66 @@
+name: Update upstream pins
+
+on:
+  schedule:
+    - cron: '0 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  bump-pins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Refresh upstream pins
+        id: bump
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          summary="$(go run ./tools/bump-pins --write)"
+          printf '%s\n' "$summary"
+          if git diff --quiet internal/pins/pins.json; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "summary<<EOF"
+            printf '%s\n' "$summary"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - name: Verify tests
+        if: steps.bump.outputs.changed == 'true'
+        run: |
+          go test ./...
+          GOOS=windows GOARCH=amd64 go test -c -o /dev/null ./cmd/bivouac
+      - name: Open or update pull request
+        if: steps.bump.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SUMMARY: ${{ steps.bump.outputs.summary }}
+        run: |
+          set -euo pipefail
+          branch="chore/bump-upstream-pins"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add internal/pins/pins.json
+          git commit -m "chore: bump pinned upstream inputs"
+          git push --force-with-lease origin "$branch"
+          if gh pr list --head "$branch" --state open --json number --jq '.[0].number' | grep -q .; then
+            gh pr edit "$branch" --body "$(printf 'Automated weekly refresh of SHA-256-pinned upstream inputs in `internal/pins/pins.json`.\n\n```\n%s\n```\n' "$SUMMARY")"
+          else
+            gh pr create \
+              --base main \
+              --head "$branch" \
+              --title "chore: bump pinned upstream inputs" \
+              --body "$(printf 'Automated weekly refresh of SHA-256-pinned upstream inputs in `internal/pins/pins.json`.\n\n```\n%s\n```\n' "$SUMMARY")"
+          fi

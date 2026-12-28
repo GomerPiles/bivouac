@@ -119,7 +119,7 @@ func TestSandboxSetupDownload(t *testing.T) {
 	pin := fmt.Sprintf("%x", sha256.Sum256([]byte("good")))
 	for _, body := range []string{"", "good+", "bad!", "good"} {
 		client := &http.Client{Transport: runnerTransport(func(req *http.Request) (*http.Response, error) {
-			if req.URL.String() != runnerURL || req.Method != "GET" {
+			if req.URL.String() != sandboxRunnerPin().URL("win-x64") || req.Method != "GET" {
 				t.Fatal("unexpected request")
 			}
 			if body == "" {
