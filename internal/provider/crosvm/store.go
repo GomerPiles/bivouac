@@ -114,9 +114,19 @@ func rawBaselineSize(path string) (uint64, error) {
 }
 
 func verifyLaunchInputs(o Options) error {
+	if o.Seed != "" {
+		info, err := os.Stat(o.Seed)
+		if err != nil || !info.Mode().IsRegular() || info.Size() != 4<<20 || pinned(o.Seed, o.SeedSHA256) != nil {
+			return errors.New("cloud factory seed changed")
+		}
+	}
 	if _, err := rawBaselineSize(o.Baseline); err != nil {
 		return err
 	}
+	return verifyRenderer(o)
+}
+
+func verifyRenderer(o Options) error {
 	// The Windows executable imports the DLL even without --gpu. Its own
 	// digest cannot distinguish two bundles with different renderers.
 	if err := pinned(filepath.Join(filepath.Dir(o.Binary), "gfxstream_backend.dll"), o.GfxstreamSHA256); err != nil {
@@ -129,9 +139,17 @@ func verifySetupInputs(o Options) error {
 	if err := verifyLaunchInputs(o); err != nil {
 		return err
 	}
-	for _, file := range []struct{ path, hash string }{{o.Binary, o.BinarySHA256}, {o.Kernel, o.KernelSHA256}, {o.Initrd, o.InitrdSHA256}} {
+	return verifyTools(o)
+}
+
+func verifyTools(o Options) error {
+	for _, file := range []struct{ name, path, hash string }{
+		{"Crosvm", o.Binary, o.BinarySHA256},
+		{"kernel", o.Kernel, o.KernelSHA256},
+		{"initrd", o.Initrd, o.InitrdSHA256},
+	} {
 		if err := pinned(file.path, file.hash); err != nil {
-			return err
+			return fmt.Errorf("%s: %w", file.name, err)
 		}
 	}
 	return nil

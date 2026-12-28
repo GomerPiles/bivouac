@@ -24,13 +24,14 @@ import (
 	"github.com/GomerPiles/bivouac/internal/linuxguest"
 	"github.com/GomerPiles/bivouac/internal/paths"
 	"github.com/GomerPiles/bivouac/internal/provider/vz"
+	"github.com/GomerPiles/bivouac/internal/provider/winsandbox"
 	"github.com/GomerPiles/bivouac/internal/vm"
 	"github.com/GomerPiles/bivouac/internal/winrunner"
 )
 
 const usage = `usage: bivouac <command> [flags]
 
-Control (durable; survive reboots):
+` + lifecycleHelp + `Control (durable; survive reboots):
   on        accept jobs
   drain     accept no new jobs, finish active jobs, dispose of guests, idle
   stop      cancel active jobs now, destroy guests, reclaim resources, idle
@@ -43,7 +44,7 @@ Daemon:
   uninstall remove the login item
 
 Setup:
-  doctor              check host, config, credentials, engines
+` + setupHelp + `  doctor              check host, config, credentials, engines
   config validate     check the config file   (also: config example, config path)
   secret set          store a credential-store item from a file or stdin
   secret check        report whether an item exists   (also: secret delete)
@@ -80,6 +81,13 @@ func run() int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if len(os.Args) >= 3 && os.Args[1] == "guest" && os.Args[2] == "sandbox" {
+		code, err := winsandbox.Guest(ctx, os.Args[3:])
+		if err != nil {
+			return 1
+		}
+		return int(code)
+	}
 	if err := dispatch(ctx, os.Args[1], os.Args[2:]); err != nil {
 		if errors.Is(err, errUsage) {
 			fmt.Fprint(os.Stderr, usage)
@@ -106,6 +114,9 @@ type guestTaskExit uint32
 func (guestTaskExit) Error() string { return "guest task payload failed" }
 
 func dispatch(ctx context.Context, cmd string, args []string) error {
+	if cmd == "setup" {
+		return setupCmd(ctx, args, os.Stdin, os.Stdout)
+	}
 	if cmd == "login-run" {
 		return loginRun(ctx, args)
 	}
@@ -197,6 +208,8 @@ func dispatch(ctx context.Context, cmd string, args []string) error {
 	}
 	e := env{layout: layout, files: control.Files{Dir: layout.State}}
 	switch cmd {
+	case "start", "restart", "shutdown":
+		return e.lifecycle(ctx, cmd, args)
 	case "on", "drain", "stop", "off":
 		return e.setMode(ctx, control.Mode(cmd), args)
 	case "status":

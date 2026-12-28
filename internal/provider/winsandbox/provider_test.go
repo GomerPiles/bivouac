@@ -3,6 +3,7 @@ package winsandbox
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,7 +48,7 @@ func (f *fakeClient) Version(context.Context) (wsb.Version, error) {
 
 func (f *fakeClient) Start(_ context.Context, id string, config wsb.Config) error {
 	f.note("start " + id)
-	if config.Networking != wsb.Enable || config.VGpu != wsb.Enable || config.MemoryMB != 4096 || len(config.MappedFolders) != 0 {
+	if config.Networking != wsb.Enable || config.VGpu != wsb.Enable || config.MemoryMB != 4096 || len(config.MappedFolders) != 1 || !config.MappedFolders[0].ReadOnly || config.MappedFolders[0].SandboxFolder != inputDir {
 		return errors.New("unexpected config")
 	}
 	started, err := id, error(nil)
@@ -83,6 +84,11 @@ func (f *fakeClient) Exec(_ context.Context, id string, argv []string) (uint32, 
 	return 0, nil
 }
 
+func (f *fakeClient) Connect(_ context.Context, id string) error {
+	f.note("connect " + id)
+	return nil
+}
+
 func (f *fakeClient) Stop(_ context.Context, id string) error {
 	f.note("stop " + id)
 	f.mu.Lock()
@@ -110,7 +116,13 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := &fixture{client: &fakeClient{}, pool: Pool{KernelBytes: 1 << 30, PhysicalBytes: 32 << 30}}
+	path := filepath.Join(t.TempDir(), "input")
+	data := []byte("test input")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
 	p, err := New(Options{
+		Trusted: true, Executable: path, RunnerArchive: path, RunnerSHA256: fmt.Sprintf("%x", sha256.Sum256(data)),
 		Name: "sandbox", ControllerID: controller, Dir: filepath.Join(t.TempDir(), "records"), MemoryMB: 4096, GPU: true,
 		Limits:   Limits{WarnPercent: 25, LimitPercent: 50},
 		Resolve:  func() (Client, error) { return f.client, nil },
@@ -393,7 +405,7 @@ func TestWaitReady(t *testing.T) {
 		}
 		return 0, nil
 	}
-	if err := f.p.WaitReady(context.Background(), instance); err != nil || attempts != 3 {
+	if err := f.p.waitSystem(context.Background(), instance); err != nil || attempts != 3 {
 		t.Fatal(err, attempts)
 	}
 	if !slices.Contains(f.client.calls, `exec `+rec.SandboxID+` C:\Windows\System32\cmd.exe /c exit 0`) {
@@ -429,7 +441,7 @@ func TestRunnerOperationsAreNotRetryable(t *testing.T) {
 	if err == nil || errors.As(err, &transport) {
 		t.Fatal("runner status", err)
 	}
-	if caps := f.p.Capabilities(); caps.HostLimit != 1 || caps.GPU != provider.GPUParavirtualized || caps.DesktopSession {
+	if caps := f.p.Capabilities(); caps.HostLimit != 1 || caps.GPU != provider.GPUParavirtualized || !caps.DesktopSession {
 		t.Fatal("capabilities", caps)
 	}
 	if err := f.p.Activate(context.Background()); err != nil {

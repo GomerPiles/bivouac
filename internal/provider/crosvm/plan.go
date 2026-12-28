@@ -45,6 +45,9 @@ const scratchDiskOptions = ",write-through=false,sparse=false"
 // Options select pinned local tools and an immutable generic baseline.
 // No arbitrary launch arguments, host shares, project setup or credentials.
 type Options struct {
+	CloudRoot       bool   `json:"cloud_root,omitempty"`
+	Seed            string `json:"seed,omitempty"`
+	SeedSHA256      string `json:"seed_sha256,omitempty"`
 	Name            string `json:"name"`
 	ControllerID    string `json:"controller_id"`
 	Root            string `json:"root"`
@@ -61,6 +64,9 @@ type Options struct {
 	GPU             bool   `json:"gpu"`
 }
 type Record struct {
+	CloudRoot       bool              `json:"cloud_root,omitempty"`
+	Seed            string            `json:"seed,omitempty"`
+	SeedSHA256      string            `json:"seed_sha256,omitempty"`
 	Meta            provider.Metadata `json:"meta"`
 	Name            string            `json:"name"`
 	Directory       string            `json:"directory"`
@@ -104,6 +110,11 @@ func (o Options) Validate() error {
 		!digest(o.KernelSHA256) || !digest(o.InitrdSHA256) {
 		return errors.New("invalid pinned Crosvm options")
 	}
+	if o.Seed != "" || o.SeedSHA256 != "" {
+		if o.Name != "setup" || !o.CloudRoot || !digest(o.SeedSHA256) || !filepath.IsAbs(o.Seed) || len(filepath.VolumeName(o.Seed)) > 2 || strings.ContainsAny(o.Seed, "\x00\r\n,") || filepath.Clean(o.Seed) != o.Seed {
+			return errors.New("invalid cloud factory seed")
+		}
+	}
 	for _, path := range []string{o.Root, o.Binary, o.QemuImg, o.Baseline, o.Kernel, o.Initrd} {
 		if !filepath.IsAbs(path) || strings.ContainsAny(path, "\x00\r\n,") {
 			return errors.New("crosvm requires absolute local paths without option separators")
@@ -113,7 +124,7 @@ func (o Options) Validate() error {
 	if root == filepath.VolumeName(root)+string(filepath.Separator) || strings.HasPrefix(root, `\\`) {
 		return errors.New("crosvm requires a dedicated local instance root")
 	}
-	for _, path := range []string{o.Binary, o.QemuImg, o.Baseline, o.Kernel, o.Initrd} {
+	for _, path := range []string{o.Binary, o.QemuImg, o.Baseline, o.Kernel, o.Initrd, o.Seed} {
 		if strings.HasPrefix(strings.ToLower(filepath.Clean(path)), strings.ToLower(root)+string(filepath.Separator)) {
 			return errors.New("crosvm tools and baseline must be outside disposable storage")
 		}
@@ -131,7 +142,10 @@ func (o Options) Canonical() (Options, error) {
 	if err := o.Validate(); err != nil {
 		return Options{}, err
 	}
-	for _, path := range []*string{&o.Root, &o.Binary, &o.QemuImg, &o.Baseline, &o.Kernel, &o.Initrd} {
+	for _, path := range []*string{&o.Root, &o.Binary, &o.QemuImg, &o.Baseline, &o.Kernel, &o.Initrd, &o.Seed} {
+		if path == &o.Seed && o.Seed == "" {
+			continue
+		}
 		resolved, err := resolvePath(*path)
 		switch {
 		case err == nil:
@@ -212,8 +226,8 @@ func Plan(o Options, spec provider.Spec, port int, host []netip.Prefix, snapshot
 	directory := filepath.Join(filepath.Clean(o.Root), id)
 	meta := spec.Meta
 	meta.NetworkPolicy = Policy
-	return Record{Meta: meta, Name: spec.Name, Directory: directory, Disk: filepath.Join(directory, "disk.qcow2"), Scratch: filepath.Join(directory, "scratch.raw"), Binary: o.Binary, BinarySHA256: o.BinarySHA256,
-		GfxstreamSHA256: o.GfxstreamSHA256, Baseline: o.Baseline, CPU: spec.CPU, MemoryMB: spec.MemoryMB, GPU: o.GPU, SSHPort: port, Policy: Policy, HostPrefixes: prefixes, HostSnapshot: snapshot}, nil
+	return Record{CloudRoot: o.CloudRoot, Seed: o.Seed, SeedSHA256: o.SeedSHA256, Meta: meta, Name: spec.Name, Directory: directory, Disk: filepath.Join(directory, "disk.qcow2"), Scratch: filepath.Join(directory, "scratch.raw"), Binary: o.Binary, BinarySHA256: o.BinarySHA256, GfxstreamSHA256: o.GfxstreamSHA256,
+		Baseline: o.Baseline, CPU: spec.CPU, MemoryMB: spec.MemoryMB, GPU: o.GPU, SSHPort: port, Policy: Policy, HostPrefixes: prefixes, HostSnapshot: snapshot}, nil
 }
 func Equal(a, b Record) bool {
 	return reflect.DeepEqual(a, b)
@@ -238,6 +252,14 @@ func Launch(o Options, r Record) (args []string, environment []string, err error
 	}
 	args = []string{"--log-level", "error", "run-mp", "--hypervisor", "whpx", "--name", r.Name, "--cpus", "num-cores=" + strconv.Itoa(r.CPU), "--mem", "size=" + strconv.Itoa(r.MemoryMB),
 		"--block", r.Disk + rootDiskOptions, "--block", r.Scratch + scratchDiskOptions, "--initrd", o.Initrd, "--serial", "type=file,path=" + filepath.Join(r.Directory, "serial.log") + ",num=1,console=true,stdin=false", "--params", kernelOptions}
+	// Ubuntu cloud images put their root on vda1. vdb is always scratch.
+	if r.CloudRoot {
+		args[len(args)-1] = strings.Replace(kernelOptions, "/dev/vda2", "/dev/vda1", 1)
+	}
+	if r.Seed != "" {
+		args[len(args)-1] += " ds=nocloud"
+		args = append(args, "--block", r.Seed+",ro")
+	}
 	if r.GPU {
 		args = append(args, "--gpu", gpuOptions)
 	}

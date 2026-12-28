@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GomerPiles/bivouac/internal/guestagent"
 	"github.com/GomerPiles/bivouac/internal/guesttune"
 	"github.com/GomerPiles/bivouac/internal/vzrecipe"
 
@@ -143,11 +144,21 @@ type HCS struct {
 // reboot, so admission warns, then stops, at these percentages of physical
 // memory (0 selects 25 and 50).
 type WinSandbox struct {
-	Experimental           bool `toml:"experimental"`
-	MemoryGB               int  `toml:"memory_gb"`
-	GPU                    bool `toml:"gpu"`
-	KernelPoolWarnPercent  int  `toml:"kernel_pool_warn_percent"`
-	KernelPoolLimitPercent int  `toml:"kernel_pool_limit_percent"`
+	Window                 string `toml:"window,omitempty"`
+	Trusted                bool   `toml:"trusted"`
+	RunnerArchive          string `toml:"runner_archive"`
+	RunnerSHA256           string `toml:"runner_sha256"`
+	Experimental           bool   `toml:"experimental"`
+	MemoryGB               int    `toml:"memory_gb"`
+	GPU                    bool   `toml:"gpu"`
+	KernelPoolWarnPercent  int    `toml:"kernel_pool_warn_percent"`
+	KernelPoolLimitPercent int    `toml:"kernel_pool_limit_percent"`
+}
+
+const DefaultSandboxWindow = "minimized"
+
+func ValidSandboxWindow(mode string) bool {
+	return mode == DefaultSandboxWindow || mode == "hidden" || mode == "visible"
 }
 
 // KernelPoolPercents returns the effective warn and limit thresholds.
@@ -163,6 +174,7 @@ func (w WinSandbox) KernelPoolPercents() (warn, limit int) {
 }
 
 type Crosvm struct {
+	CloudRoot       bool   `toml:"cloud_root,omitempty"`
 	Experimental    bool   `toml:"experimental"`
 	Root            string `toml:"root"`
 	Binary          string `toml:"binary"`
@@ -389,6 +401,9 @@ func (c *Config) applyCacheDefaults(md toml.MetaData) {
 func (c *Config) applyDefaults() {
 	isIsolatedCache := false
 	for _, p := range c.Providers {
+		if p.WinSandbox != nil && p.WinSandbox.Window == "" {
+			p.WinSandbox.Window = DefaultSandboxWindow
+		}
 		if p.Type == "crosvm" || p.Type == "hcs" || p.Type == "vz" || p.Type == "winsandbox" {
 			isIsolatedCache = true
 		}
@@ -599,7 +614,7 @@ func (c *Config) Validate() error {
 			if !h.Experimental {
 				errs = append(errs, fmt.Errorf("provider %q: hcs requires experimental = true until live validation is complete", name))
 			}
-			if !nameRE.MatchString(h.Image) || !nameRE.MatchString(h.GuestName) || len(h.GuestName) > 15 || !nameRE.MatchString(h.GuestUser) {
+			if !nameRE.MatchString(h.Image) || !nameRE.MatchString(h.GuestName) || len(h.GuestName) > 15 || !guestagent.ValidWindowsUser(h.GuestUser) {
 				errs = append(errs, fmt.Errorf("provider %q: hcs needs a VM host image name and the image's guest name (at most 15 characters) and user", name))
 			}
 			if h.CPU < 1 || h.CPU > 64 || h.MemoryGB < 1 || h.MemoryGB > 256 {
@@ -620,8 +635,17 @@ func (c *Config) Validate() error {
 				continue
 			}
 			w := p.WinSandbox
+			if !ValidSandboxWindow(w.Window) {
+				errs = append(errs, fmt.Errorf("provider %q: winsandbox window must be minimized, hidden or visible", name))
+			}
 			if !w.Experimental {
-				errs = append(errs, fmt.Errorf("provider %q: winsandbox requires experimental = true until its runner transport is built", name))
+				errs = append(errs, fmt.Errorf("provider %q: winsandbox requires experimental = true", name))
+			}
+			if !w.Trusted {
+				errs = append(errs, fmt.Errorf("provider %q: winsandbox requires trusted = true because jobs can reach the host and LAN", name))
+			}
+			if !windowsPath(w.RunnerArchive) || len(w.RunnerSHA256) != 64 || strings.Trim(w.RunnerSHA256, "0123456789abcdefABCDEF") != "" {
+				errs = append(errs, fmt.Errorf("provider %q: winsandbox requires an absolute local runner_archive and runner_sha256", name))
 			}
 			if w.MemoryGB < 2 || w.MemoryGB > 64 {
 				errs = append(errs, fmt.Errorf("provider %q: winsandbox requires memory_gb in 2..64", name))

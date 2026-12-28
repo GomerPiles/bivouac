@@ -76,6 +76,11 @@ presentation. There is no emulated Windows desktop in this provider.
 
 ## Prepared images
 
+For a new PC, [Windows setup](operations.md#linux-setup-inputs) can
+provision Ubuntu from a cloud image, capture a generic runner disk or
+import a verified Linux ZIP. The manual commands below assume the generic
+runner prerequisites above.
+
 Prepared images add the exact selected helper at
 `/usr/local/libexec/bivouac-guest` and persistent public DNS. Readiness verifies
 both before reuse and still checks ownership, GPU/CDI, runner state and native

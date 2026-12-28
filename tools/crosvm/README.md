@@ -18,9 +18,13 @@ The tested runtime uses gfxstream
 `f2a035a1d2cbc05f77c235b4ea6654f0c2610ae5` (ABI 0.1.2), rutabaga 0.1.80,
 Vulkano 0.33 and libslirp 4.7.0. The guest uses matching Mesa 26.0.8 gfxstream.
 Keep the native DLLs beside the executable and preserve their licence notices.
-Operators supply and verify this bundle; Bivouac does not download it or
-silently replace a production runtime. Pin the tested executable and DLL digests in
-configuration, and keep its complete DLL bundle immutable.
+For a runtime-inclusive build, stage `runtime/crosvm.exe`,
+`runtime/gfxstream_backend.dll` and `qemu/qemu-img.exe` with their other
+DLLs and a top-level
+`THIRD-PARTY-NOTICES.txt` under a separate directory. Include only tools
+you have verified and can distribute. Pass that directory to
+`go run ./tools/windows/package --runtime-dir DIR`. The packager prints the
+runtime digest and pins it in the CLI. Keep the deployed bundle immutable.
 
 Apply [gfxstream-windows.patch](gfxstream-windows.patch) to the pinned
 gfxstream checkout. In-process mappings require the lifetime patch even when

@@ -23,6 +23,7 @@ type Client interface {
 	Version(ctx context.Context) (wsb.Version, error)
 	Start(ctx context.Context, id string, config wsb.Config) error
 	List(ctx context.Context) ([]string, error)
+	Connect(ctx context.Context, id string) error
 	Exec(ctx context.Context, id string, argv []string) (uint32, error)
 	Stop(ctx context.Context, id string) error
 }
@@ -33,20 +34,27 @@ type Options struct {
 	Name         string
 	ControllerID string
 	// Dir holds the ownership records.
-	Dir      string
-	MemoryMB int
-	GPU      bool
-	Limits   Limits
-	Resolve  func() (Client, error)
-	ReadPool func() (Pool, error)
+	Dir           string
+	MemoryMB      int
+	Window        string
+	GPU           bool
+	Trusted       bool
+	Executable    string
+	RunnerArchive string
+	RunnerSHA256  string
+	Limits        Limits
+	Resolve       func() (Client, error)
+	ReadPool      func() (Pool, error)
 }
 
 // Provider manages at most one sandbox: wsb runs one per host.
 type Provider struct {
-	opts Options
-	poll time.Duration
+	opts    Options
+	poll    time.Duration
+	offline bool
+	boot    string
 
-	startMu sync.Mutex // List, then Start, as one step
+	startMu sync.Mutex // Serialize dispatch and teardown of its durable record.
 	mu      sync.Mutex
 	client  Client
 }
@@ -57,14 +65,12 @@ var (
 	_ provider.Admitter  = (*Provider)(nil)
 )
 
-var errNoTransport = errors.New("winsandbox: runner operations are not implemented until the mailbox transport lands")
-
-// The guest exposes no output, so readiness is an exit code from SYSTEM.
-var readyProbe = []string{`C:\Windows\System32\cmd.exe`, "/c", "exit", "0"}
-
 const readyProbeTimeout = 30 * time.Second
 
 func New(opts Options) (*Provider, error) {
+	if !opts.Trusted || !filepath.IsAbs(opts.Executable) || !filepath.IsAbs(opts.RunnerArchive) || len(opts.RunnerSHA256) != 64 {
+		return nil, errors.New("sandbox requires trusted jobs and a pinned Windows runner")
+	}
 	if opts.Name == "" || opts.ControllerID == "" || !filepath.IsAbs(opts.Dir) || opts.Resolve == nil || opts.ReadPool == nil {
 		return nil, errors.New("invalid winsandbox provider dependencies")
 	}
@@ -77,7 +83,7 @@ func New(opts Options) (*Provider, error) {
 	if err := makeRecordDir(opts.Dir); err != nil {
 		return nil, err
 	}
-	return &Provider{opts: opts, poll: time.Second}, nil
+	return &Provider{opts: opts, poll: time.Second, boot: bootID()}, nil
 }
 
 func (p *Provider) Name() string { return p.opts.Name }
@@ -87,7 +93,7 @@ func (p *Provider) Capabilities() provider.Capabilities {
 	if p.opts.GPU {
 		gpu = provider.GPUParavirtualized
 	}
-	return provider.Capabilities{GPU: gpu, DisplayTransport: "none", HostLimit: 1}
+	return provider.Capabilities{GPU: gpu, DesktopSession: true, DisplayTransport: "rdp", HostLimit: 1}
 }
 
 func (p *Provider) wsb() (Client, error) {
@@ -105,6 +111,12 @@ func (p *Provider) wsb() (Client, error) {
 
 // Activate checks that wsb resolves and answers. There is no runtime to start.
 func (p *Provider) Activate(ctx context.Context) error {
+	if err := p.prunePending(); err != nil {
+		return err
+	}
+	if err := CheckArchive(p.opts.RunnerArchive, p.opts.RunnerSHA256); err != nil {
+		return err
+	}
 	client, err := p.wsb()
 	if err != nil {
 		return err
@@ -140,9 +152,14 @@ func (p *Provider) Create(_ context.Context, spec provider.Spec) error {
 }
 
 func (p *Provider) Start(ctx context.Context, name string, launchLog io.Writer) error {
+	p.startMu.Lock()
+	defer p.startMu.Unlock()
 	rec, err := p.owned(name)
 	if err != nil {
 		return err
+	}
+	if rec.StartPending || rec.Staged {
+		return errors.New("sandbox start already attempted")
 	}
 	if a := p.Admission(); a.Blocked {
 		return errors.New("admission blocked: " + a.Reason)
@@ -151,8 +168,6 @@ func (p *Provider) Start(ctx context.Context, name string, launchLog io.Writer) 
 	if err != nil {
 		return err
 	}
-	p.startMu.Lock()
-	defer p.startMu.Unlock()
 	ids, err := client.List(ctx)
 	if err != nil {
 		return err
@@ -160,25 +175,79 @@ func (p *Provider) Start(ctx context.Context, name string, launchLog io.Writer) 
 	if len(ids) > 0 {
 		return fmt.Errorf("winsandbox start: %w", wsb.ErrSlotBusy)
 	}
-	config := wsb.Config{Networking: wsb.Enable, VGpu: wsb.Disable, MemoryMB: p.opts.MemoryMB}
+	dir := p.input(name)
+	if err = stage(dir, p.opts.Executable, p.opts.RunnerArchive, p.opts.RunnerSHA256); err != nil {
+		return err
+	}
+	rec.Staged = true
+	rec.StartPending = true
+	rec.BootID = p.boot
+	if err = p.save(rec); err != nil {
+		return errors.Join(err, unstage(dir))
+	}
+	config := wsb.Config{Networking: wsb.Enable, VGpu: wsb.Disable, MemoryMB: p.opts.MemoryMB,
+		MappedFolders: []wsb.MappedFolder{{HostFolder: dir, SandboxFolder: inputDir, ReadOnly: true}}}
+	if p.offline {
+		config.Networking = wsb.Disable
+	}
 	if p.opts.GPU {
 		config.VGpu = wsb.Enable
 	}
 	err = client.Start(ctx, rec.SandboxID, config)
+	rec.StartPending = false
 	if mismatch := (*wsb.MismatchError)(nil); errors.As(err, &mismatch) {
 		// The started sandbox holds the slot: record it so teardown stops it.
 		rec.SandboxID = mismatch.Started
 		return errors.Join(err, p.save(rec))
 	}
+	if errors.Is(err, wsb.ErrSlotBusy) {
+		return errors.Join(err, p.save(rec))
+	}
 	if err != nil {
+		return err
+	}
+	if err = p.save(rec); err != nil {
 		return err
 	}
 	_, err = fmt.Fprintf(launchLog, "Windows Sandbox %s started\n", rec.SandboxID)
 	return err
 }
 
-// WaitReady polls a trivial SYSTEM command until it exits 0.
+// Finish the desktop and listener checks before requesting a registration.
 func (p *Provider) WaitReady(ctx context.Context, name string) error {
+	if err := p.waitSystem(ctx, name); err != nil {
+		return err
+	}
+	c, id, err := p.session(ctx, name)
+	if err != nil {
+		return err
+	}
+	finishWindow := wsb.WatchWindow(ctx, id, p.opts.Window)
+	defer finishWindow()
+	if err := c.Connect(ctx, id); err != nil {
+		return err
+	}
+	code, err := c.Exec(ctx, id, bootstrapCommand())
+	if err != nil {
+		return fmt.Errorf("sandbox bootstrap: %w", err)
+	}
+	if code != 0 {
+		return bootstrapFailure(code)
+	}
+	return p.waitGuest(ctx, c, id, readyCode)
+}
+
+type bootstrapFailure uint32
+
+func (code bootstrapFailure) Error() string {
+	steps := [...]string{"mapped executable", "SYSTEM identity", "runner provisioning", "task registration", "task verification", "task start", "interactive runner check"}
+	if code >= 10 && code < 10+bootstrapFailure(len(steps)) {
+		return "Sandbox bootstrap failed at " + steps[code-10]
+	}
+	return "Sandbox bootstrap failed"
+}
+
+func (p *Provider) waitSystem(ctx context.Context, name string) error {
 	rec, err := p.owned(name)
 	if err != nil {
 		return err
@@ -196,7 +265,7 @@ func (p *Provider) WaitReady(ctx context.Context, name string) error {
 		if err == nil {
 			probeCtx, cancel := context.WithTimeout(ctx, readyProbeTimeout)
 			var code uint32
-			code, err = client.Exec(probeCtx, rec.SandboxID, readyProbe)
+			code, err = client.Exec(probeCtx, rec.SandboxID, []string{`C:\Windows\System32\cmd.exe`, "/c", "exit", "0"})
 			cancel()
 			if err == nil && code == 0 {
 				return nil
@@ -214,12 +283,11 @@ func (p *Provider) WaitReady(ctx context.Context, name string) error {
 	}
 }
 
-func (p *Provider) StartRunner(context.Context, string, []byte) error { return errNoTransport }
-func (p *Provider) StopRunner(context.Context, string) error          { return errNoTransport }
-func (p *Provider) RunnerStatus(context.Context, string) (provider.RunnerStatus, error) {
-	return provider.RunnerStatus{}, errNoTransport
+// Guest output is never mapped back to the host.
+func (p *Provider) CollectDiagnostics(_ context.Context, name, _ string) error {
+	_, err := p.owned(name)
+	return err
 }
-func (p *Provider) CollectDiagnostics(context.Context, string, string) error { return errNoTransport }
 
 func (p *Provider) Status(ctx context.Context, name string) (provider.Status, error) {
 	rec, err := p.load(name)
@@ -234,7 +302,8 @@ func (p *Provider) Status(ctx context.Context, name string) (provider.Status, er
 		return provider.Status{}, err
 	}
 	running, err := listed(ctx, client, rec.SandboxID)
-	if err != nil {
+	running = running && !rec.previousBoot(p.boot)
+	if err != nil || !rec.visible(running) {
 		return provider.Status{}, err
 	}
 	return provider.Status{Exists: true, Running: running, Owned: rec.Meta.ControllerID == p.opts.ControllerID, Meta: rec.Meta}, nil
@@ -242,26 +311,43 @@ func (p *Provider) Status(ctx context.Context, name string) (provider.Status, er
 
 // Stop has no graceful phase: wsb stop ends the sandbox.
 func (p *Provider) Stop(ctx context.Context, name string, _ time.Duration) error {
+	p.startMu.Lock()
+	defer p.startMu.Unlock()
 	rec, err := p.owned(name)
 	if err != nil {
 		return err
 	}
-	return p.stopListed(ctx, rec)
+	return p.stopListed(ctx, &rec)
 }
 
 func (p *Provider) Delete(ctx context.Context, name string) error {
+	p.startMu.Lock()
+	defer p.startMu.Unlock()
 	rec, err := p.owned(name)
 	if err != nil {
 		return err
 	}
-	if err := p.stopListed(ctx, rec); err != nil {
+	if err := p.stopListed(ctx, &rec); err != nil {
 		return err
+	}
+	if rec.Staged {
+		if err := unstage(p.input(name)); err != nil {
+			return err
+		}
+	}
+	if rec.StartPending {
+		rec.Staged = false
+		return p.save(rec)
 	}
 	return p.remove(name)
 }
 
 // stopListed stops only the recorded GUID, and only while it is listed.
-func (p *Provider) stopListed(ctx context.Context, rec record) error {
+func (p *Provider) stopListed(ctx context.Context, rec *record) error {
+	if rec.previousBoot(p.boot) {
+		rec.StartPending = false
+		return nil
+	}
 	client, err := p.wsb()
 	if err != nil {
 		return err
@@ -270,10 +356,19 @@ func (p *Provider) stopListed(ctx context.Context, rec record) error {
 	if err != nil || !running {
 		return err
 	}
+	if rec.StartPending {
+		// Record that this start took effect before Stop can remove its evidence.
+		rec.StartPending = false
+		if err := p.save(*rec); err != nil {
+			return err
+		}
+	}
+	finishWindow := wsb.WatchWindow(ctx, rec.SandboxID, p.opts.Window)
+	defer finishWindow()
 	return client.Stop(ctx, rec.SandboxID)
 }
 
-// List reports every record and every unrecorded sandbox, which holds the
+// List reports active records and every unrecorded sandbox, which holds the
 // host's only slot and is never touched.
 func (p *Provider) List(ctx context.Context) ([]provider.Owned, []provider.Foreign, error) {
 	recs, err := p.records()
@@ -291,8 +386,13 @@ func (p *Provider) List(ctx context.Context) ([]provider.Owned, []provider.Forei
 	var owned []provider.Owned
 	var foreign []provider.Foreign
 	for _, rec := range recs {
-		running := slices.Contains(ids, rec.SandboxID)
-		ids = slices.DeleteFunc(ids, func(id string) bool { return id == rec.SandboxID })
+		running := !rec.previousBoot(p.boot) && slices.Contains(ids, rec.SandboxID)
+		if !rec.visible(running) {
+			continue
+		}
+		if running {
+			ids = slices.DeleteFunc(ids, func(id string) bool { return id == rec.SandboxID })
+		}
 		if rec.Meta.ControllerID == p.opts.ControllerID {
 			owned = append(owned, provider.Owned{Name: rec.Name, Running: running, Meta: rec.Meta})
 		} else {

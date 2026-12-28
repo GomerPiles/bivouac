@@ -195,26 +195,7 @@ func setServiceDescriptor(handle windows.Handle, sddl string) error {
 // ProtectedRoot creates the journal directory administrator-only, or
 // accepts an existing one only if it is protected.
 func ProtectedRoot(dir string) error {
-	if err := winhost.CheckProtectedParents(dir); err != nil {
-		return err
-	}
-	if err := os.Mkdir(dir, 0o700); err == nil {
-		sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
-		if err != nil {
-			return err
-		}
-		owner, _, err := sd.Owner()
-		if err != nil {
-			return err
-		}
-		dacl, _, err := sd.DACL()
-		if err != nil {
-			return err
-		}
-		if err = windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, owner, nil, dacl, nil); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, os.ErrExist) {
+	if err := winhost.CreateAdminDir(dir); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
 	return winhost.CheckProtected(dir)

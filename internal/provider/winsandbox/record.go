@@ -14,9 +14,59 @@ import (
 
 // record is <Dir>/<instance name>.json.
 type record struct {
-	Name      string            `json:"name"`
-	SandboxID string            `json:"sandbox_id"`
-	Meta      provider.Metadata `json:"meta"`
+	Name         string            `json:"name"`
+	SandboxID    string            `json:"sandbox_id"`
+	Staged       bool              `json:"staged"`
+	StartPending bool              `json:"start_pending"`
+	BootID       string            `json:"boot_id,omitempty"`
+	Meta         provider.Metadata `json:"meta"`
+}
+
+// An interrupted wsb start can take effect after teardown observed an
+// empty slot. Keep its GUID after unstaging and expose it again only if
+// listed. No elapsed timeout proves the request can no longer complete.
+func (r record) visible(running bool) bool {
+	return !r.StartPending || r.Staged || running
+}
+
+func (r record) previousBoot(boot string) bool {
+	return boot != "" && r.BootID != "" && r.BootID != boot
+}
+
+// Forget only unstaged intents whose dispatch cannot survive a host reboot.
+func (p *Provider) prunePending() error {
+	if p.boot == "" {
+		return nil
+	}
+	p.startMu.Lock()
+	defer p.startMu.Unlock()
+	records, err := p.records()
+	if err != nil {
+		return err
+	}
+	for _, rec := range records {
+		if rec.Meta.ControllerID == p.opts.ControllerID && rec.StartPending && !rec.Staged && rec.previousBoot(p.boot) {
+			if err := p.remove(rec.Name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// The shared host budget needs a fresh wsb inventory only when this provider
+// could own a guest after its ordinary reservation was released.
+func (p *Provider) MayStartLate() bool {
+	records, err := p.records()
+	if err != nil {
+		return true
+	}
+	for _, rec := range records {
+		if rec.Meta.ControllerID == p.opts.ControllerID && !rec.Staged {
+			return true
+		}
+	}
+	return false
 }
 
 const maxRecord = 4096
@@ -74,7 +124,8 @@ func (p *Provider) load(name string) (record, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&rec) != nil || !errors.Is(decoder.Decode(&struct{}{}), io.EOF) ||
-		rec.Name != name || !validGUID(rec.SandboxID) || rec.Meta.ControllerID == "" || p.prefix()+rec.Meta.InstanceID != name {
+		rec.Name != name || !validGUID(rec.SandboxID) || rec.Meta.ControllerID == "" || p.prefix()+rec.Meta.InstanceID != name ||
+		(rec.BootID != "" && (len(rec.BootID) != 32 || strings.Trim(rec.BootID, "0123456789abcdef") != "")) {
 		return record{}, errors.New("invalid winsandbox record")
 	}
 	return rec, nil

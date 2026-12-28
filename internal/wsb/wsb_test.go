@@ -3,6 +3,8 @@ package wsb
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -310,10 +312,21 @@ func TestInvalidInputsRunNothing(t *testing.T) {
 	}
 }
 
-func TestNewWithoutWsb(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	t.Chdir(t.TempDir())
-	if _, err := New(command.Native{}); !errors.Is(err, ErrUnavailable) {
+func TestNewIgnoresPath(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "wsb.exe"), nil, 0600); err != nil {
 		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Chdir(t.TempDir())
+	c, err := New(command.Native{})
+	if err != nil {
+		if !errors.Is(err, ErrUnavailable) && !elevated() {
+			t.Fatal(err)
+		}
+		return
+	}
+	if !filepath.IsAbs(c.Binary) || filepath.Base(filepath.Dir(c.Binary)) != "WindowsApps" {
+		t.Fatal("expected a Windows app execution alias")
 	}
 }

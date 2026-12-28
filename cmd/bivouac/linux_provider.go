@@ -13,10 +13,13 @@ import (
 	"github.com/GomerPiles/bivouac/internal/state"
 )
 
-func buildLinuxProvider(_ context.Context, name string, cfg config.Crosvm, store *state.Store, log *slog.Logger) (*crosvm.Provider, error) {
-	opts := crosvm.Options{Name: name, ControllerID: store.ControllerID(), Root: cfg.Root, Binary: cfg.Binary, BinarySHA256: cfg.BinarySHA256,
-		GfxstreamSHA256: cfg.GfxstreamSHA256, QemuImg: cfg.QemuImg,
+func linuxOptions(name, controller string, cfg config.Crosvm) crosvm.Options {
+	return crosvm.Options{CloudRoot: cfg.CloudRoot, Name: name, ControllerID: controller, Root: cfg.Root, Binary: cfg.Binary, BinarySHA256: cfg.BinarySHA256, GfxstreamSHA256: cfg.GfxstreamSHA256, QemuImg: cfg.QemuImg,
 		BaselineName: cfg.BaselineName, Baseline: cfg.Baseline, Kernel: cfg.Kernel, KernelSHA256: cfg.KernelSHA256, Initrd: cfg.Initrd, InitrdSHA256: cfg.InitrdSHA256, GPU: cfg.GPU}
+}
+
+func buildLinuxProvider(_ context.Context, name string, cfg config.Crosvm, store *state.Store, log *slog.Logger) (*crosvm.Provider, error) {
+	opts := linuxOptions(name, store.ControllerID(), cfg)
 	backend, err := crosvm.OpenBackend(opts, log)
 	if err != nil {
 		return nil, err

@@ -23,7 +23,7 @@ func fixture(t *testing.T) (Options, Record) {
 
 func recordFor(t *testing.T, o Options, id string) Record {
 	t.Helper()
-	r, err := Plan(o, provider.Spec{Name: "bivouac-linux-" + id, Baseline: o.BaselineName, CPU: 4, MemoryMB: 4096, Meta: provider.Metadata{ControllerID: o.ControllerID, InstanceID: id, CreatedAt: "2026-01-01T00:00:00Z"}},
+	r, err := Plan(o, provider.Spec{Name: "bivouac-" + o.Name + "-" + id, Baseline: o.BaselineName, CPU: 4, MemoryMB: 4096, Meta: provider.Metadata{ControllerID: o.ControllerID, InstanceID: id, CreatedAt: "2026-01-01T00:00:00Z"}},
 		24533, []netip.Prefix{netip.MustParsePrefix("192.168.1.7/24"), netip.MustParsePrefix("8.8.8.10/24")}, strings.Repeat("a", 64))
 	if err != nil {
 		t.Fatal(err)

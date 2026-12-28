@@ -68,9 +68,11 @@ and receive job-completion messages.
 
 The daemon and `vz cleanup` take the same exclusive state-directory lock.
 
-Login startup is opt-in: only the explicit `install` command creates it, and
-it never changes the mode. Nothing else installs a login item, alias or PATH
-entry.
+Login startup requires an explicit choice in setup or `install`. Installation
+preserves the mode. Windows serializes start, shutdown and restart through
+manager acknowledgement and lock release. Forced shutdown signals cancellation
+during off, including an existing drain. Restart checks that a replacement
+can launch before shutdown and refuses retained guest records.
 
 - **macOS LaunchAgent.** The daemon exits at once when off, and `on` kickstarts
   it. VM helpers survive a controller crash. Login startup uses the default
@@ -81,9 +83,10 @@ entry.
   native definition must agree before update, start or removal. The action
   carries `BIVOUAC_HOME` explicitly and refuses an elevated manager; the VM host
   service is installed separately by an administrator.
-- **Portable `Control.ps1`:** a manager inherits its launcher's Windows job, so
+- **Windows background launch.** A manager inherits its launcher's Windows job, so
   a development app closing that job would kill the manager while native
-  guests survive. The launcher refuses to start a manager from a contained or
+  guests survive. Without a verified task, `start` and `Control.ps1`
+  refuse to start a manager from a contained or
   unverifiable job, before any mode or record change; mode commands to a
   running manager still work from such shells.
 
@@ -505,6 +508,14 @@ connection (info, create, status, destroy, list):
   SeRestorePrivilege) can assign that owner.
 - Each guest belongs to its creating account; status, destroy and list see
   only that account's guests. A create names a configured image, not a path.
+  Info exposes the guest computer name and account from the protected
+  image manifest for setup. Image paths stay on the VM host.
+- Windows setup elevates only prerequisite repair and VM host installation.
+  The latter grants access to the same Windows identity, installs only the
+  VM host bytes pinned in the CLI, and accepts only administrator-protected
+  factory outputs. The elevated installer rechecks the selected local source
+  and chooses its own destination. Imported disk bytes are verified before
+  VHDX inspection.
 - Instance, CPU and memory are reserved against the VM host's limits before
   any HCS call, and Info reports shared totals so every manager budgets against
   one host. An unknown create outcome or unfinished cleanup keeps its
@@ -703,10 +714,9 @@ See `internal/imagefactory` for the media, setup and publication gates.
 
 ### Windows Sandbox (`winsandbox`)
 
-The Windows Sandbox tier serves hosts that cannot run an elevated process. The
-manager drives Microsoft's `wsb` CLI as the ordinary user; an administrator
-only enables the Windows Sandbox feature once. The daemon refuses this type.
-HCS is the runner backend for Windows guests.
+New Windows setups default to Sandbox for trusted jobs. The manager uses
+Microsoft's `wsb` CLI from an ordinary interactive session. An administrator
+enables the feature once. Use HCS for guarded networking or a pinned image.
 
 - **Network.** Guests get NAT through the Hyper-V Default Switch and reach the
   host, its LAN and anything else the host reaches. There is no network guard.
@@ -717,25 +727,38 @@ HCS is the runner backend for Windows guests.
 - **Concurrency.** One sandbox per host. A sandbox the user starts holds the
   slot; bivouac never stops it and admits nothing until it is gone.
 - **Session.** Sandboxes live in the user's logon session. They survive lock
-  and disconnect and are assumed to end at sign-out.
+  and disconnect and are assumed to end at sign-out. The host window setting
+  leaves the interactive desktop connected. Bivouac changes only a Sandbox
+  client window whose session ID matches the recorded guest GUID.
 - **Host memory.** Each sandbox session leaks host kernel pool until reboot, so
   admission (`Admitter`) gates on kernel paged plus nonpaged pool: it warns
   above `kernel_pool_warn_percent` of physical memory (default 25) and admits
   nothing above `kernel_pool_limit_percent` (default 50).
 
-`[providers.<name>.winsandbox]` also sets `experimental`, `memory_gb` and
-`gpu`; networking is always on.
+`[providers.<name>.winsandbox]` requires `experimental` and `trusted` consent,
+an absolute `runner_archive` and its `runner_sha256`. It also sets
+`memory_gb` and `gpu`. Jobs require networking. The offline check disables it.
 
 The recorded GUID is the only ownership proof because `wsb` has no metadata.
-Stop and deletion confirm absence through `wsb list`. A late sandbox left
-after an interrupted start can be unrecorded and holds the slot as foreign.
-Host reboot discards sandboxes and permits record cleanup. The provider uses
+Stop and deletion confirm absence through `wsb list`. After an uncertain
+start the manager retains the GUID without reserving a slot while absent.
+If that GUID appears later, reconciliation can identify the orphan. The provider uses
 typed configuration and disables clipboard, audio, video and printer
 redirection because `wsb` ignores unknown elements.
 
-`wsb exec -r System` returns only an exit code. HvSocket would require the
-VM’s HCS ID, which needs elevation and is outside this tier. See
-`internal/provider/winsandbox` and `internal/wsb`.
+A per-instance read-only mapping carries the CLI, pinned runner and a
+single encrypted delivery. SYSTEM provisions the runner and starts a
+scheduled task on the Sandbox desktop. Before registration it checks the
+listener and requires hardware D3D12 device creation for GPU guests.
+The task holds an ephemeral HPKE private key in memory. The manager
+reads the public key over the recorded session via bounded `wsb exec` exit
+codes. Only ciphertext crosses the mapping. The task passes the decrypted
+configuration to the official listener in its process environment.
+
+Status carries listener state and exit code. GitHub supplies job identity.
+Cancellation signals the listener in its own desktop session. No guest
+diagnostics or cache writes cross into the host. See
+`internal/provider/winsandbox`, `internal/winrunner` and `internal/wsb`.
 
 ### Optional containers on macOS
 
@@ -782,6 +805,16 @@ The `crosvm` provider launches a Linux/amd64 WHPX guest with gfxstream behind
 the shared manager, state, budget and GitHub interfaces. Procedures are in
 `docs/crosvm.md`.
 
+- The Windows stock factory uses a digest-pinned runtime and Ubuntu cloud
+  inputs. Its first boot alone gets a read-only NoCloud disk with a public
+  SSH key. The private key stays in the user's local home. The vda1 root
+  selection survives capture and transfer, the seed does not. Both the
+  factory and ordinary guests use the same supervised network policy.
+- A trusted pool profile can pin a Linux ZIP for first install. Setup verifies
+  the archive before extraction and the files before use. Credentials and
+  controller identity stay outside the transfer. Factory and cold boots use
+  isolated storage under the manager lock. Both cold boots must clean up
+  and produce different machine and SSH host identities before first save.
 - **GPU mappings:** the in-process backend maps native pages without Win32
   export, which can exclude every CPU-visible memory type. The
   [renderer patch](../tools/crosvm/gfxstream-windows.patch) bounds each

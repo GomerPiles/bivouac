@@ -52,6 +52,10 @@ func runnerDesktop() bool {
 	if err != nil || session != windows.WTSGetActiveConsoleSessionId() {
 		return false
 	}
+	return defaultWindowStation()
+}
+
+func defaultWindowStation() bool {
 	dll := windows.NewLazySystemDLL("user32.dll")
 	station, _, _ := dll.NewProc("GetProcessWindowStation").Call()
 	desktop, _, _ := dll.NewProc("GetThreadDesktop").Call(uintptr(windows.GetCurrentThreadId()))

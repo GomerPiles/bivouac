@@ -207,6 +207,93 @@ func assignedJobs(n int) *github.Message {
 	return m
 }
 
+func TestSharedWindowsHostSlot(t *testing.T) {
+	for _, windows := range []config.Provider{
+		{Type: "hcs", ScaleSet: "bivouac-windows", HCS: &config.HCS{Image: "fixture", CPU: 2, MemoryGB: 4}},
+		{Type: "winsandbox", ScaleSet: "bivouac-windows", WinSandbox: &config.WinSandbox{MemoryGB: 4}},
+	} {
+		t.Run(windows.Type, func(t *testing.T) { testSharedWindowsHostSlot(t, windows) })
+	}
+}
+
+func testSharedWindowsHostSlot(t *testing.T, windows config.Provider) {
+	for _, first := range []string{"windows", "linux", "startup-sweeps"} {
+		t.Run(first, func(t *testing.T) {
+			sweep := first == "startup-sweeps"
+			h := newHarnessSweep(t, func(c *config.Config) {
+				c.Budget.MaxInstances = 1
+				c.Budget.IdleTimeout.Duration = time.Minute
+				c.Providers = map[string]config.Provider{
+					"windows": windows,
+					"linux":   {Type: "crosvm", ScaleSet: "bivouac-linux", Crosvm: &config.Crosvm{BaselineName: "fixture", CPU: 2, MemoryGB: 4}},
+				}
+			}, sweep)
+			guests := map[string]*fake.Provider{}
+			for name, p := range h.m.o.Config.Providers {
+				guests[name] = h.m.o.Providers[name].(*fake.Provider)
+				h.gh.SetStatisticsFor(p.ScaleSet, github.Statistics{})
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			h.setMode(control.ModeOn)
+			done := h.run(ctx)
+			defer func() {
+				cancel()
+				if err := <-done; err != nil {
+					t.Error(err)
+				}
+			}()
+			h.eventually("both sessions polling", func() bool {
+				return h.gh.Polls("bivouac-windows") > 0 && h.gh.Polls("bivouac-linux") > 0
+			})
+			if !sweep {
+				h.gh.PushTo("bivouac-"+first, assignedJobs(1))
+			}
+			h.eventually("first guest", func() bool { return h.instanceNamed(state.PhaseBooting) != nil })
+			inst := h.instanceNamed(state.PhaseBooting)
+			if inst.Sweep != sweep || (!sweep && inst.Provider != first) {
+				t.Fatalf("unexpected first guest %s, sweep %t", inst.Provider, inst.Sweep)
+			}
+			other := "linux"
+			if inst.Provider == other {
+				other = "windows"
+			}
+			set := "bivouac-" + inst.Provider
+			if sweep {
+				h.gh.PushTo(set, assignedJobs(1))
+			}
+			h.gh.PushTo("bivouac-"+other, assignedJobs(1))
+			h.eventually("both assignments handled", func() bool {
+				return h.gh.Acks(set) > 0 && h.gh.Acks("bivouac-"+other) > 0
+			})
+			fp := guests[inst.Provider]
+			fp.MarkReady(inst.Name)
+			h.eventually("listening", func() bool { return h.instanceNamed(state.PhaseListening) != nil })
+			// Sandbox reports running without a job ID. GitHub may bind the
+			// identity later, but the guest already occupies the shared slot.
+			fp.MarkJobRunning(inst.Name)
+			h.eventually("running before GitHub reports the job", func() bool {
+				i, ok := h.store.Get(inst.ID)
+				return ok && i.Phase == state.PhaseRunning && i.Job == nil && !waitingSweep(i)
+			})
+			if len(h.m.activeFor(other)) != 0 || len(guests[other].CallLog()) != 0 {
+				t.Fatalf("second provider launched while busy: %v", guests[other].CallLog())
+			}
+			h.gh.PushTo(set, &github.Message{MessageID: 2, JobStartedMessages: []*scaleset.JobStarted{github.JobStarted(1, inst.Name)}, Statistics: &github.Statistics{TotalAssignedJobs: 1, TotalRunningJobs: 1}})
+			h.eventually("GitHub job bound", func() bool {
+				i, ok := h.store.Get(inst.ID)
+				return ok && i.Job != nil && i.Job.RequestID == 1
+			})
+			h.gh.PushTo(set, &github.Message{MessageID: 3, JobCompletedMessages: []*scaleset.JobCompleted{github.JobCompleted(1, inst.Name, "succeeded")}, Statistics: &github.Statistics{}})
+			fp.ExitRunner(inst.Name, 0)
+			// The waiting session receives no more messages.
+			h.eventually("slot handed to "+other, func() bool { return len(guests[other].Names()) == 1 })
+			if len(fp.Names()) != 0 {
+				t.Fatal("first guest still present after handoff")
+			}
+		})
+	}
+}
+
 // An assignment kept queued through drain launches when on resumes, without
 // waiting for the next poll result.
 func TestModeOnServesAssignmentQueuedInDrain(t *testing.T) {

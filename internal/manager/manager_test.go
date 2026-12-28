@@ -60,13 +60,17 @@ func newHarnessSweep(t *testing.T, mutate func(*config.Config), sweep bool) *har
 	if err != nil {
 		t.Fatal(err)
 	}
-	fp := fake.New("macos", "ctl-test")
+	providers := make(map[string]provider.Provider)
+	for name := range cfg.Providers {
+		providers[name] = fake.New(name, "ctl-test")
+	}
+	fp, _ := providers["macos"].(*fake.Provider)
 	gh := github.NewFake()
 	var n atomic.Int32
 	wake := make(chan struct{}, 1)
 	files := control.Files{Dir: dir}
 	m, err := New(Options{
-		Config: cfg, Store: store, Files: files, Providers: map[string]provider.Provider{"macos": fp}, GitHub: gh, JIT: gh,
+		Config: cfg, Store: store, Files: files, Providers: providers, GitHub: gh, JIT: gh,
 		Host: hostinfo.Info{CPUs: 10, MemoryBytes: 32 << 30}, Log: slog.New(slog.NewTextHandler(os.Stderr, nil)),
 		LogDir: dir, DiagDir: filepath.Join(dir, "diag"), Wake: wake,
 		NewID:        func() string { return fmt.Sprintf("i%d", n.Add(1)) },

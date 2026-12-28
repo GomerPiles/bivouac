@@ -52,7 +52,7 @@ func TestDoctorWinSandbox(t *testing.T) {
 					t.Errorf("%s = %s, want %s", check, got[check], level)
 				}
 			}
-			if got["Windows Sandbox"] != "FAIL" || !strings.Contains(details.String(), "daemon refuses") || got["budget"] != "" || !strings.Contains(details.String(), tc.detail) {
+			if got["Windows Sandbox"] != "WARN" || !strings.Contains(details.String(), "trusted jobs") || got["Sandbox runner"] != "FAIL" || got["budget"] != "" || !strings.Contains(details.String(), tc.detail) {
 				t.Fatal(got, details.String())
 			}
 			if got["winsandbox"] == "PASS" && !strings.Contains(details.String(), "wsb 0.8.114.0") {
@@ -62,7 +62,7 @@ func TestDoctorWinSandbox(t *testing.T) {
 	}
 }
 
-func TestDaemonRefusesWinSandboxUntilRunnerTransport(t *testing.T) {
+func TestDaemonBuildsTrustedWinSandbox(t *testing.T) {
 	cfg, err := config.Parse([]byte(`
 [github]
 url = "https://github.com/example-org"
@@ -76,6 +76,9 @@ labels = ["self-hosted", "Windows", "bivouac-windows-sandbox"]
 idle_pool = 1
 [providers.sandbox.winsandbox]
 experimental = true
+trusted = true
+runner_archive = 'D:\Runner\runner.zip'
+runner_sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 memory_gb = 4
 `))
 	if err != nil {
@@ -86,14 +89,17 @@ memory_gb = 4
 		t.Fatal(err)
 	}
 	providers, err := buildProviders(context.Background(), cfg, store, t.TempDir(), nil)
-	if providers != nil || err == nil {
-		t.Fatal("daemon built a winsandbox provider")
+	if runtime.GOOS != "windows" {
+		if providers != nil || err == nil {
+			t.Fatal("Sandbox built outside Windows")
+		}
+		return
 	}
-	if runtime.GOOS == "windows" && !strings.Contains(err.Error(), "until the runner transport lands") {
-		t.Fatal(err)
+	if err != nil || providers["sandbox"] == nil {
+		t.Fatal("build Sandbox", err)
 	}
-	// The builder the refusal guards still constructs a provider without wsb.
-	if _, err := buildWinSandboxProvider("sandbox", *cfg.Providers["sandbox"].WinSandbox, store); err != nil {
-		t.Fatal(err)
+	cfg.Providers["sandbox"].WinSandbox.Trusted = false
+	if _, err = buildWinSandboxProvider("sandbox", *cfg.Providers["sandbox"].WinSandbox, store); err == nil {
+		t.Fatal("accepted untrusted Sandbox")
 	}
 }

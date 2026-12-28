@@ -139,7 +139,8 @@ func zipName(name string) (string, error) {
 	return filepath.FromSlash(name), nil
 }
 
-func extractRunner(ctx context.Context, archive, destination string) error {
+// ExtractRunner expands a verified archive into a fresh guest directory.
+func ExtractRunner(ctx context.Context, archive, destination string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
