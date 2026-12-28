@@ -38,6 +38,7 @@ type Options struct {
 	// Dir holds the ownership records.
 	Dir           string
 	MemoryMB      int
+	Window        string
 	GPU           bool
 	Trusted       bool
 	Executable    string
@@ -227,6 +228,8 @@ func (p *Provider) WaitReady(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	finishWindow := wsb.WatchWindow(ctx, id, p.opts.Window)
+	defer finishWindow()
 	if err := c.Connect(ctx, id); err != nil {
 		return err
 	}
@@ -369,6 +372,8 @@ func (p *Provider) stopListed(ctx context.Context, rec *record) error {
 			return err
 		}
 	}
+	finishWindow := wsb.WatchWindow(ctx, rec.SandboxID, p.opts.Window)
+	defer finishWindow()
 	return client.Stop(ctx, rec.SandboxID)
 }
 

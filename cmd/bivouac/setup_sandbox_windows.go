@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/GomerPiles/bivouac/internal/config"
@@ -68,6 +69,40 @@ func (w wizard) trustSandbox() error {
 	return nil
 }
 
+func (w wizard) sandboxWindow(saved *config.Config) (string, error) {
+	if mode := w.flags["sandbox-window"]; mode != "" {
+		return mode, nil
+	}
+	if saved != nil {
+		return saved.Providers["windows"].WinSandbox.Window, nil
+	}
+	if w.on("non-interactive") || w.on("check-sandbox") {
+		return config.DefaultSandboxWindow, nil
+	}
+	if _, err := fmt.Fprint(w.out, `Sandbox window
+  1  Minimized   Restore from the taskbar to inspect a job.
+  2  Hidden      Keep the window off the taskbar on a dedicated PC.
+  3  Visible     Watch startup or troubleshoot a job.
+Stay signed in for all three modes. Windows may briefly show the window.
+`); err != nil {
+		return "", err
+	}
+	for {
+		v, err := w.ask("Window (1, 2 or 3, --sandbox-window)", config.DefaultSandboxWindow)
+		if err != nil {
+			return "", err
+		}
+		switch strings.ToLower(v) {
+		case "1", "minimized":
+			return "minimized", nil
+		case "2", "hidden":
+			return "hidden", nil
+		case "3", "visible":
+			return "visible", nil
+		}
+	}
+}
+
 func (w wizard) probeSandbox(ctx context.Context, l paths.Layout, win *config.WinSandbox, memoryGB int) error {
 	lock, err := (control.Files{Dir: l.State}).Acquire()
 	if err != nil {
@@ -89,14 +124,15 @@ func (w wizard) probeSandbox(ctx context.Context, l paths.Layout, win *config.Wi
 		return err
 	}
 	warn, limit := win.KernelPoolPercents()
-	if _, err = fmt.Fprintln(w.out, "Opening an offline Sandbox to check the desktop, runner and encrypted handoff. No registration will be requested."); err != nil {
+	if _, err = fmt.Fprintf(w.out, "Opening an offline Sandbox (window %s) to check the desktop, runner and encrypted handoff. No registration will be requested.\n", win.Window); err != nil {
 		return err
 	}
 	if a, ok := sandboxBootstrap(win); ok {
 		ctx = runner.WithArchive(ctx, a)
 	}
 	err = winsandbox.Probe(ctx, winsandbox.Options{
-		Dir: dir, Executable: exe, Trusted: true, GPU: true, MemoryMB: memoryGB * 1024,
+		Window: win.Window,
+		Dir:    dir, Executable: exe, Trusted: true, GPU: true, MemoryMB: memoryGB * 1024,
 		RunnerArchive: win.RunnerArchive, RunnerSHA256: win.RunnerSHA256,
 		Limits:   winsandbox.Limits{WarnPercent: warn, LimitPercent: limit},
 		ReadPool: winsandbox.ReadPool, Resolve: resolveWSB,
@@ -130,7 +166,12 @@ func (w wizard) sandboxRunner(ctx context.Context, l paths.Layout, saved *config
 	}
 	cfg := &config.WinSandbox{Trusted: true, RunnerArchive: path, RunnerSHA256: runnerDigest}
 	if saved != nil {
-		cfg = saved.Providers["windows"].WinSandbox
+		existing := *saved.Providers["windows"].WinSandbox
+		cfg = &existing
+	}
+	cfg.Window, err = w.sandboxWindow(saved)
+	if err != nil {
+		return nil, err
 	}
 	if _, err = os.Lstat(cfg.RunnerArchive); err == nil {
 		if err = winrunner.VerifyArchive(cfg.RunnerArchive, cfg.RunnerSHA256); err != nil {

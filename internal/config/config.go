@@ -144,6 +144,7 @@ type HCS struct {
 // reboot, so admission warns, then stops, at these percentages of physical
 // memory (0 selects 25 and 50).
 type WinSandbox struct {
+	Window                 string `toml:"window,omitempty"`
 	Trusted                bool   `toml:"trusted"`
 	RunnerArchive          string `toml:"runner_archive"`
 	RunnerSHA256           string `toml:"runner_sha256"`
@@ -152,6 +153,12 @@ type WinSandbox struct {
 	GPU                    bool   `toml:"gpu"`
 	KernelPoolWarnPercent  int    `toml:"kernel_pool_warn_percent"`
 	KernelPoolLimitPercent int    `toml:"kernel_pool_limit_percent"`
+}
+
+const DefaultSandboxWindow = "minimized"
+
+func ValidSandboxWindow(mode string) bool {
+	return mode == DefaultSandboxWindow || mode == "hidden" || mode == "visible"
 }
 
 // KernelPoolPercents returns the effective warn and limit thresholds.
@@ -394,6 +401,9 @@ func (c *Config) applyCacheDefaults(md toml.MetaData) {
 func (c *Config) applyDefaults() {
 	isIsolatedCache := false
 	for _, p := range c.Providers {
+		if p.WinSandbox != nil && p.WinSandbox.Window == "" {
+			p.WinSandbox.Window = DefaultSandboxWindow
+		}
 		if p.Type == "crosvm" || p.Type == "hcs" || p.Type == "vz" || p.Type == "winsandbox" {
 			isIsolatedCache = true
 		}
@@ -625,6 +635,9 @@ func (c *Config) Validate() error {
 				continue
 			}
 			w := p.WinSandbox
+			if !ValidSandboxWindow(w.Window) {
+				errs = append(errs, fmt.Errorf("provider %q: winsandbox window must be minimized, hidden or visible", name))
+			}
 			if !w.Experimental {
 				errs = append(errs, fmt.Errorf("provider %q: winsandbox requires experimental = true", name))
 			}

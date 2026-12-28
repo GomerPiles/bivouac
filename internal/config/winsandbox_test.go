@@ -31,7 +31,7 @@ func TestWinSandboxConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := c.Providers["sandbox"].WinSandbox
-	if w == nil || w.MemoryGB != 8 || !w.GPU || !w.Trusted || w.RunnerArchive == "" || len(w.RunnerSHA256) != 64 {
+	if w == nil || w.Window != "minimized" || w.MemoryGB != 8 || !w.GPU || !w.Trusted || w.RunnerArchive == "" || len(w.RunnerSHA256) != 64 {
 		t.Fatal("winsandbox settings not parsed", w)
 	}
 	if warn, limit := w.KernelPoolPercents(); warn != 25 || limit != 50 {
@@ -44,6 +44,7 @@ func TestWinSandboxConfig(t *testing.T) {
 		t.Fatal("explicit kernel pool thresholds", warn, limit)
 	}
 	for name, text := range map[string]string{
+		"invalid window":   winSandboxExample + "window = 'background'\n",
 		"untrusted":        strings.Replace(winSandboxExample, "trusted = true", "trusted = false", 1),
 		"no consent":       strings.Replace(winSandboxExample, "trusted = true", "", 1),
 		"relative runner":  strings.Replace(winSandboxExample, `D:\Inputs\`, "", 1),
