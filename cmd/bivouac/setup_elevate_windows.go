@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"runtime"
 	"strings"
@@ -16,19 +15,6 @@ import (
 	"github.com/GomerPiles/bivouac/internal/winhost"
 	"golang.org/x/sys/windows"
 )
-
-func showChecks(out io.Writer, checks []setup.Check) bool {
-	blocked := false
-	for _, check := range checks {
-		status := "    "
-		if check.Blocked {
-			status = "FIX "
-			blocked = true
-		}
-		_, _ = fmt.Fprintf(out, "%s%-14s %s\n", status, check.Name, check.Detail)
-	}
-	return blocked
-}
 
 func (w wizard) repair(ctx context.Context, checks []setup.Check, run func(context.Context, string) error, inspect func() []setup.Check) error {
 	changes := setup.Repairs(checks)

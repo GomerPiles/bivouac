@@ -15,14 +15,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/config"
 )
 
-// Only supplied flags are recorded. Omission prompts in the wizard, while
-// --flag=false explicitly declines even when the interactive default is yes.
-type wizard struct {
-	in         *bufio.Scanner
-	out        io.Writer
-	flags      map[string]string
-	poolDigest string
-}
+// parseWizard parses Windows x64 setup flags.
 
 func parseWizard(args []string, in io.Reader, out io.Writer) (wizard, error) {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
@@ -142,8 +135,6 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 	return w, nil
 }
 
-func (w wizard) on(name string) bool { return w.flags[name] == "true" }
-
 func (w wizard) validate(sandbox, saved bool) error {
 	if err := w.checkLinuxFlags(w.flags["linux"]); err != nil {
 		return err
@@ -243,51 +234,6 @@ Both share one slot with Linux. Press Enter for the option in brackets.
 		}
 		if _, err := fmt.Fprintln(w.out, "Choose 1 (sandbox) or 2 (hcs)."); err != nil {
 			return "", err
-		}
-	}
-}
-
-func (w wizard) value(name, prompt, fallback string) (string, error) {
-	if v := w.flags[name]; v != "" {
-		return v, nil
-	}
-	if w.on("non-interactive") {
-		if fallback != "" {
-			return fallback, nil
-		}
-		return "", fmt.Errorf("supply --%s for non-interactive setup", name)
-	}
-	return w.ask(prompt+" (--"+name+")", fallback)
-}
-
-func (w wizard) confirm(name, prompt string, defaultYes bool) (bool, error) {
-	if _, set := w.flags[name]; set || w.on("non-interactive") {
-		return w.on(name), nil
-	}
-	choices := "y/N"
-	if defaultYes {
-		choices = "Y/n"
-	}
-	for {
-		if _, err := fmt.Fprintf(w.out, "%s [%s]> ", prompt, choices); err != nil {
-			return false, err
-		}
-		if w.in == nil || !w.in.Scan() {
-			if w.in != nil && w.in.Err() != nil {
-				return false, errors.New("cannot read setup answer")
-			}
-			return false, nil
-		}
-		switch strings.ToLower(strings.TrimSpace(w.in.Text())) {
-		case "":
-			return defaultYes, nil
-		case "y", "yes":
-			return true, nil
-		case "n", "no":
-			return false, nil
-		}
-		if _, err := fmt.Fprintln(w.out, "Enter yes or no."); err != nil {
-			return false, err
 		}
 	}
 }
