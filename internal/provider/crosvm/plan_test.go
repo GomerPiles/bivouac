@@ -17,7 +17,7 @@ func fixture(t *testing.T) (Options, Record) {
 	base := t.TempDir()
 	hash := strings.Repeat("a", 64)
 	o := Options{Name: "linux", ControllerID: "test-controller", Root: filepath.Join(base, "instances"), Binary: filepath.Join(base, "tools", "crosvm.exe"), QemuImg: filepath.Join(base, "tools", "qemu-img.exe"),
-		BinarySHA256: hash, BaselineName: "ci-linux", Baseline: filepath.Join(base, "baseline.raw"), Kernel: filepath.Join(base, "vmlinuz"), KernelSHA256: hash, Initrd: filepath.Join(base, "initrd"), InitrdSHA256: hash, GPU: true}
+		BinarySHA256: hash, GfxstreamSHA256: hash, BaselineName: "ci-linux", Baseline: filepath.Join(base, "baseline.raw"), Kernel: filepath.Join(base, "vmlinuz"), KernelSHA256: hash, Initrd: filepath.Join(base, "initrd"), InitrdSHA256: hash, GPU: true}
 	return o, recordFor(t, o, "1234abcd")
 }
 
@@ -55,7 +55,7 @@ func TestLaunchHasOnlyOwnedDiskAndMandatoryPublicPolicy(t *testing.T) {
 	}
 }
 func TestLaunchRejectsRecordMutation(t *testing.T) {
-	for _, field := range []string{"disk", "scratch", "baseline", "binary", "controller", "policy", "name", "prefixes"} {
+	for _, field := range []string{"disk", "scratch", "baseline", "binary", "gfxstream", "controller", "policy", "name", "prefixes"} {
 		t.Run(field, func(t *testing.T) {
 			o, r := fixture(t)
 			switch field {
@@ -67,6 +67,8 @@ func TestLaunchRejectsRecordMutation(t *testing.T) {
 				r.Baseline = o.Kernel
 			case "binary":
 				r.Binary = o.QemuImg
+			case "gfxstream":
+				r.GfxstreamSHA256 = strings.Repeat("f", 64)
 			case "controller":
 				r.Meta.ControllerID = "other"
 			case "policy":

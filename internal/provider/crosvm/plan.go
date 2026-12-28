@@ -43,36 +43,38 @@ const scratchDiskOptions = ",write-through=false,sparse=false"
 // Options select pinned local tools and an immutable generic baseline.
 // No arbitrary launch arguments, host shares, project setup or credentials.
 type Options struct {
-	Name         string `json:"name"`
-	ControllerID string `json:"controller_id"`
-	Root         string `json:"root"`
-	Binary       string `json:"binary"`
-	BinarySHA256 string `json:"binary_sha256"`
-	QemuImg      string `json:"qemu_img"`
-	BaselineName string `json:"baseline_name"`
-	Baseline     string `json:"baseline"`
-	Kernel       string `json:"kernel"`
-	KernelSHA256 string `json:"kernel_sha256"`
-	Initrd       string `json:"initrd"`
-	InitrdSHA256 string `json:"initrd_sha256"`
-	GPU          bool   `json:"gpu"`
+	Name            string `json:"name"`
+	ControllerID    string `json:"controller_id"`
+	Root            string `json:"root"`
+	Binary          string `json:"binary"`
+	BinarySHA256    string `json:"binary_sha256"`
+	GfxstreamSHA256 string `json:"gfxstream_sha256"`
+	QemuImg         string `json:"qemu_img"`
+	BaselineName    string `json:"baseline_name"`
+	Baseline        string `json:"baseline"`
+	Kernel          string `json:"kernel"`
+	KernelSHA256    string `json:"kernel_sha256"`
+	Initrd          string `json:"initrd"`
+	InitrdSHA256    string `json:"initrd_sha256"`
+	GPU             bool   `json:"gpu"`
 }
 type Record struct {
-	Meta         provider.Metadata `json:"meta"`
-	Name         string            `json:"name"`
-	Directory    string            `json:"directory"`
-	Disk         string            `json:"disk"`
-	Scratch      string            `json:"scratch"`
-	Binary       string            `json:"binary"`
-	BinarySHA256 string            `json:"binary_sha256"`
-	Baseline     string            `json:"baseline"`
-	CPU          int               `json:"cpu"`
-	MemoryMB     int               `json:"memory_mb"`
-	GPU          bool              `json:"gpu"`
-	SSHPort      int               `json:"ssh_port"`
-	Policy       string            `json:"policy"`
-	HostPrefixes []string          `json:"host_prefixes"`
-	HostSnapshot string            `json:"host_snapshot"`
+	Meta            provider.Metadata `json:"meta"`
+	Name            string            `json:"name"`
+	Directory       string            `json:"directory"`
+	Disk            string            `json:"disk"`
+	Scratch         string            `json:"scratch"`
+	Binary          string            `json:"binary"`
+	BinarySHA256    string            `json:"binary_sha256"`
+	GfxstreamSHA256 string            `json:"gfxstream_sha256"`
+	Baseline        string            `json:"baseline"`
+	CPU             int               `json:"cpu"`
+	MemoryMB        int               `json:"memory_mb"`
+	GPU             bool              `json:"gpu"`
+	SSHPort         int               `json:"ssh_port"`
+	Policy          string            `json:"policy"`
+	HostPrefixes    []string          `json:"host_prefixes"`
+	HostSnapshot    string            `json:"host_snapshot"`
 }
 
 func identifier(value string, limit int) bool {
@@ -96,7 +98,8 @@ func digest(value string) bool {
 }
 func (o Options) Validate() error {
 	if !identifier(o.Name, 31) || !identifier(o.ControllerID, 64) || !identifier(o.BaselineName, 63) ||
-		strings.HasPrefix(o.BaselineName, "bivouac-") || !digest(o.BinarySHA256) || !digest(o.KernelSHA256) || !digest(o.InitrdSHA256) {
+		strings.HasPrefix(o.BaselineName, "bivouac-") || !digest(o.BinarySHA256) || !digest(o.GfxstreamSHA256) ||
+		!digest(o.KernelSHA256) || !digest(o.InitrdSHA256) {
 		return errors.New("invalid pinned Crosvm options")
 	}
 	for _, path := range []string{o.Root, o.Binary, o.QemuImg, o.Baseline, o.Kernel, o.Initrd} {
@@ -208,7 +211,7 @@ func Plan(o Options, spec provider.Spec, port int, host []netip.Prefix, snapshot
 	meta := spec.Meta
 	meta.NetworkPolicy = Policy
 	return Record{Meta: meta, Name: spec.Name, Directory: directory, Disk: filepath.Join(directory, "disk.qcow2"), Scratch: filepath.Join(directory, "scratch.raw"), Binary: o.Binary, BinarySHA256: o.BinarySHA256,
-		Baseline: o.Baseline, CPU: spec.CPU, MemoryMB: spec.MemoryMB, GPU: o.GPU, SSHPort: port, Policy: Policy, HostPrefixes: prefixes, HostSnapshot: snapshot}, nil
+		GfxstreamSHA256: o.GfxstreamSHA256, Baseline: o.Baseline, CPU: spec.CPU, MemoryMB: spec.MemoryMB, GPU: o.GPU, SSHPort: port, Policy: Policy, HostPrefixes: prefixes, HostSnapshot: snapshot}, nil
 }
 func Equal(a, b Record) bool {
 	return reflect.DeepEqual(a, b)

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -113,13 +114,19 @@ func rawBaselineSize(path string) (uint64, error) {
 }
 
 func verifyLaunchInputs(o Options) error {
-	_, err := rawBaselineSize(o.Baseline)
-	return err
+	if _, err := rawBaselineSize(o.Baseline); err != nil {
+		return err
+	}
+	// The Windows executable imports the DLL even without --gpu. Its own
+	// digest cannot distinguish two bundles with different renderers.
+	if err := pinned(filepath.Join(filepath.Dir(o.Binary), "gfxstream_backend.dll"), o.GfxstreamSHA256); err != nil {
+		return fmt.Errorf("gfxstream_backend.dll: %w", err)
+	}
+	return nil
 }
 
-// Hash static tool inputs only during explicit operator prerequisite checks.
 func verifySetupInputs(o Options) error {
-	if _, err := rawBaselineSize(o.Baseline); err != nil {
+	if err := verifyLaunchInputs(o); err != nil {
 		return err
 	}
 	for _, file := range []struct{ path, hash string }{{o.Binary, o.BinarySHA256}, {o.Kernel, o.KernelSHA256}, {o.Initrd, o.InitrdSHA256}} {

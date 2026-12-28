@@ -19,6 +19,7 @@ experimental = true
 root = 'D:\Instances\Linux'
 binary = 'D:\Tools\crosvm.exe'
 binary_sha256 = "` + strings.Repeat("a", 64) + `"
+gfxstream_sha256 = "` + strings.Repeat("d", 64) + `"
 qemu_img = 'D:\Tools\qemu-img.exe'
 baseline_name = "ci-linux"
 baseline = 'D:\Images\linux.raw'
@@ -34,6 +35,11 @@ memory_gb = 4
 enabled = true
 release_proxy = true
 `
+	for _, bad := range []string{"", "short", strings.Repeat("z", 64)} {
+		if _, err := Parse([]byte(strings.Replace(text, strings.Repeat("d", 64), bad, 1))); err == nil || !strings.Contains(err.Error(), "gfxstream DLL") {
+			t.Fatalf("invalid gfxstream pin accepted or misdiagnosed: %v", err)
+		}
+	}
 	for _, demand := range []string{"jit", "scaleset"} {
 		t.Run(demand, func(t *testing.T) {
 			c, err := Parse([]byte(strings.Replace(text, `demand = "jit"`, `demand = "`+demand+`"`, 1)))

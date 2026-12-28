@@ -19,7 +19,7 @@ The tested runtime uses gfxstream
 Vulkano 0.33 and libslirp 4.7.0. The guest uses matching Mesa 26.0.8 gfxstream.
 Keep the native DLLs beside the executable and preserve their licence notices.
 Operators supply and verify this bundle; Bivouac does not download it or
-silently replace a production runtime. Pin the tested executable digest in
+silently replace a production runtime. Pin the tested executable and DLL digests in
 configuration, and keep its complete DLL bundle immutable.
 
 The portable build used Rust 1.88.0, LLVM-MinGW 20261006 UCRT/Clang 23.1.3,

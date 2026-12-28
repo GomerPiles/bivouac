@@ -798,7 +798,9 @@ the shared manager, state, budget and GitHub interfaces. Procedures are in
   listed as unmanaged.
 - **Disk admission** reserves full raw-sized overlay growth, metadata, the
   whole scratch disk, capped native logs and host headroom. Full baseline
-  hashing on each job would reread the image. `doctor` checks runtime, kernel and initrd digests.
+  hashing on each job would reread the image. `doctor` checks executable,
+  gfxstream DLL, kernel and initrd digests. The DLL pin also gates creation
+  and supervisor launch, independently of the executable pin.
 - **Block path:** An overlay file lock serializes Crosvm reads and writes, so
   throttled cached writes or large host flushes stall guest reads. The runtime
   uses `FILE_FLAG_WRITE_THROUGH`, advertises no discard (see `plan.go`), one
