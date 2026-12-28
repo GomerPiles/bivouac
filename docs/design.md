@@ -667,11 +667,16 @@ driver files. See `internal/driverimage`.
   key covers the base, package paths and contents, and the preparation script,
   so same-size replacements invalidate it.
 - A miss copies the packages offline into a private differencing VHDX's
-  HostDriverStore and publishes by rename only after a confirmed detach and an
-  unchanged second inventory. Failed workspaces never become hits.
-- A hit verifies its receipt and disk checksum. Generations stay for running
-  guests with no automatic eviction; past the directory ceiling new entries are
-  refused. Running jobs are not protected from a driver update.
+  HostDriverStore, removes the temporary host payload copies after confirmed
+  detach and hashing, and publishes by rename only after an unchanged second
+  inventory. Failed workspaces never become hits.
+- A hit verifies its receipt and disk checksum. The VM host automatically
+  prunes older unused published generations beyond the newest two per base,
+  preserving any parent referenced by a retained guest journal, the latest
+  generation per base, and any VHDX that cannot be opened exclusively. Failed
+  workspaces are never auto-deleted; operators clean them explicitly with
+  `vmhost gpu-cache --prune --include-failed`. Running jobs are not protected
+  from a driver update.
 
 #### Image factory
 

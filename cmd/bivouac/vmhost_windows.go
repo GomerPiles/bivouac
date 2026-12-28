@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/GomerPiles/bivouac/internal/driverimage"
 	"github.com/GomerPiles/bivouac/internal/redact"
 	"github.com/GomerPiles/bivouac/internal/vmhost"
 	"github.com/GomerPiles/bivouac/internal/winhost"
@@ -29,7 +30,13 @@ func vmhostCmd(ctx context.Context, args []string, out io.Writer) error {
 	}
 	fs := flag.NewFlagSet("vmhost "+args[0], flag.ContinueOnError)
 	configPath := fs.String("config", "", "administrator-protected VM host configuration")
+	prune := fs.Bool("prune", false, "remove unused published GPU image generations")
+	includeFailed := fs.Bool("include-failed", false, "also remove detached failed GPU preparation workspaces (with --prune)")
+	keep := fs.Int("keep", driverimage.DefaultKeep, "number of newest published GPU image generations to retain per base")
 	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
+		return errUsage
+	}
+	if args[0] != "gpu-cache" && (*prune || *includeFailed || *keep != driverimage.DefaultKeep) {
 		return errUsage
 	}
 	switch args[0] {
@@ -91,8 +98,50 @@ func vmhostCmd(ctx context.Context, args []string, out io.Writer) error {
 			return errUsage
 		}
 		return vmhostStatus(ctx, out)
+	case "gpu-cache":
+		return vmhostGPUCache(*configPath, *prune, *includeFailed, *keep, out)
 	}
 	return errUsage
+}
+
+func vmhostGPUCache(configPath string, prune, includeFailed bool, keep int, out io.Writer) error {
+	if includeFailed && !prune {
+		return errors.New("--include-failed requires --prune")
+	}
+	cfg, _, err := loadVMHostConfig(configPath)
+	if err != nil {
+		return err
+	}
+	if !cfg.GPUDriverCache {
+		return errors.New("gpu_driver_cache is not enabled in this VM host configuration")
+	}
+	cache, err := driverimage.Open(filepath.Join(cfg.Root, "gpu-images"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = cache.Close() }()
+	e := json.NewEncoder(out)
+	e.SetIndent("", "  ")
+	if !prune {
+		st, err := cache.Status()
+		if err != nil {
+			return err
+		}
+		return e.Encode(st)
+	}
+	inUse, err := vmhost.RetainedImages(cfg.Root)
+	if err != nil {
+		return err
+	}
+	pubRes, pubErr := cache.Prune(inUse, keep)
+	report := map[string]any{"published": pubRes}
+	var failErr error
+	if includeFailed {
+		var failRes driverimage.PruneResult
+		failRes, failErr = cache.PruneFailed(inUse)
+		report["failed"] = failRes
+	}
+	return errors.Join(e.Encode(report), pubErr, failErr)
 }
 
 func loadVMHostConfig(path string) (vmhost.Config, string, error) {

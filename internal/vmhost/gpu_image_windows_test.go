@@ -7,18 +7,29 @@ import (
 	"errors"
 	"os"
 	"testing"
+
+	"github.com/GomerPiles/bivouac/internal/driverimage"
 )
 
 type fakeImageCache struct {
-	source  string
-	calls   int
-	failure error
+	source     string
+	calls      int
+	pruneCalls int
+	lastInUse  map[string]bool
+	lastKeep   int
+	failure    error
 }
 
 func (c *fakeImageCache) Ensure(_ context.Context, source string) (string, bool, error) {
 	c.calls++
 	c.source = source
 	return `C:\Images\derived\disk.vhdx`, false, c.failure
+}
+func (c *fakeImageCache) Prune(inUse map[string]bool, keep int) (driverimage.PruneResult, error) {
+	c.pruneCalls++
+	c.lastInUse = inUse
+	c.lastKeep = keep
+	return driverimage.PruneResult{}, nil
 }
 func (*fakeImageCache) Close() error { return nil }
 
@@ -41,6 +52,9 @@ func TestGPUCacheParentIsRecordedBeforeNativeCreation(t *testing.T) {
 	}
 	if err := h.Destroy(t.Context(), g); err != nil {
 		t.Fatal(err)
+	}
+	if cache.pruneCalls < 2 || cache.lastKeep != driverimage.DefaultKeep || len(cache.lastInUse) != 0 {
+		t.Fatalf("expected prune on create and destroy with empty retained set, got calls=%d keep=%d inUse=%v", cache.pruneCalls, cache.lastKeep, cache.lastInUse)
 	}
 }
 

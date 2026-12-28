@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/GomerPiles/bivouac/internal/control"
+	"github.com/GomerPiles/bivouac/internal/driverimage"
 	"github.com/GomerPiles/bivouac/internal/hcs"
 	"github.com/GomerPiles/bivouac/internal/hostnet"
 	"github.com/GomerPiles/bivouac/internal/winhost"
@@ -93,6 +94,7 @@ type Host struct {
 	lock   *control.Lock
 	images interface {
 		Ensure(context.Context, string) (string, bool, error)
+		Prune(map[string]bool, int) (driverimage.PruneResult, error)
 		Close() error
 	}
 }
@@ -275,6 +277,7 @@ func (h *Host) Create(ctx context.Context, spec Spec) (_ *Guest, err error) {
 		return nil, openErr
 	}
 	if spec.GPU && h.images != nil {
+		h.pruneGPUCache()
 		image, _, prepareErr := h.images.Ensure(ctx, spec.Image)
 		if prepareErr != nil {
 			return nil, fmt.Errorf("GPU image preparation failed: %w", prepareErr)
@@ -468,6 +471,62 @@ func (h *Host) retainedNetworks() ([]hostnet.Plan, error) {
 	return plans, nil
 }
 
+// retainedGPUImages returns every journalled guest's parent disk path.
+func (h *Host) retainedGPUImages() (map[string]bool, error) {
+	return retainedGPUImagesFS(h.root.FS(), h.read)
+}
+
+// RetainedImages inspects a VM host root directory and returns the parent disk
+// paths referenced by every retained guest journal entry.
+func RetainedImages(dir string) (map[string]bool, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	read := func(name string, dst any) error {
+		b, err := fs.ReadFile(root.FS(), name)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(b, dst)
+	}
+	return retainedGPUImagesFS(root.FS(), read)
+}
+
+func retainedGPUImagesFS(rootFS fs.FS, read func(string, any) error) (map[string]bool, error) {
+	entries, err := fs.ReadDir(rootFS, ".")
+	if err != nil {
+		return nil, err
+	}
+	inUse := map[string]bool{}
+	for _, entry := range entries {
+		name, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || entry.IsDir() || !strings.HasPrefix(name, NamePrefix) {
+			continue
+		}
+		var r record
+		if err := read(entry.Name(), &r); err != nil {
+			return nil, err
+		}
+		if r.Spec.Image != "" {
+			inUse[r.Spec.Image] = true
+		}
+	}
+	return inUse, nil
+}
+
+func (h *Host) pruneGPUCache() {
+	if h.images == nil {
+		return
+	}
+	inUse, err := h.retainedGPUImages()
+	if err != nil {
+		return
+	}
+	_, _ = h.images.Prune(inUse, driverimage.DefaultKeep)
+}
+
 // VerifyNetwork reproves a networked guest's endpoint, port policy and the
 // host's effective denial. A guest without a network passes.
 func (h *Host) VerifyNetwork(ctx context.Context, g *Guest) error {
@@ -513,7 +572,11 @@ func (h *Host) Destroy(ctx context.Context, g *Guest) error {
 	held := g.system
 	g.system = nil
 	// A Guest exists only once its instance was proven and started.
-	return h.destroy(ctx, g.Name, held, true)
+	err := h.destroy(ctx, g.Name, held, true)
+	if err == nil {
+		h.pruneGPUCache()
+	}
+	return err
 }
 
 // Recover settles every journalled guest left by an earlier VM host. Those
@@ -535,6 +598,7 @@ func (h *Host) Recover(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 		}
 	}
+	h.pruneGPUCache()
 	return errors.Join(errs...)
 }
 

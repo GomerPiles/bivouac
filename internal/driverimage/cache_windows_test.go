@@ -42,7 +42,7 @@ func fixture(t *testing.T) (*Cache, string, string, *int) {
 		t.Fatal(err)
 	}
 	prepared := new(int)
-	c := &Cache{root: cacheDir, bases: map[string]base{}, discover: func() ([]string, error) { return []string{driverDir}, nil }, check: noCheck, grant: noCheck,
+	c := &Cache{root: cacheDir, bases: map[string]base{}, recent: map[string]string{}, discover: func() ([]string, error) { return []string{driverDir}, nil }, check: noCheck, grant: noCheck, canRemove: noCheck,
 		createDisk: func(child, _ string) error { return os.WriteFile(child, []byte("differencing-parent"), 0600) },
 		prepare: func(_ context.Context, _ string, disk string, _ []string, packages []Package) error {
 			*prepared++
@@ -202,5 +202,92 @@ func TestPreparationScriptParsesInStockPowerShell(t *testing.T) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := cmd.Run(); err != nil {
 		t.Fatal("stock parser rejected GPU preparation script", err)
+	}
+}
+
+func TestCachePruneRetainsRecentInUseAndFailedWorkspaces(t *testing.T) {
+	c, source, driver, _ := fixture(t)
+	var gens []string
+	for _, ver := range []string{"driver-1", "driver-2", "driver-3", "driver-4"} {
+		if err := os.WriteFile(filepath.Join(driver, "driver.dll"), []byte(ver), 0600); err != nil {
+			t.Fatal(err)
+		}
+		path, _, err := c.Ensure(t.Context(), source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gens = append(gens, path)
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Simulate one failed workspace that Prune must never remove automatically.
+	failedDir := filepath.Join(c.root, "bivouac-gpu-deadbeef")
+	if err := os.Mkdir(failedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(failedDir, "owner.json"), []byte(`{"workspace":"x","key":"y"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mark gens[0] as referenced by a running guest; keep=2 keeps gens[2], gens[3].
+	// Only gens[1] should be pruned.
+	res, err := c.Prune(map[string]bool{gens[0]: true}, 2)
+	if err != nil {
+		t.Fatalf("prune failed: %v", err)
+	}
+	if len(res.Removed) != 1 || res.Kept != 3 || res.SkippedInUse != 1 || res.FailedWorkspaces != 1 {
+		t.Fatalf("unexpected prune result: %+v", res)
+	}
+	if _, err := os.Stat(gens[0]); err != nil {
+		t.Fatal("in-use generation was removed")
+	}
+	if _, err := os.Stat(gens[1]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unused old generation was not removed")
+	}
+	if _, err := os.Stat(failedDir); err != nil {
+		t.Fatal("failed workspace was auto-deleted by Prune")
+	}
+
+	st, err := c.Status()
+	if err != nil || len(st.Published) != 3 || len(st.Failed) != 1 {
+		t.Fatalf("unexpected status: %+v err=%v", st, err)
+	}
+
+	// Explicit PruneFailed removes the detached failed workspace.
+	failedRes, err := c.PruneFailed(nil)
+	if err != nil || len(failedRes.Removed) != 1 {
+		t.Fatalf("PruneFailed: res=%+v err=%v", failedRes, err)
+	}
+	if _, err := os.Stat(failedDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("PruneFailed did not remove failed workspace")
+	}
+}
+
+func TestCachePruneSkipsLockedDisk(t *testing.T) {
+	c, source, driver, _ := fixture(t)
+	var gens []string
+	for _, ver := range []string{"driver-a", "driver-b", "driver-c"} {
+		if err := os.WriteFile(filepath.Join(driver, "driver.dll"), []byte(ver), 0600); err != nil {
+			t.Fatal(err)
+		}
+		path, _, err := c.Ensure(t.Context(), source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gens = append(gens, path)
+		time.Sleep(15 * time.Millisecond)
+	}
+	c.canRemove = func(path string) error {
+		if path == gens[0] {
+			return errors.New("in use")
+		}
+		return nil
+	}
+	res, err := c.Prune(nil, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Removed) != 0 || res.SkippedInUse != 1 {
+		t.Fatalf("locked generation should have been skipped: %+v", res)
 	}
 }
