@@ -254,6 +254,10 @@ func (f *factory) recoverInputs(dir string) error {
 // advisoryTarget runs before any input/download or build work. Publication
 // repeats it while holding the daemon lock for the complete replacement.
 func (f *factory) advisoryTarget(name string, replace, prepared bool) error {
+	return f.advisoryTargetMode(name, replace, false, prepared)
+}
+
+func (f *factory) advisoryTargetMode(name string, replace, liveSwap, prepared bool) error {
 	if !replace {
 		if _, err := os.Lstat(f.store.Dir(name)); errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -262,12 +266,14 @@ func (f *factory) advisoryTarget(name string, replace, prepared bool) error {
 		}
 		return errors.New("baseline target already exists; replacing a factory-built or prepared target requires --replace")
 	}
-	lock, err := f.daemon.Acquire()
-	if err != nil {
-		return errors.New("--replace requires this home's daemon to be stopped")
+	if !liveSwap {
+		lock, err := f.daemon.Acquire()
+		if err != nil {
+			return errors.New("--replace requires this home's daemon to be stopped")
+		}
+		defer func() { _ = lock.Release() }()
 	}
-	defer func() { _ = lock.Release() }()
-	_, err = f.replaceGuard(name, prepared)
+	_, err := f.replaceGuard(name, prepared)
 	return err
 }
 func (f *factory) recoverRecord(ctx context.Context, r factoryRecord) error {
@@ -339,16 +345,32 @@ func (f *factory) replaceGuard(name string, prepared bool) (identity, error) {
 // can distinguish either side of the rename. The daemon lock excludes new
 // clones while the target changes.
 func (f *factory) publish(r *factoryRecord, replace bool) error {
+	return f.publishMode(r, replace, false)
+}
+
+// publishMode supports both daemon-stopped replacement and zero-downtime
+// live blue/green replacement (serialized with vm.Store.Clone via LockBaseline,
+// retaining the swapped-out generation at .previous-<target> for rollback).
+func (f *factory) publishMode(r *factoryRecord, replace, liveSwap bool) error {
 	r.New = r.Build
 	r.Phase = "publish"
 	var daemonLock *control.Lock
+	var unlockBaseline func()
 	var err error
 	if replace {
-		daemonLock, err = f.daemon.Acquire()
-		if err != nil {
-			return errors.New("--replace requires this home's daemon to be stopped")
+		if liveSwap {
+			unlockBaseline, err = f.store.LockBaseline(true)
+			if err != nil {
+				return fmt.Errorf("lock baseline for live swap: %w", err)
+			}
+			defer unlockBaseline()
+		} else {
+			daemonLock, err = f.daemon.Acquire()
+			if err != nil {
+				return errors.New("--replace requires this home's daemon to be stopped")
+			}
+			defer func() { _ = daemonLock.Release() }()
 		}
-		defer func() { _ = daemonLock.Release() }()
 		r.Old, err = f.replaceGuard(r.Target, r.Source != "")
 		if err != nil {
 			return err
@@ -373,7 +395,11 @@ func (f *factory) publish(r *factoryRecord, replace bool) error {
 		return err
 	}
 	if replace {
-		if err := f.removeVM(context.Background(), r.BuildDir, r.Old, false); err != nil {
+		if liveSwap {
+			if err := f.retainPrevious(r.BuildDir, r.Target, r.Old); err != nil {
+				return err
+			}
+		} else if err := f.removeVM(context.Background(), r.BuildDir, r.Old, false); err != nil {
 			return err
 		}
 	}
@@ -381,6 +407,36 @@ func (f *factory) publish(r *factoryRecord, replace bool) error {
 		return err
 	}
 	return syncDir(f.dir)
+}
+
+func previousName(target string) string { return ".previous-" + target }
+
+// retainPrevious moves the swapped-out old baseline at buildDir into
+// .previous-<target>, replacing any older rollback generation atomically.
+func (f *factory) retainPrevious(buildDir, target string, oldID identity) error {
+	src := f.store.Dir(buildDir)
+	got, err := fileIdentity(src)
+	if err != nil || got != oldID {
+		return errors.New("swapped baseline identity changed before backup")
+	}
+	prevPath := f.store.Dir(previousName(target))
+	prevID, err := identityOrAbsent(prevPath)
+	if err != nil {
+		return err
+	}
+	if prevID.empty() {
+		if err := unix.RenamexNp(src, prevPath, unix.RENAME_EXCL); err != nil {
+			return err
+		}
+		return syncDir(string(f.store))
+	}
+	if err := unix.RenamexNp(src, prevPath, unix.RENAME_SWAP); err != nil {
+		return err
+	}
+	if err := syncDir(string(f.store)); err != nil {
+		return err
+	}
+	return f.removeVM(context.Background(), buildDir, prevID, false)
 }
 
 // Cleanup recovers interrupted factory work now instead of before the next

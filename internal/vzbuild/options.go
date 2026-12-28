@@ -17,7 +17,11 @@ type Options struct {
 	Image, RunnerArchive  string
 	DiskGB, CPU, MemoryGB int
 	Replace               bool
-	Network               config.VZNetwork
+	// LiveSwap builds while the daemon keeps serving jobs and atomically swaps
+	// the baseline under the store's baseline lock, retaining the previous
+	// baseline for rollback.
+	LiveSwap bool
+	Network  config.VZNetwork
 	// Profile selects the image profile's systemd units.
 	Profile  guesttune.Options
 	Progress io.Writer

@@ -52,3 +52,6 @@ func NetworkChildPID(string) (int, error) { return 0, ErrUnsupported }
 func CreateEFIStore(string) error { return ErrUnsupported }
 
 func (Store) CloneFactory(string, string) error { return ErrUnsupported }
+
+// LockBaseline is unavailable off macOS.
+func (Store) LockBaseline(bool) (func(), error) { return nil, ErrUnsupported }

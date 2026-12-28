@@ -17,16 +17,18 @@ import (
 	"github.com/GomerPiles/bivouac/internal/vzrecipe"
 )
 
-const imageUsage = `usage: bivouac image build [--provider NAME] [--replace] [TARGET]
+const imageUsage = `usage: bivouac image build [--provider NAME] [--replace|--live] [TARGET]
          macOS: [--source BASELINE]
          Linux: [--recipe NAME] [--helper PATH] [--image FILE] [--runner-archive FILE] [--disk-gb N] [--cpu N] [--memory-gb N]
+       bivouac image status [--provider NAME]
+       bivouac image refresh [--provider NAME]
+       bivouac image rollback [--provider NAME] [TARGET]
        bivouac image inspect [--provider NAME] [BASELINE]
        bivouac image cleanup
        bivouac image build|inspect|cleanup --config FILE ...   (HCS image factory)`
 
-// imageCmd builds, inspects and cleans up provider baselines. Each backend
-// keeps its own mechanism; the command, profile config and provenance are
-// shared.
+// imageCmd builds, inspects, refreshes, rolls back and cleans up provider baselines.
+// Each backend keeps its own mechanism; the command, profile config and provenance are shared.
 func (e env) imageCmd(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New(imageUsage)
@@ -34,6 +36,12 @@ func (e env) imageCmd(ctx context.Context, args []string, out io.Writer) error {
 	switch args[0] {
 	case "build":
 		return e.imageBuild(ctx, args[1:], out)
+	case "status":
+		return e.imageStatus(args[1:], out)
+	case "refresh":
+		return e.imageRefresh(ctx, args[1:], out)
+	case "rollback":
+		return e.imageRollback(ctx, args[1:], out)
 	case "inspect":
 		return e.imageInspect(args[1:], out)
 	case "cleanup":
@@ -86,7 +94,7 @@ func imageProvider(cfg *config.Config, name string) (string, config.Provider, er
 
 type imageBuildFlags struct {
 	provider, source string
-	replace          bool
+	replace, live    bool
 	linux            vzbuild.Options
 }
 
@@ -96,6 +104,7 @@ func parseImageBuild(args []string) (imageBuildFlags, string, error) {
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&f.provider, "provider", "", "")
 	fs.BoolVar(&f.replace, "replace", false, "")
+	fs.BoolVar(&f.live, "live", false, "")
 	fs.StringVar(&f.source, "source", "", "")
 	fs.StringVar(&f.linux.Recipe, "recipe", "", "")
 	fs.StringVar(&f.linux.Helper, "helper", "", "")
@@ -161,7 +170,7 @@ func (e env) imageBuild(ctx context.Context, args []string, out io.Writer) error
 
 func (e env) linuxImage(ctx context.Context, f imageBuildFlags, configured, target string, out io.Writer) error {
 	o := f.linux
-	o.Layout, o.Name, o.Replace, o.Progress = e.layout, target, f.replace, out
+	o.Layout, o.Name, o.Replace, o.LiveSwap, o.Progress = e.layout, target, f.replace, f.live, out
 	if o.Helper != "" {
 		var err error
 		if o.Helper, err = filepath.Abs(o.Helper); err != nil {
@@ -199,7 +208,7 @@ func (e env) macOSImage(ctx context.Context, f imageBuildFlags, p config.Provide
 		return err
 	}
 	o := vzbuild.PrepareOptions{
-		Layout: e.layout, Source: source, Target: target, Replace: f.replace,
+		Layout: e.layout, Source: source, Target: target, Replace: f.replace, LiveSwap: f.live,
 		Profile: p.Image.Options(), CPU: p.VZ.CPU, MemoryGB: p.VZ.MemoryGB,
 		Network: p.VZ.Network, SettleTimeout: p.Image.SettleTimeout.Duration, Progress: out,
 	}

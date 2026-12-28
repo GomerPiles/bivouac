@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/GomerPiles/bivouac/internal/guestagent"
 	"github.com/GomerPiles/bivouac/internal/vzrecipe"
@@ -24,6 +25,8 @@ type Build struct {
 	// profiles omit them.
 	ProfileSHA256 string   `json:"profile_sha256,omitempty"`
 	Keep          []string `json:"keep,omitempty"`
+	// BuiltAt records when the baseline was captured (UTC). Older manifests omit it.
+	BuiltAt time.Time `json:"built_at,omitzero"`
 }
 
 func validDigest(s string) bool {

@@ -55,7 +55,7 @@ func Build(ctx context.Context, o Options) (result error) {
 		log.Warn("factory recovery retained state", "reason", warning)
 	}
 	f.archived = nil // prior recovered logs do not belong to the new build
-	if err = f.advisoryTarget(o.Name, o.Replace, false); err != nil {
+	if err = f.advisoryTargetMode(o.Name, o.Replace || o.LiveSwap, o.LiveSwap, false); err != nil {
 		return err
 	}
 
@@ -211,7 +211,7 @@ func Build(ctx context.Context, o Options) (result error) {
 			return err
 		}
 	}
-	manifest.Build = &vm.Build{Recipe: r.Name, SourceURL: r.Source.URLs[0], SourceSHA256: r.Source.SHA256, RunnerURL: r.Runner.URLs[0], RunnerSHA256: r.Runner.SHA256, HelperSHA256: helperDigest, HostSHA256: hostDigest, DiskBytes: diskBytes, ProfileSHA256: o.plan.SHA256()}
+	manifest.Build = &vm.Build{Recipe: r.Name, SourceURL: r.Source.URLs[0], SourceSHA256: r.Source.SHA256, RunnerURL: r.Runner.URLs[0], RunnerSHA256: r.Runner.SHA256, HelperSHA256: helperDigest, HostSHA256: hostDigest, DiskBytes: diskBytes, ProfileSHA256: o.plan.SHA256(), BuiltAt: time.Now().UTC()}
 	if len(o.plan.Keep) != 0 {
 		manifest.Build.Keep = o.plan.Keep
 	}
@@ -262,7 +262,7 @@ func Build(ctx context.Context, o Options) (result error) {
 		return err
 	}
 	progress("publishing verified Linux ARM64 baseline...")
-	if err = f.publish(&rec, o.Replace); err != nil {
+	if err = f.publishMode(&rec, o.Replace || o.LiveSwap, o.LiveSwap); err != nil {
 		return err
 	}
 	complete = true

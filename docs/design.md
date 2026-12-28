@@ -478,10 +478,16 @@ manifest records; `doctor` and `image inspect` warn when config differs.
 
 - **Ownership and publication.** Factory journals precede creation and boot.
   Recovery stops only recorded argv-proven helpers and removes only expected
-  or recorded files. Unknown state is retained. Replacement holds the daemon
-  lock and accepts only factory targets of the same kind. Imported baselines
-  are never replaced.
-  See `internal/vzbuild/factory_darwin.go`.
+  or recorded files. Unknown state is retained. Daemon-stopped `--replace`
+  holds the daemon lock; `bivouac image refresh` (and `--live`) builds and
+  gates while the daemon serves jobs, then swaps atomically under the store's
+  shared/exclusive baseline lock (`vm.Store.LockBaseline`) and retains the
+  previous generation at `.previous-<target>` for instant `image rollback`.
+  Both accept only factory targets of the same kind; imported baselines are
+  never replaced. Optional `[providers.<name>.image]` fields `max_age`,
+  `auto_refresh` (Linux `vz` only, idle-only) and `refresh_interval` control
+  age warnings and scheduled background refreshes.
+  See `internal/vzbuild/factory_darwin.go` and `internal/manager/image_refresh.go`.
 - **Linux.** HTTPS inputs and overrides share exact size and SHA-256 pins.
   The factory builds sparse raw disks from supported qcow2 inputs (16–512
   GiB, default 64) outside the daemon budget. Provisioning uses factory-only

@@ -395,5 +395,12 @@ func doctorVZBaseline(store, name string, p config.Provider, guest vz.GuestRunti
 		add("PASS", "baseline "+name, fmt.Sprintf("%q in %s: guest agent protocol %d, runner in %s", t.Baseline, store, m.Guest.AgentVersion, m.Guest.RunnerDir))
 		level, detail := profileState(m, p)
 		add(level, "image profile "+name, detail)
+		if p.Image.MaxAge.Duration > 0 {
+			if aged, desc := baselineAgeState(m, p.Image.MaxAge.Duration, time.Now().UTC()); aged {
+				add("WARN", "image age "+name, fmt.Sprintf("%s; run `bivouac image refresh --provider %s`", desc, name))
+			} else {
+				add("PASS", "image age "+name, desc)
+			}
+		}
 	}
 }

@@ -3,6 +3,7 @@ package vm
 import (
 	"errors"
 	"strings"
+	"time"
 )
 
 // Prepared records that `bivouac image build` produced a macOS baseline from
@@ -13,6 +14,8 @@ type Prepared struct {
 	Keep          []string `json:"keep"`
 	// OSBuild is the guest's macOS build when the image was captured.
 	OSBuild string `json:"os_build"`
+	// BuiltAt records when the prepared baseline was captured (UTC).
+	BuiltAt time.Time `json:"built_at,omitzero"`
 }
 
 // ValidBaselineName reports whether name can be a public baseline name.

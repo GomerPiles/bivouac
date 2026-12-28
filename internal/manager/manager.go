@@ -87,6 +87,15 @@ type Options struct {
 	// NoSweep disables the sweep runner started after a session opens or a
 	// label-matched job is detected. Tests use it.
 	NoSweep bool
+	// ImageNeedsRefresh reports whether provider's baseline is due for an
+	// opt-in blue/green auto-refresh.
+	ImageNeedsRefresh func(provider string) (bool, string)
+	// RefreshImage builds and atomically swaps provider's baseline live.
+	RefreshImage func(ctx context.Context, provider string) error
+	// ImageCheckInterval bounds how often auto-refresh checks run (default 5m).
+	ImageCheckInterval time.Duration
+	// ImageRetryBackoff delays retries after a failed auto-refresh (default 6h).
+	ImageRetryBackoff time.Duration
 }
 
 type presenceProbeResult struct {
@@ -238,6 +247,9 @@ func (m *Manager) Run(ctx context.Context) error {
 	}
 	if len(m.o.Runners) > 0 {
 		m.wg.Go(func() { m.refreshRunners(runCtx) })
+	}
+	if m.o.RefreshImage != nil && m.o.ImageNeedsRefresh != nil {
+		m.wg.Go(func() { m.refreshImages(runCtx) })
 	}
 	ticker := time.NewTicker(m.o.Tick)
 	defer ticker.Stop()
