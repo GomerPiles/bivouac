@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -106,5 +108,42 @@ func TestUpdateCheckStatusAndHint(t *testing.T) {
 	printUpdateHint(&hint, e.selfUpdateStore())
 	if !strings.Contains(hint.String(), "v9.9.9 available") {
 		t.Fatalf("expected update hint, got %q", hint.String())
+	}
+}
+
+func TestUpdateRollbackWithoutBackupLeavesDaemonRunning(t *testing.T) {
+	stateDir := t.TempDir()
+	files := control.Files{Dir: stateDir}
+	if err := files.WriteMode(control.ModeDrain); err != nil {
+		t.Fatal(err)
+	}
+	daemonLock, err := files.Acquire()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = daemonLock.Release() }()
+
+	e := env{layout: paths.Layout{State: stateDir}, files: files}
+	if err := e.updateRollback(context.Background(), false, &bytes.Buffer{}); err == nil {
+		t.Fatal("expected rollback without backup to fail")
+	}
+	mode, err := files.ReadMode()
+	if err != nil || mode != control.ModeDrain {
+		t.Fatalf("failed rollback changed daemon mode to %q (err=%v)", mode, err)
+	}
+}
+
+func TestUpdateRejectsInvalidConfig(t *testing.T) {
+	dir := t.TempDir()
+	badCfg := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(badCfg, []byte("not = [valid toml"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := env{layout: paths.Layout{State: dir, Config: badCfg}, files: control.Files{Dir: dir}}
+	if _, err := e.buildHostEnv(); err == nil {
+		t.Fatal("buildHostEnv silently ignored corrupt config.toml")
+	}
+	if _, err := e.updateSource(); err == nil {
+		t.Fatal("updateSource silently ignored corrupt config.toml")
 	}
 }

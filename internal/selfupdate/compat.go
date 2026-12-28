@@ -9,7 +9,9 @@ type HostEnv struct {
 	Version           string
 	GuestAgentVersion int
 	WindowsContract   int
+	VZLinuxRecipe     string
 	VZLinuxSourceSHA  string
+	VZLinuxRunnerSHA  string
 	HasMacOSVZ        bool
 	HasLinuxVZ        bool
 	HasHCS            bool
@@ -51,13 +53,17 @@ func CheckCompatibility(target Manifest, env HostEnv) Compatibility {
 		))
 	}
 
-	if env.HasLinuxVZ && target.Contracts.VZLinuxSourceSHA256 != "" && env.VZLinuxSourceSHA != "" &&
-		target.Contracts.VZLinuxSourceSHA256 != env.VZLinuxSourceSHA {
-		c.Notices = append(c.Notices, "Linux VZ baseline recipe changed; run `bivouac image build --replace` after updating")
-	}
-
-	if env.HasLinuxVZ && asset.LinuxHelperSHA256 != "" {
-		c.Notices = append(c.Notices, "bundled Linux ARM64 helper will be updated; rebuild Linux VZ baselines if the helper hash changed")
+	if env.HasLinuxVZ {
+		recipeChanged := (target.Contracts.VZLinuxRecipe != "" && env.VZLinuxRecipe != "" && target.Contracts.VZLinuxRecipe != env.VZLinuxRecipe) ||
+			(target.Contracts.VZLinuxSourceSHA256 != "" && env.VZLinuxSourceSHA != "" && target.Contracts.VZLinuxSourceSHA256 != env.VZLinuxSourceSHA) ||
+			(target.Contracts.VZLinuxRunnerSHA256 != "" && env.VZLinuxRunnerSHA != "" && target.Contracts.VZLinuxRunnerSHA256 != env.VZLinuxRunnerSHA)
+		if recipeChanged {
+			c.Compatible = false
+			c.Breaking = append(c.Breaking, "Linux VZ baseline recipe or bootstrap runner pin changed: existing factory baselines will be refused until rebuilt (`bivouac image build --replace`)")
+		}
+		if asset.LinuxHelperSHA256 != "" {
+			c.Notices = append(c.Notices, "bundled Linux ARM64 helper will be updated; rebuild Linux VZ baselines if the helper hash changed")
+		}
 	}
 
 	if env.HasCrosvm && asset.LinuxHelperSHA256 != "" {

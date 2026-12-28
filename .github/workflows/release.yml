@@ -24,20 +24,47 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
+      commit: ${{ steps.resolve.outputs.commit }}
+      is_draft: ${{ steps.resolve.outputs.is_draft }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          GITHUB_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "push" ]; then
-            tag="${{ github.ref_name }}"
+          if [ "$EVENT_NAME" = "push" ]; then
+            tag="$REF_NAME"
+            is_draft="false"
           else
-            tag="${{ inputs.version }}"
+            tag="$INPUT_VERSION"
+            if [ "$INPUT_DRAFT" = "true" ]; then
+              is_draft="true"
+            else
+              is_draft="false"
+            fi
           fi
           if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "invalid release tag: $tag" >&2
             exit 1
           fi
+          commit="$GITHUB_SHA"
+          if git rev-parse -q --verify "refs/tags/$tag^{commit}" >/dev/null 2>&1; then
+            tag_commit="$(git rev-parse "refs/tags/$tag^{commit}")"
+            if [ "$tag_commit" != "$commit" ]; then
+              echo "tag $tag points to $tag_commit, not checked-out commit $commit" >&2
+              exit 1
+            fi
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "is_draft=$is_draft" >> "$GITHUB_OUTPUT"
 
   build-macos:
     needs: version
@@ -45,6 +72,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.commit }}
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
@@ -68,6 +97,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.commit }}
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
@@ -95,6 +126,9 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          fetch-depth: 0
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
@@ -102,17 +136,27 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Build and sign release.json
+      - name: Build, sign, and verify release.json
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.tag }}
+          RELEASE_REPO: ${{ github.repository }}
+          IS_DRAFT: ${{ needs.version.outputs.is_draft }}
           BIVOUAC_RELEASE_SIGNING_KEY: ${{ secrets.BIVOUAC_RELEASE_SIGNING_KEY }}
+          BIVOUAC_RELEASE_PUBLIC_KEY: ${{ secrets.BIVOUAC_RELEASE_PUBLIC_KEY }}
         run: |
           set -euo pipefail
-          args=(build --version "$RELEASE_VERSION" --repo "${{ github.repository }}" --darwin dist/bivouac-darwin-arm64.tar.gz --windows dist/bivouac-windows-amd64.zip --out dist/release.json)
+          if [ "$IS_DRAFT" != "true" ] && { [ -z "$BIVOUAC_RELEASE_SIGNING_KEY" ] || [ -z "$BIVOUAC_RELEASE_PUBLIC_KEY" ]; }; then
+            echo "non-draft releases require both BIVOUAC_RELEASE_SIGNING_KEY and BIVOUAC_RELEASE_PUBLIC_KEY" >&2
+            exit 1
+          fi
+          args=(build --version "$RELEASE_VERSION" --repo "$RELEASE_REPO" --darwin dist/bivouac-darwin-arm64.tar.gz --windows dist/bivouac-windows-amd64.zip --out dist/release.json)
           if [ -n "$BIVOUAC_RELEASE_SIGNING_KEY" ]; then
             args+=(--sign-key-env BIVOUAC_RELEASE_SIGNING_KEY)
           fi
           go run ./tools/release-manifest "${args[@]}"
+          if [ -n "$BIVOUAC_RELEASE_SIGNING_KEY" ] || [ -n "$BIVOUAC_RELEASE_PUBLIC_KEY" ]; then
+            go run ./tools/release-manifest verify --manifest dist/release.json --sig dist/release.json.sig --public-key "$BIVOUAC_RELEASE_PUBLIC_KEY" --sign-key-env BIVOUAC_RELEASE_SIGNING_KEY
+          fi
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -124,8 +168,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_VERSION: ${{ needs.version.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.version.outputs.commit }}
+          IS_DRAFT: ${{ needs.version.outputs.is_draft }}
         run: |
           set -euo pipefail
+          if git rev-parse -q --verify "refs/tags/$RELEASE_VERSION^{commit}" >/dev/null 2>&1; then
+            tag_commit="$(git rev-parse "refs/tags/$RELEASE_VERSION^{commit}")"
+            if [ "$tag_commit" != "$RELEASE_COMMIT" ]; then
+              echo "tag $RELEASE_VERSION moved to $tag_commit (expected $RELEASE_COMMIT)" >&2
+              exit 1
+            fi
+          fi
           assets=(
             dist/bivouac-darwin-arm64.tar.gz
             dist/bivouac-darwin-arm64.tar.gz.sha256
@@ -136,8 +189,8 @@ jobs:
           if [ -f dist/release.json.sig ]; then
             assets+=(dist/release.json.sig)
           fi
-          draft_flag=""
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.draft }}" = "true" ]; then
-            draft_flag="--draft"
+          draft_args=()
+          if [ "$IS_DRAFT" = "true" ]; then
+            draft_args+=(--draft)
           fi
-          gh release create "$RELEASE_VERSION" "${assets[@]}" --title "$RELEASE_VERSION" --generate-notes $draft_flag
+          gh release create "$RELEASE_VERSION" "${assets[@]}" --target "$RELEASE_COMMIT" --title "$RELEASE_VERSION" --generate-notes "${draft_args[@]}"

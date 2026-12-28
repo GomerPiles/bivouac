@@ -153,6 +153,67 @@ func (e env) manage(ctx context.Context, cmd string, force bool, prepare func(co
 	return e.requestMode(ctx, control.ModeOn, launch)
 }
 
+// withStoppedDaemon serializes a binary swap or rollback under the lifecycle
+// lock, drains the running manager if active, holds the exclusive daemon lock
+// while fn runs so no other command can launch an old binary, and restores the
+// exact prior durable mode (on, drain, or stop) instead of reopening admissions.
+func (e env) withStoppedDaemon(ctx context.Context, restart bool, prepare func(context.Context) (backgroundLaunch, error), fn func() (restoreDaemon bool, err error)) error {
+	if err := e.layout.Ensure(); err != nil {
+		return err
+	}
+	lock, err := e.files.AcquireLifecycle(ctx, false, waitingForCommand)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Release() }()
+	if err := e.waitForExit(ctx); err != nil {
+		return err
+	}
+	prevMode, err := e.files.ReadMode()
+	if err != nil {
+		return err
+	}
+	wasRunning, err := e.files.Locked()
+	if err != nil {
+		return err
+	}
+	var launch backgroundLaunch
+	if wasRunning && restart {
+		launch, err = prepare(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	if wasRunning {
+		if err := e.requestMode(ctx, control.ModeOff, nil); err != nil {
+			return fmt.Errorf("drain before binary swap failed: %w", err)
+		}
+	}
+	if err := e.checkStopped(); err != nil {
+		return err
+	}
+	daemonLock, err := e.files.Acquire()
+	if err != nil {
+		return fmt.Errorf("acquire daemon lock for binary swap: %w", err)
+	}
+	restoreDaemon, fnErr := fn()
+	_ = daemonLock.Release()
+
+	shouldRestart := wasRunning && (restart || restoreDaemon) && prevMode != control.ModeOff
+	if shouldRestart {
+		if launch == nil {
+			launch, err = prepare(ctx)
+			if err != nil {
+				return errors.Join(fnErr, err)
+			}
+		}
+		if rErr := e.requestMode(ctx, prevMode, launch); rErr != nil {
+			return errors.Join(fnErr, fmt.Errorf("restore daemon in mode %s: %w", prevMode, rErr))
+		}
+	}
+	return fnErr
+}
+
 func (e env) waitForExit(ctx context.Context) error {
 	mode, err := e.files.ReadMode()
 	if err != nil || mode != control.ModeOff {

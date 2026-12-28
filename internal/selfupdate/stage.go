@@ -242,9 +242,13 @@ func verifyRequiredFiles(platform string, sums map[string]string, asset Asset) e
 }
 
 // hashFile returns the lowercase hex SHA-256 digest of a regular file.
+// It preserves os.ErrNotExist so callers can distinguish absent optional files.
 func hashFile(path string) (string, error) {
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil {
+		return "", fmt.Errorf("stat %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("expected regular file at %s", path)
 	}
 	f, err := os.Open(path)

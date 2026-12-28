@@ -52,6 +52,7 @@ type Contracts struct {
 	WindowsContract     int    `json:"windows_contract"`
 	VZLinuxRecipe       string `json:"vz_linux_recipe,omitempty"`
 	VZLinuxSourceSHA256 string `json:"vz_linux_source_sha256,omitempty"`
+	VZLinuxRunnerSHA256 string `json:"vz_linux_runner_sha256,omitempty"`
 }
 
 // Asset describes one platform bundle archive and its pinned companion hashes.
@@ -133,6 +134,12 @@ func (m Manifest) Validate() error {
 	}
 	if m.Contracts.GuestAgentVersion < 1 || m.Contracts.WindowsContract < 1 {
 		return errors.New("release manifest has invalid contract versions")
+	}
+	if m.Contracts.VZLinuxSourceSHA256 != "" && !validSHA256(m.Contracts.VZLinuxSourceSHA256) {
+		return errors.New("release manifest has invalid vz_linux_source_sha256")
+	}
+	if m.Contracts.VZLinuxRunnerSHA256 != "" && !validSHA256(m.Contracts.VZLinuxRunnerSHA256) {
+		return errors.New("release manifest has invalid vz_linux_runner_sha256")
 	}
 	if len(m.Assets) == 0 {
 		return errors.New("release manifest lists no assets")

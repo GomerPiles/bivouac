@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -158,7 +159,6 @@ func TestResolveVerifyDownloadExtractSwapAndRollback(t *testing.T) {
 		}),
 	}
 
-	// Tampered signature must fail closed.
 	tamperSig = true
 	if _, err := src.Resolve(context.Background(), ""); err == nil {
 		t.Fatal("accepted invalid signature")
@@ -173,7 +173,6 @@ func TestResolveVerifyDownloadExtractSwapAndRollback(t *testing.T) {
 		t.Fatalf("unexpected version %q", got.Version)
 	}
 
-	// Download, extract, verify.
 	tmp := t.TempDir()
 	archivePath := filepath.Join(tmp, "bundle.tar.gz")
 	f, err := os.Create(archivePath)
@@ -190,32 +189,41 @@ func TestResolveVerifyDownloadExtractSwapAndRollback(t *testing.T) {
 		t.Fatalf("extract: %v", err)
 	}
 
-	// Install into simulated install dir, then roll back.
+	// Standalone install: only bivouac exists initially (companion helper is absent).
 	installDir := filepath.Join(tmp, "bin")
 	if err := os.MkdirAll(installDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	oldBin := []byte("old-bivouac-binary")
-	oldHelper := []byte("old-linux-helper")
 	if err := os.WriteFile(filepath.Join(installDir, "bivouac"), oldBin, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(installDir, "bivouac-linux-arm64"), oldHelper, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	store := Store{Dir: filepath.Join(tmp, "state")}
-	backup, err := store.SwapFiles("v0.1.0", staged.Dir, installDir, []string{"bivouac", "bivouac-linux-arm64"})
+	backup, err := store.SwapFiles("v0.1.0", "v0.2.0", staged.Dir, installDir, []string{"bivouac", "bivouac-linux-arm64"})
 	if err != nil {
-		t.Fatalf("swap: %v", err)
+		t.Fatalf("swap standalone install: %v", err)
 	}
-	if err := store.Write(Status{CurrentVersion: "v0.2.0", Backup: &backup}); err != nil {
-		t.Fatal(err)
+	if len(backup.Added) != 1 || backup.Added[0] != "bivouac-linux-arm64" {
+		t.Fatalf("expected newly added companion tracked, got %+v", backup)
 	}
 	if gotBin, _ := os.ReadFile(filepath.Join(installDir, "bivouac")); !bytes.Equal(gotBin, binData) {
 		t.Fatal("new binary not installed")
 	}
 
+	// SaveCheck must never clobber the committed rollback backup.
+	if err := store.SaveCheck(CheckStatus{CheckedAt: time.Now().UTC(), CheckError: "network timeout"}); err != nil {
+		t.Fatalf("SaveCheck: %v", err)
+	}
+	st, err := store.Read()
+	if err != nil || st.Backup == nil || st.Backup.ID != backup.ID {
+		t.Fatalf("SaveCheck clobbered backup: st=%+v err=%v", st, err)
+	}
+
+	// VerifyBackup succeeds before rollback, and Rollback restores old binary AND removes added companion.
+	if _, err := store.VerifyBackup(); err != nil {
+		t.Fatalf("VerifyBackup: %v", err)
+	}
 	restored, err := store.Rollback()
 	if err != nil {
 		t.Fatalf("rollback: %v", err)
@@ -225,6 +233,70 @@ func TestResolveVerifyDownloadExtractSwapAndRollback(t *testing.T) {
 	}
 	if gotBin, _ := os.ReadFile(filepath.Join(installDir, "bivouac")); !bytes.Equal(gotBin, oldBin) {
 		t.Fatal("rollback did not restore old binary")
+	}
+	if _, err := os.Stat(filepath.Join(installDir, "bivouac-linux-arm64")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("rollback did not remove newly added companion")
+	}
+}
+
+func TestSwapFilesCrashRecoveryRetainsJournalAndRecovers(t *testing.T) {
+	tmp := t.TempDir()
+	installDir := filepath.Join(tmp, "bin")
+	stagedDir := filepath.Join(tmp, "staged")
+	for _, d := range []string{installDir, stagedDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(installDir, "bivouac"), []byte("old-1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(installDir, "bivouac-linux-arm64"), []byte("old-2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stagedDir, "bivouac"), []byte("new-1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stagedDir, "bivouac-linux-arm64"), []byte("new-2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fail on 2nd install file AND fail on undo restore -> transaction.json + backup must stay retained for Rollback().
+	calls := 0
+	store := Store{
+		Dir: filepath.Join(tmp, "state"),
+		replaceFn: func(src, dst string) (string, error) {
+			calls++
+			if calls == 2 || calls == 3 {
+				return "", errors.New("injected rename failure")
+			}
+			return replaceFile(src, dst)
+		},
+	}
+	if _, err := store.SwapFiles("v0.1.0", "v0.2.0", stagedDir, installDir, []string{"bivouac", "bivouac-linux-arm64"}); err == nil {
+		t.Fatal("expected swap failure")
+	}
+	st, err := store.Read()
+	if err != nil || st.PendingTx == nil {
+		t.Fatalf("expected retained transaction journal after incomplete restore, got st=%+v err=%v", st, err)
+	}
+	// Starting another swap while a transaction is pending must be refused.
+	store.replaceFn = nil
+	if _, err := store.SwapFiles("v0.1.0", "v0.2.0", stagedDir, installDir, []string{"bivouac", "bivouac-linux-arm64"}); err == nil {
+		t.Fatal("expected refusal while pending transaction exists")
+	}
+	// Rollback recovers from transaction.json and restores originals cleanly.
+	if _, err := store.Rollback(); err != nil {
+		t.Fatalf("Rollback from transaction journal failed: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(installDir, "bivouac")); string(got) != "old-1" {
+		t.Fatalf("expected old-1 restored, got %q", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(installDir, "bivouac-linux-arm64")); string(got) != "old-2" {
+		t.Fatalf("expected old-2 restored, got %q", got)
+	}
+	if st, err := store.Read(); err != nil || st.PendingTx != nil {
+		t.Fatalf("transaction journal should be cleared after recovery, got %+v err=%v", st, err)
 	}
 }
 
@@ -251,7 +323,6 @@ func TestExtractZipAndRejectTraversal(t *testing.T) {
 		t.Fatalf("valid zip rejected: %v", err)
 	}
 
-	// Traversal path must be rejected.
 	badZip := buildTestZip(t, map[string][]byte{"../evil.exe": []byte("bad")})
 	badPath := filepath.Join(tmp, "bad.zip")
 	if err := os.WriteFile(badPath, badZip, 0o600); err != nil {
@@ -262,24 +333,39 @@ func TestExtractZipAndRejectTraversal(t *testing.T) {
 	}
 }
 
-func TestCheckCompatibilityFlagsBreakingContracts(t *testing.T) {
+func TestCheckCompatibilityFlagsBreakingContractsAndRecipePins(t *testing.T) {
 	m := Manifest{
 		Schema:      SchemaVersion,
 		Version:     "v1.0.0",
 		PublishedAt: time.Now().UTC(),
-		Contracts:   Contracts{GuestAgentVersion: 2, WindowsContract: 4, VZLinuxSourceSHA256: strings.Repeat("a", 64)},
+		Contracts: Contracts{
+			GuestAgentVersion:   1,
+			WindowsContract:     4,
+			VZLinuxRecipe:       "ubuntu-24.04-arm64-vz-runner",
+			VZLinuxSourceSHA256: strings.Repeat("a", 64),
+			VZLinuxRunnerSHA256: strings.Repeat("d", 64),
+		},
 		Assets: map[string]Asset{
 			"darwin/arm64":  {Name: "bivouac-darwin-arm64.tar.gz", URL: "https://github.com/GomerPiles/bivouac/releases/download/v1.0.0/bivouac-darwin-arm64.tar.gz", SHA256: strings.Repeat("b", 64), Size: 100},
 			"windows/amd64": {Name: "bivouac-windows-amd64.zip", URL: "https://github.com/GomerPiles/bivouac/releases/download/v1.0.0/bivouac-windows-amd64.zip", SHA256: strings.Repeat("c", 64), Size: 100},
 		},
 	}
 
-	macCompat := CheckCompatibility(m, HostEnv{Platform: "darwin/arm64", GuestAgentVersion: 1, WindowsContract: 3, HasMacOSVZ: true, HasLinuxVZ: true, VZLinuxSourceSHA: strings.Repeat("0", 64)})
-	if macCompat.Compatible || len(macCompat.Breaking) != 1 || len(macCompat.Notices) == 0 {
-		t.Fatalf("unexpected macOS compatibility: %+v", macCompat)
+	// Linux VZ bootstrap runner pin change must mark release incompatible (requires rebuild).
+	runnerChanged := CheckCompatibility(m, HostEnv{
+		Platform:          "darwin/arm64",
+		GuestAgentVersion: 1,
+		WindowsContract:   4,
+		HasLinuxVZ:        true,
+		VZLinuxRecipe:     "ubuntu-24.04-arm64-vz-runner",
+		VZLinuxSourceSHA:  strings.Repeat("a", 64),
+		VZLinuxRunnerSHA:  strings.Repeat("0", 64),
+	})
+	if runnerChanged.Compatible || len(runnerChanged.Breaking) != 1 {
+		t.Fatalf("expected Linux VZ runner pin change to be breaking, got %+v", runnerChanged)
 	}
 
-	winCompat := CheckCompatibility(m, HostEnv{Platform: "windows/amd64", GuestAgentVersion: 2, WindowsContract: 3, HasHCS: true, VMHostInstalled: true})
+	winCompat := CheckCompatibility(m, HostEnv{Platform: "windows/amd64", GuestAgentVersion: 1, WindowsContract: 3, HasHCS: true, VMHostInstalled: true})
 	if winCompat.Compatible || len(winCompat.Breaking) != 1 || len(winCompat.Notices) == 0 {
 		t.Fatalf("unexpected Windows compatibility: %+v", winCompat)
 	}

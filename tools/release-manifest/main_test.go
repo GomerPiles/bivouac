@@ -79,8 +79,18 @@ func TestBuildManifestSignsAndVerifies(t *testing.T) {
 		t.Fatalf("decode manifest: %v", err)
 	}
 	if m.Assets["darwin/arm64"].LinuxHelperSHA256 != hex.EncodeToString(helperMac[:]) ||
-		m.Assets["windows/amd64"].VMHostSHA256 != hex.EncodeToString(vmhostWin[:]) {
-		t.Fatalf("unexpected companion hashes: %+v", m.Assets)
+		m.Assets["windows/amd64"].VMHostSHA256 != hex.EncodeToString(vmhostWin[:]) ||
+		m.Contracts.VZLinuxRunnerSHA256 == "" {
+		t.Fatalf("unexpected companion hashes or runner pin: %+v %+v", m.Assets, m.Contracts)
+	}
+
+	pubEncoded := base64.StdEncoding.EncodeToString(pub)
+	if err := verifyManifest(outPath, outPath+".sig", pubEncoded, seed); err != nil {
+		t.Fatalf("verifyManifest failed: %v", err)
+	}
+	otherPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	if err := verifyManifest(outPath, outPath+".sig", base64.StdEncoding.EncodeToString(otherPub), seed); err == nil {
+		t.Fatal("verifyManifest accepted mismatched public key")
 	}
 }
 

@@ -29,7 +29,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: release-manifest <keygen|build> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: release-manifest <keygen|build|verify> [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -38,6 +38,8 @@ func main() {
 		err = keygen(os.Stdout)
 	case "build":
 		err = buildCmd(os.Args[2:])
+	case "verify":
+		err = verifyCmd(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown subcommand %q", os.Args[1])
 	}
@@ -139,6 +141,7 @@ func buildManifest(version, repo, darwinPath, windowsPath, outPath, signSeed str
 			WindowsContract:     guestagent.WindowsContract,
 			VZLinuxRecipe:       recipe.Name,
 			VZLinuxSourceSHA256: recipe.Source.SHA256,
+			VZLinuxRunnerSHA256: recipe.Runner.SHA256,
 		},
 		Assets: assets,
 	}
@@ -171,6 +174,52 @@ func buildManifest(version, repo, darwinPath, windowsPath, outPath, signSeed str
 		}
 	}
 	return nil
+}
+
+func verifyCmd(args []string) error {
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	manifestPath := fs.String("manifest", "dist/release.json", "path to release.json")
+	sigPath := fs.String("sig", "dist/release.json.sig", "path to release.json.sig")
+	pubKey := fs.String("public-key", "", "base64 Ed25519 public key embedded in release binaries")
+	signEnv := fs.String("sign-key-env", "", "optional env var holding base64 Ed25519 32-byte private key seed to verify keypair match")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	var seed string
+	if *signEnv != "" {
+		seed = strings.TrimSpace(os.Getenv(*signEnv))
+	}
+	return verifyManifest(*manifestPath, *sigPath, *pubKey, seed)
+}
+
+func verifyManifest(manifestPath, sigPath, pubKeyEncoded, signSeed string) error {
+	pub, err := selfupdate.ParsePublicKey(pubKeyEncoded)
+	if err != nil {
+		return err
+	}
+	if signSeed != "" {
+		rawSeed, err := base64.StdEncoding.DecodeString(signSeed)
+		if err != nil || len(rawSeed) != ed25519.SeedSize {
+			return errors.New("invalid base64 Ed25519 32-byte private key seed")
+		}
+		derived := ed25519.NewKeyFromSeed(rawSeed).Public().(ed25519.PublicKey)
+		if !derived.Equal(pub) {
+			return errors.New("release signing key does not match embedded BIVOUAC_RELEASE_PUBLIC_KEY")
+		}
+	}
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return err
+	}
+	sig, err := os.ReadFile(sigPath)
+	if err != nil {
+		return err
+	}
+	if err := selfupdate.VerifySignature(pub, raw, string(sig)); err != nil {
+		return err
+	}
+	_, err = selfupdate.DecodeManifest(raw)
+	return err
 }
 
 func fileDigestSize(path string) (string, int64, error) {
