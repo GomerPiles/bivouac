@@ -51,6 +51,9 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		if err != nil {
 			return err
 		}
+		if export != "" && assets == "" && pack == "" {
+			return exportPoolFile(layout, export, out)
+		}
 		c, err := config.Load(layout.Config)
 		if err != nil {
 			return errors.New("cannot load the source config. Check BIVOUAC_HOME and run bivouac config validate")
