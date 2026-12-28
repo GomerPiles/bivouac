@@ -49,14 +49,14 @@ func linuxFiles(c config.Crosvm) (linuxManifest, map[string]string, error) {
 	if strings.EqualFold(filepath.Dir(c.Binary), filepath.Dir(c.QemuImg)) {
 		m.QemuImg = "runtime/qemu-img.exe"
 	}
-	files := map[string]string{m.Binary: c.Binary, m.QemuImg: c.QemuImg, m.Disk: c.Baseline, m.Kernel: c.Kernel, m.Initrd: c.Initrd, m.Helper: c.Helper}
+	files := map[string]string{m.Binary: c.Binary, m.gfxstream(): filepath.Join(filepath.Dir(c.Binary), gfxstreamDLL), m.QemuImg: c.QemuImg, m.Disk: c.Baseline, m.Kernel: c.Kernel, m.Initrd: c.Initrd, m.Helper: c.Helper}
 	for folder, src := range map[string]string{path.Dir(m.Binary): filepath.Dir(c.Binary), path.Dir(m.QemuImg): filepath.Dir(c.QemuImg)} {
 		entries, err := os.ReadDir(src)
 		if err != nil {
 			return m, nil, errors.New("cannot inspect Linux runtime directory")
 		}
 		for _, e := range entries {
-			if !strings.EqualFold(filepath.Ext(e.Name()), ".dll") {
+			if !strings.EqualFold(filepath.Ext(e.Name()), ".dll") || strings.EqualFold(path.Join(folder, e.Name()), m.gfxstream()) {
 				continue
 			}
 			if len(files) >= 511 || !linuxDLL(e.Name()) {
@@ -150,7 +150,7 @@ func packLinuxFiles(ctx context.Context, z *zip.Writer, m linuxManifest, files m
 			return err
 		}
 	}
-	for name, pin := range map[string]string{m.Binary: c.BinarySHA256, m.Kernel: c.KernelSHA256, m.Initrd: c.InitrdSHA256, m.Helper: receipt.Owner.HelperSHA256} {
+	for name, pin := range map[string]string{m.Binary: c.BinarySHA256, m.gfxstream(): c.GfxstreamSHA256, m.Kernel: c.KernelSHA256, m.Initrd: c.InitrdSHA256, m.Helper: receipt.Owner.HelperSHA256} {
 		if !strings.EqualFold(m.SHA256[name], pin) {
 			return errors.New("staged Linux input differs from its configured or factory digest")
 		}
@@ -238,7 +238,7 @@ func linuxZipPlan(z *zip.Reader) ([]byte, uint64, error) {
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
 	if err != nil || len(b) > portableLimit || d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || len(m.SHA256)+1 != len(z.File) ||
-		m.Binary != "runtime/crosvm.exe" || (m.QemuImg != "qemu/qemu-img.exe" && m.QemuImg != "runtime/qemu-img.exe") ||
+		m.Binary != "runtime/crosvm.exe" || len(m.SHA256[m.gfxstream()]) != 64 || (m.QemuImg != "qemu/qemu-img.exe" && m.QemuImg != "runtime/qemu-img.exe") ||
 		m.Disk != linuxDisk || m.Helper != "bivouac-linux-amd64" || m.Kernel != "linux/kernel" || m.Initrd != "linux/initrd" {
 		return nil, 0, invalid
 	}

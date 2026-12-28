@@ -330,7 +330,7 @@ func (w wizard) linuxOptionsFile(path string) (config.Crosvm, error) {
 		return guest, err
 	}
 	// Never adopt the source machine's controller or disposable instance root.
-	guest = config.Crosvm{CloudRoot: o.CloudRoot, Binary: o.Binary, BinarySHA256: o.BinarySHA256, QemuImg: o.QemuImg, BaselineName: o.BaselineName, Baseline: o.Baseline, Kernel: o.Kernel, KernelSHA256: o.KernelSHA256, Initrd: o.Initrd, InitrdSHA256: o.InitrdSHA256}
+	guest = config.Crosvm{CloudRoot: o.CloudRoot, Binary: o.Binary, BinarySHA256: o.BinarySHA256, GfxstreamSHA256: o.GfxstreamSHA256, QemuImg: o.QemuImg, BaselineName: o.BaselineName, Baseline: o.Baseline, Kernel: o.Kernel, KernelSHA256: o.KernelSHA256, Initrd: o.Initrd, InitrdSHA256: o.InitrdSHA256}
 	var helper string
 	if bundledLinuxHelperSHA256 != "" {
 		exe, err := os.Executable()

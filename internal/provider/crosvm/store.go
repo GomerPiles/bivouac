@@ -120,13 +120,23 @@ func verifyLaunchInputs(o Options) error {
 			return errors.New("cloud factory seed changed")
 		}
 	}
-	_, err := rawBaselineSize(o.Baseline)
-	return err
+	if _, err := rawBaselineSize(o.Baseline); err != nil {
+		return err
+	}
+	return verifyRenderer(o)
 }
 
-// Hash static tool inputs only during explicit operator prerequisite checks.
+func verifyRenderer(o Options) error {
+	// The Windows executable imports the DLL even without --gpu. Its own
+	// digest cannot distinguish two bundles with different renderers.
+	if err := pinned(filepath.Join(filepath.Dir(o.Binary), "gfxstream_backend.dll"), o.GfxstreamSHA256); err != nil {
+		return fmt.Errorf("gfxstream_backend.dll: %w", err)
+	}
+	return nil
+}
+
 func verifySetupInputs(o Options) error {
-	if _, err := rawBaselineSize(o.Baseline); err != nil {
+	if err := verifyLaunchInputs(o); err != nil {
 		return err
 	}
 	return verifyTools(o)

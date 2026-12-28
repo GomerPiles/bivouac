@@ -16,16 +16,13 @@ import (
 )
 
 func TestCloudLaunch(t *testing.T) {
-	opts, _ := fixture(t)
+	opts := launchInputFixture(t)
 	opts.Name = "setup"
 	opts.CloudRoot = true
 	opts.Seed = filepath.Join(t.TempDir(), "cidata.img")
 	b := make([]byte, 4<<20)
 	opts.SeedSHA256 = fmt.Sprintf("%x", sha256.Sum256(b))
 	if err := os.WriteFile(opts.Seed, b, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(opts.Baseline, []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := verifyLaunchInputs(opts); err != nil {

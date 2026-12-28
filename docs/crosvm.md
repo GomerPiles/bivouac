@@ -179,6 +179,7 @@ experimental = true
 root = 'D:\RunnerVMs\LinuxInstances'
 binary = 'D:\RunnerTools\Crosvm\crosvm.exe'
 binary_sha256 = "<64 hexadecimal digits>"
+gfxstream_sha256 = "<SHA-256 of gfxstream_backend.dll beside crosvm.exe>"
 qemu_img = 'D:\RunnerTools\Qemu\qemu-img.exe'
 baseline_name = "ci-linux"
 baseline = 'D:\RunnerImages\generic-linux.raw'
@@ -207,11 +208,14 @@ their resources explicitly before any concurrent operation.
 
 `doctor --github` checks local tools/helper/disk admission and authenticates
 runner access without starting a VM or registering a runner. It checks the
-executable/kernel/initrd digests. Baseline checks use its path, regular-file size
+executable, gfxstream DLL, kernel and initrd digests. Baseline checks use its path, regular-file size
 and each overlay's exact backing metadata; the image contents are never hashed
 by the provider, including at clone creation, supervisor startup or doctor.
-There is no baseline digest option or cached verification. Static tool hashes
-are checked by doctor only, not repeated at VM creation or supervisor startup.
+The manager and supervisor recheck the DLL at creation and launch. The pin
+is required even with GPU disabled because the Windows binary imports it.
+Before upgrading, drain with `off`, confirm empty journals and update both
+`binary_sha256` and `gfxstream_sha256` in TOML and native options JSON using
+the [rebuilt bundle](../tools/crosvm/README.md).
 `on` records mode; run the ordinary controller
 with `bivouac run`. `off` drains and exits, including the cache service. The
 optional ordinary-user Windows login task is explicitly installed; privileged
@@ -228,11 +232,22 @@ the native fields above plus `name` and the isolated `controller_id`:
 
 ```text
 bivouac crosvm validate --options native-options.json --helper D:\RunnerTools\bivouac-linux-amd64 --cpu 2 --memory-mb 2048 --exercise-recovery
+# GPU runtime regression and recovery in a disposable clone:
+bivouac crosvm validate --options native-options.json --helper D:\RunnerTools\bivouac-linux-amd64 --memory-mb 3072 --exercise-gpu --exercise-recovery
 # Optional separate factory/reuse trial; no image is published:
 bivouac crosvm validate --options native-options.json --helper D:\RunnerTools\bivouac-linux-amd64 --cpu 2 --memory-mb 2048 --exercise-prepared-image
 ```
 
-It creates one recorded clone, proves generic guest/GPU readiness, reopens and
+`--exercise-gpu` requires `gpu = true`, the runner's bundled Node 24,
+the Linux/amd64 Vulkan loader, curl, GNU tar and access to registry.npmjs.org.
+The clone verifies a pinned WebGPU archive and builds a scratch container
+from guest files. With networking off and the driver supplied by CDI, it
+checks compute readback, kills a child with the readback still mapped,
+then repeats transfers from 256 bytes to 4 MiB across three devices.
+It verifies every output word and removes its files and image on exit.
+Normal readiness and image builds never download or run this probe.
+
+`--exercise-recovery` creates one recorded clone, proves generic guest/GPU readiness, reopens and
 adopts its provider, intentionally kills only the recorded supervisor, then
 confirms teardown. `crosvm cleanup --options native-options.json --name
 bivouac-linux-1234abcd` retries an exact retained native validation instance.
@@ -255,7 +270,7 @@ The runtime exposes no positive signal that the filter is active. Readiness
 proves only indirectly that the patched Slirp context initialized: the
 loopback SSH forward that `WaitReady` requires is installed by the same code,
 after the policy check. A different binary implementing that forward without
-the filter would pass; only `doctor` checks the pinned runtime digest.
+the filter would pass. Only `doctor` checks the pinned executable digest.
 
 Each supervisor checks effective IPv4 denial once per second and retires the
 guest when it changes. Connected prefixes wholly covered by existing deny ranges

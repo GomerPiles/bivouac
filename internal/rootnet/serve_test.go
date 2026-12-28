@@ -3,8 +3,10 @@ package rootnet
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -74,5 +76,42 @@ func TestServeCountsOversizedFramesSeparately(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("attachment did not join")
+	}
+}
+
+type congestedLink struct {
+	net.Conn
+	attempts int
+}
+
+func (c *congestedLink) Write(b []byte) (int, error) {
+	c.attempts++
+	if c.attempts <= 2 {
+		return 0, &net.OpError{Op: "write", Err: syscall.ENOBUFS}
+	}
+	return c.Conn.Write(b)
+}
+
+func TestDatagramPressurePreservesFIFO(t *testing.T) {
+	n, err := newNetwork(t.Context(), testMAC, options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	link, peer := net.Pipe()
+	defer func() { _ = peer.Close() }()
+	c := &congestedLink{Conn: link}
+	done := make(chan error, 1)
+	go func() { done <- n.Serve(c) }()
+	n.wire.enqueue([]byte{1})
+	n.wire.enqueue([]byte{2})
+	_ = peer.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var got [2]byte
+	if _, err := io.ReadFull(peer, got[:]); err != nil || got != [2]byte{1, 2} {
+		t.Fatalf("frames %v, error %v", got, err)
+	}
+	_ = peer.Close()
+	if err := <-done; err == nil || c.attempts != 4 {
+		t.Fatal("unexpected retry or shutdown", err, c.attempts)
 	}
 }

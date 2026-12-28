@@ -34,9 +34,11 @@ func TestCheckLinux(t *testing.T) {
 	}
 	data := []byte("fixture")
 	pin := fmt.Sprintf("%x", sha256.Sum256(data))
+	dll := []byte("renderer")
+	write("gfxstream_backend.dll", dll)
 	c := config.Crosvm{
 		Root: filepath.Join(dir, "instances"), User: "runner",
-		Binary: write("crosvm.exe", data), BinarySHA256: pin,
+		Binary: write("crosvm.exe", data), BinarySHA256: pin, GfxstreamSHA256: fmt.Sprintf("%x", sha256.Sum256(dll)),
 		QemuImg: write("qemu-img.exe", data), BaselineName: "prepared",
 		Baseline: write("disk.raw", data), Kernel: write("kernel", data), KernelSHA256: pin,
 		Initrd: write("initrd", data), InitrdSHA256: pin, Helper: write("helper", helper),
@@ -57,6 +59,9 @@ func TestCheckLinux(t *testing.T) {
 		t.Fatal(err)
 	}
 	bad := c
+	bad.GfxstreamSHA256 = pin
+	reject(bad, "gfxstream_backend.dll")
+	bad = c
 	bad.KernelSHA256 = strings.Repeat("a", 64)
 	reject(bad, "kernel")
 	bad = c

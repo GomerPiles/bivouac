@@ -9,12 +9,13 @@ LAN, so only enroll a trusted pool. For a prepared Windows image and the
 
 Sandbox has no cache transport. Any home containing it must leave the shared
 cache off, including for Linux. HCS and Crosvm homes without Sandbox enable
-the download accelerator by default with upload storage off.
+the download accelerator and upload storage by default.
 
 ```toml
 [cache]
 enabled = true
 release_proxy = true
+store_uploads = true
 max_gb = 20
 max_object_mb = 2048
 ```
@@ -34,9 +35,7 @@ CurrentUser root consent over SSH. Proxy certificates include a signed CRL at
 the guest's own cache endpoint so Windows retains default revocation checks.
 Nothing is installed into the host or baseline. Cache settings/capabilities
 travel on the provider's command stdin and are excluded from diagnostics. Workflow cache keys,
-metadata and upstream authorization stay on GitHub. `store_uploads` would route
-saves through the host relay; it is not yet validated on Windows hosts, so it
-defaults off whenever a non-vz provider is configured. Cache setup failure removes the
+metadata and upstream authorization stay on GitHub. Cache setup failure removes the
 partial adapter before normal runner startup. A lost host service falls back
 upstream with the same limits documented for macOS; an in-flight transfer can
 still fail and depend on caller retries.

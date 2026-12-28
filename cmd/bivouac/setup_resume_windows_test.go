@@ -34,7 +34,7 @@ func TestResumeSetup(t *testing.T) {
 	h := config.HCS{Image: "windows", GuestName: "image", GuestUser: "ciuser", RunnerDir: `C:\actions-runner`}
 	pin := strings.Repeat("a", 64)
 	linux := config.Crosvm{
-		Root: filepath.Join(l.VMs, "linux"), Binary: `D:\runtime.exe`, BinarySHA256: pin,
+		Root: filepath.Join(l.VMs, "linux"), Binary: `D:\runtime.exe`, BinarySHA256: pin, GfxstreamSHA256: pin,
 		QemuImg: `D:\qemu-img.exe`, BaselineName: "linux", Baseline: `D:\disk.raw`,
 		Kernel: `D:\kernel`, KernelSHA256: pin, Initrd: `D:\initrd`, InitrdSHA256: pin,
 		Helper: `D:\helper`, User: "ciuser", SSHKey: `D:\identity`,

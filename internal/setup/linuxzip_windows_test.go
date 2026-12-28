@@ -53,10 +53,10 @@ func TestLinuxZip(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(parent, pin)
-	if got.Baseline != filepath.Join(dir, linuxDisk) || got.User != c.User || got.SSHKey != "" || got.Root != "" || got.BinarySHA256 != c.BinarySHA256 {
+	if got.Baseline != filepath.Join(dir, linuxDisk) || got.User != c.User || got.SSHKey != "" || got.Root != "" || got.BinarySHA256 != c.BinarySHA256 || got.GfxstreamSHA256 != c.GfxstreamSHA256 {
 		t.Fatal("incorrect portable settings")
 	}
-	for _, name := range []string{"qemu/qemu.dll", "runtime/graphics.DLL", linuxReceipt, linuxIndex} {
+	for _, name := range []string{"qemu/qemu.dll", "runtime/graphics.DLL", "runtime/gfxstream_backend.dll", linuxReceipt, linuxIndex} {
 		b, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil || bytes.Contains(b, []byte("source-")) || bytes.Contains(b, []byte("identity")) {
 			t.Fatalf("missing or private data in %s", name)
@@ -100,6 +100,11 @@ func TestLinuxZipExportRefusesChanges(t *testing.T) {
 	bad.Helper = c.SSHKey
 	if _, err := PackLinux(t.Context(), bad, out); err == nil {
 		t.Fatal("accepted SSH key as asset")
+	}
+	bad = c
+	bad.GfxstreamSHA256 = strings.Repeat("0", 64)
+	if _, err := PackLinux(t.Context(), bad, out); err == nil {
+		t.Fatal("accepted a stale gfxstream pin")
 	}
 	c.KernelSHA256 = strings.Repeat("0", 64)
 	if _, err := PackLinux(t.Context(), c, out); err == nil {

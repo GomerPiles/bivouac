@@ -3,10 +3,12 @@ package crosvm
 import (
 	"context"
 	"debug/elf"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,7 +21,6 @@ import (
 	"github.com/GomerPiles/bivouac/internal/linuxguest"
 	"github.com/GomerPiles/bivouac/internal/provider"
 	"github.com/GomerPiles/bivouac/internal/winhost"
-	"net"
 )
 
 type SSHOptions struct {
@@ -401,6 +402,47 @@ func (g *SSHGuest) prepareImage(ctx context.Context, r Record) error {
 	}
 	return nil
 }
+
+//go:embed gpu_probe.sh
+var gpuProbe string
+
+// ExerciseGPU runs only in an unregistered validation clone. Never forward
+// guest output, including compiler and driver diagnostics, to the host log.
+func (g *SSHGuest) ExerciseGPU(ctx context.Context, r Record) error {
+	if !r.GPU {
+		return errors.New("GPU unavailable in validation record")
+	}
+	args, err := g.arguments(r, false)
+	if err != nil {
+		return err
+	}
+	args = append(args, g.opts.User+"@127.0.0.1", "/bin/bash", "-s")
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	out, err := g.commands.Input(ctx, g.ssh, args, []byte(gpuProbe))
+	if err != nil {
+		if exit, ok := errors.AsType[*command.ExitError](err); ok {
+			switch exit.Code {
+			case 101:
+				return errors.New("hardware gfxstream adapter unavailable")
+			case 102:
+				return errors.New("gfxstream device lost")
+			case 103:
+				return errors.New("gfxstream WebGPU operation failed")
+			case 104:
+				return errors.New("incorrect gfxstream compute result")
+			case 105:
+				return errors.New("gfxstream mapped process exit not confirmed")
+			}
+		}
+		return errors.Join(errors.New("gfxstream GPU validation failed"), err)
+	}
+	if string(out) != "gfxstream-readback-ok\n" {
+		return errors.New("gfxstream GPU readback not confirmed")
+	}
+	return nil
+}
+
 func (g *SSHGuest) ExercisePreparedImage(ctx context.Context, r Record) error {
 	if err := g.prepareImage(ctx, r); err != nil {
 		return err

@@ -42,9 +42,8 @@ type Config struct {
 	Providers map[string]Provider `toml:"providers"`
 }
 
-// Cache configures the guest download accelerator. No credentials. Enabled
-// and ReleaseProxy default on; StoreUploads defaults on when every provider
-// is vz, the only hosts where it is validated.
+// Cache configures the guest download accelerator. No credentials. Enabled,
+// ReleaseProxy and StoreUploads default on; see applyCacheDefaults.
 type Cache struct {
 	MaxConnections int  `toml:"max_connections"`
 	Enabled        bool `toml:"enabled"`
@@ -168,24 +167,25 @@ func (w WinSandbox) KernelPoolPercents() (warn, limit int) {
 }
 
 type Crosvm struct {
-	CloudRoot    bool   `toml:"cloud_root,omitempty"`
-	Experimental bool   `toml:"experimental"`
-	Root         string `toml:"root"`
-	Binary       string `toml:"binary"`
-	BinarySHA256 string `toml:"binary_sha256"`
-	QemuImg      string `toml:"qemu_img"`
-	BaselineName string `toml:"baseline_name"`
-	Baseline     string `toml:"baseline"`
-	Kernel       string `toml:"kernel"`
-	KernelSHA256 string `toml:"kernel_sha256"`
-	Initrd       string `toml:"initrd"`
-	InitrdSHA256 string `toml:"initrd_sha256"`
-	Helper       string `toml:"helper"`
-	SSHKey       string `toml:"ssh_key"`
-	User         string `toml:"user"`
-	CPU          int    `toml:"cpu"`
-	MemoryGB     int    `toml:"memory_gb"`
-	GPU          bool   `toml:"gpu"`
+	CloudRoot       bool   `toml:"cloud_root,omitempty"`
+	Experimental    bool   `toml:"experimental"`
+	Root            string `toml:"root"`
+	Binary          string `toml:"binary"`
+	BinarySHA256    string `toml:"binary_sha256"`
+	GfxstreamSHA256 string `toml:"gfxstream_sha256"`
+	QemuImg         string `toml:"qemu_img"`
+	BaselineName    string `toml:"baseline_name"`
+	Baseline        string `toml:"baseline"`
+	Kernel          string `toml:"kernel"`
+	KernelSHA256    string `toml:"kernel_sha256"`
+	Initrd          string `toml:"initrd"`
+	InitrdSHA256    string `toml:"initrd_sha256"`
+	Helper          string `toml:"helper"`
+	SSHKey          string `toml:"ssh_key"`
+	User            string `toml:"user"`
+	CPU             int    `toml:"cpu"`
+	MemoryGB        int    `toml:"memory_gb"`
+	GPU             bool   `toml:"gpu"`
 }
 
 // VZ configures the macOS provider. Guests are clones of a baseline in
@@ -388,11 +388,6 @@ func (c *Config) applyCacheDefaults(md toml.MetaData) {
 	}
 	if !md.IsDefined("cache", "store_uploads") {
 		c.Cache.StoreUploads = true
-		for _, p := range c.Providers {
-			if p.Type != "vz" {
-				c.Cache.StoreUploads = false
-			}
-		}
 	}
 }
 
@@ -589,9 +584,9 @@ func (c *Config) Validate() error {
 					errs = append(errs, fmt.Errorf("provider %q: crosvm paths must be absolute local Windows paths without option separators", name))
 				}
 			}
-			for _, hash := range []string{v.BinarySHA256, v.KernelSHA256, v.InitrdSHA256} {
+			for _, hash := range []string{v.BinarySHA256, v.GfxstreamSHA256, v.KernelSHA256, v.InitrdSHA256} {
 				if len(hash) != 64 || strings.Trim(hash, "0123456789abcdefABCDEF") != "" {
-					errs = append(errs, fmt.Errorf("provider %q: crosvm executable, kernel and initrd must be SHA-256 pinned", name))
+					errs = append(errs, fmt.Errorf("provider %q: crosvm executable, gfxstream DLL, kernel and initrd must be SHA-256 pinned", name))
 				}
 			}
 			if !nameRE.MatchString(v.User) || !nameRE.MatchString(v.BaselineName) || strings.HasPrefix(v.BaselineName, NamePrefix) || v.CPU < 1 || v.CPU > 1024 || v.MemoryGB < 1 || v.MemoryGB > 1024 {
@@ -855,7 +850,7 @@ foreign_slots = 1            # leave one macOS guest slot for Tartelet during va
 # mtu = 16384                # 1500..65535 (non-1500 needs macOS 13+); independent of memory_mb
 # [cache]
 # max_connections = 256      # per-VM endpoint
-# enabled = false            # default on, with release_proxy; store_uploads on vz-only hosts
+# enabled = false            # default on, with release_proxy and store_uploads
 # max_gb = 20
 
 # Optional typed machine options; omitted values keep the baseline's.

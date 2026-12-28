@@ -14,7 +14,7 @@ import (
 )
 
 func linuxOptions(name, controller string, cfg config.Crosvm) crosvm.Options {
-	return crosvm.Options{CloudRoot: cfg.CloudRoot, Name: name, ControllerID: controller, Root: cfg.Root, Binary: cfg.Binary, BinarySHA256: cfg.BinarySHA256, QemuImg: cfg.QemuImg,
+	return crosvm.Options{CloudRoot: cfg.CloudRoot, Name: name, ControllerID: controller, Root: cfg.Root, Binary: cfg.Binary, BinarySHA256: cfg.BinarySHA256, GfxstreamSHA256: cfg.GfxstreamSHA256, QemuImg: cfg.QemuImg,
 		BaselineName: cfg.BaselineName, Baseline: cfg.Baseline, Kernel: cfg.Kernel, KernelSHA256: cfg.KernelSHA256, Initrd: cfg.Initrd, InitrdSHA256: cfg.InitrdSHA256, GPU: cfg.GPU}
 }
 

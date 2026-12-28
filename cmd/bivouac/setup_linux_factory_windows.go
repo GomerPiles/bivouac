@@ -31,7 +31,7 @@ func linuxBuildID(ctx context.Context, source config.Crosvm, verifiedDisk string
 		return "", err
 	}
 	h := sha256.New()
-	inputs := []string{helper, source.User, source.BinarySHA256, source.KernelSHA256, source.InitrdSHA256}
+	inputs := []string{helper, source.User, source.BinarySHA256, source.GfxstreamSHA256, source.KernelSHA256, source.InitrdSHA256}
 	if verifiedDisk != "" {
 		inputs = append(inputs, verifiedDisk)
 	}

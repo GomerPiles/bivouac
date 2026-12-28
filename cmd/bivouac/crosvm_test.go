@@ -67,6 +67,8 @@ func TestCrosvmColdValidationReportsIdentity(t *testing.T) {
 func TestCrosvmModeFlagsRefusedBeforeOpeningBackend(t *testing.T) {
 	helper := filepath.Join(t.TempDir(), "helper")
 	for _, args := range [][]string{
+		{"cleanup", "--name", "bivouac-linux-1234abcd", "--exercise-gpu"},
+		{"build-image", "--helper", helper, "--output-root", filepath.Join(t.TempDir(), "Linux-Images"), "--exercise-gpu"},
 		{"cleanup", "--name", "bivouac-linux-1234abcd", "--require-prepared"},
 		{"cleanup", "--name", "bivouac-linux-1234abcd", "--exercise-prepared-image"},
 		{"validate", "--helper", helper, "--output-root", filepath.Join(t.TempDir(), "Linux-Images")},

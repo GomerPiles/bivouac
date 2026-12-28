@@ -16,7 +16,7 @@ import (
 func preparedRuntime(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"runtime/crosvm.exe", "runtime/render.dll", "qemu/qemu-img.exe", "qemu/codec.DLL", RuntimeNotices} {
+	for _, name := range []string{"runtime/crosvm.exe", "runtime/gfxstream_backend.dll", "runtime/render.dll", "qemu/qemu-img.exe", "qemu/codec.DLL", RuntimeNotices} {
 		p := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
 			t.Fatal(err)
@@ -38,7 +38,8 @@ func TestImportRuntime(t *testing.T) {
 	dst := filepath.Join(parent, pin)
 	want := config.Crosvm{
 		Binary: filepath.Join(dst, "runtime", "crosvm.exe"), QemuImg: filepath.Join(dst, "qemu", "qemu-img.exe"),
-		BinarySHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("runtime/crosvm.exe"))),
+		BinarySHA256:    fmt.Sprintf("%x", sha256.Sum256([]byte("runtime/crosvm.exe"))),
+		GfxstreamSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("runtime/gfxstream_backend.dll"))),
 	}
 	for range 2 {
 		got, err := ImportRuntime(t.Context(), src, strings.ToUpper(pin), parent)
@@ -59,6 +60,13 @@ func TestImportRuntime(t *testing.T) {
 }
 
 func TestRuntimeRejectsChangedBundle(t *testing.T) {
+	withoutDLL := preparedRuntime(t)
+	if err := os.Remove(filepath.Join(withoutDLL, "runtime", "gfxstream_backend.dll")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StageRuntime(t.Context(), withoutDLL, t.TempDir()); err == nil {
+		t.Fatal("packaged a runtime without gfxstream")
+	}
 	for _, change := range []string{"missing", "extra", "wrong", "executable", "unlisted"} {
 		stage, parent := t.TempDir(), t.TempDir()
 		pin, err := StageRuntime(t.Context(), preparedRuntime(t), stage)

@@ -32,6 +32,10 @@ type linuxManifest struct {
 	SHA256    map[string]string `json:"sha256"`
 }
 
+func (m linuxManifest) gfxstream() string {
+	return path.Join(path.Dir(m.Binary), gfxstreamDLL)
+}
+
 func ExportLinux(c config.Crosvm, dir string) ([]byte, error) {
 	if rel, err := filepath.Rel(dir, c.SSHKey); err == nil && filepath.IsLocal(rel) {
 		return nil, errors.New("keep the guest SSH key outside the portable Linux directory")
@@ -51,7 +55,8 @@ func ExportLinux(c config.Crosvm, dir string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !strings.EqualFold(hashes[m.Binary], c.BinarySHA256) || !strings.EqualFold(hashes[m.Kernel], c.KernelSHA256) || !strings.EqualFold(hashes[m.Initrd], c.InitrdSHA256) {
+	if !strings.EqualFold(hashes[m.Binary], c.BinarySHA256) || !strings.EqualFold(hashes[m.gfxstream()], c.GfxstreamSHA256) ||
+		!strings.EqualFold(hashes[m.Kernel], c.KernelSHA256) || !strings.EqualFold(hashes[m.Initrd], c.InitrdSHA256) {
 		return nil, errors.New("staged Linux files differ from the configured pins")
 	}
 	m.SHA256 = hashes
@@ -84,7 +89,7 @@ func importLinux(ctx context.Context, data []byte, dir string) (config.Crosvm, e
 	}
 	local := func(file string) string { return filepath.Join(dir, filepath.FromSlash(file)) }
 	return config.Crosvm{
-		CloudRoot: m.CloudRoot, User: m.User, Binary: local(m.Binary), BinarySHA256: hashes[m.Binary],
+		CloudRoot: m.CloudRoot, User: m.User, Binary: local(m.Binary), BinarySHA256: hashes[m.Binary], GfxstreamSHA256: hashes[m.gfxstream()],
 		QemuImg: local(m.QemuImg), Baseline: local(m.Disk), BaselineName: "prepared",
 		Kernel: local(m.Kernel), KernelSHA256: hashes[m.Kernel],
 		Initrd: local(m.Initrd), InitrdSHA256: hashes[m.Initrd], Helper: local(m.Helper),
@@ -109,7 +114,7 @@ func (m linuxManifest) hashes(ctx context.Context, dir string) (map[string]strin
 		return nil, errors.New("cannot open Linux directory")
 	}
 	defer func() { _ = root.Close() }()
-	files := []string{m.Binary, m.QemuImg, m.Kernel, m.Initrd, m.Helper, path.Join(path.Dir(m.Disk), "manifest.json"), m.Disk}
+	files := []string{m.Binary, m.gfxstream(), m.QemuImg, m.Kernel, m.Initrd, m.Helper, path.Join(path.Dir(m.Disk), "manifest.json"), m.Disk}
 	for _, file := range files {
 		if !portablePath(root, file) {
 			return nil, errors.New("expected local Linux files without reparse points")
@@ -127,7 +132,7 @@ func (m linuxManifest) hashes(ctx context.Context, dir string) (map[string]strin
 		}
 		for _, entry := range entries {
 			file := path.Join(folder, entry.Name())
-			if strings.EqualFold(file, m.Binary) || strings.EqualFold(file, m.QemuImg) {
+			if strings.EqualFold(file, m.Binary) || strings.EqualFold(file, m.QemuImg) || strings.EqualFold(file, m.gfxstream()) {
 				continue
 			}
 			if len(files) >= 512 || !linuxDLL(entry.Name()) || !portablePath(root, file) {

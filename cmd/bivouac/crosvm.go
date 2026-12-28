@@ -49,7 +49,7 @@ func crosvmCmd(ctx context.Context, args []string, out io.Writer) error {
 	}
 	fs := flag.NewFlagSet("crosvm validate", flag.ContinueOnError)
 	var optionsPath, helper, user, cleanupName, outputRoot string
-	var recovery, preparedImage, requirePrepared bool
+	var recovery, preparedImage, requirePrepared, exerciseGPU bool
 	var cpu, memoryMB int
 	var reserves crosvmTrialReserves
 	fs.StringVar(&optionsPath, "options", "", "pinned local provider options JSON")
@@ -64,7 +64,11 @@ func crosvmCmd(ctx context.Context, args []string, out io.Writer) error {
 	fs.Uint64Var(&reserves.memoryMB, "reserve-memory-mb", 6144, "physical memory to leave available during the isolated trial (MiB)")
 	fs.Uint64Var(&reserves.commitMB, "reserve-commit-mb", 2048, "commit headroom to leave during the isolated trial (MiB)")
 	fs.BoolVar(&recovery, "exercise-recovery", false, "adopt the owned VM and test supervisor-loss cleanup without runner registration")
+	fs.BoolVar(&exerciseGPU, "exercise-gpu", false, "test a mapped upload, compute and readback through Docker CDI in the validation clone")
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || optionsPath == "" {
+		return errUsage
+	}
+	if exerciseGPU && args[0] != "validate" {
 		return errUsage
 	}
 	switch args[0] {
@@ -94,7 +98,8 @@ func crosvmCmd(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	trial := crosvmTrial{
-		options: opts, ssh: crosvm.SSHOptions{StateDir: filepath.Join(filepath.Dir(optionsPath), "ssh"), Helper: helper, User: user, RequirePrepared: requirePrepared},
+		exerciseGPU: exerciseGPU,
+		options:     opts, ssh: crosvm.SSHOptions{StateDir: filepath.Join(filepath.Dir(optionsPath), "ssh"), Helper: helper, User: user, RequirePrepared: requirePrepared},
 		cpu: cpu, memoryMB: memoryMB, reserves: reserves, outputRoot: outputRoot, cleanupName: cleanupName, recovery: recovery, preparedImage: preparedImage,
 	}
 	if cleanupName == "" {
@@ -115,6 +120,7 @@ type crosvmTrial struct {
 	reserves                crosvmTrialReserves
 	outputRoot, cleanupName string
 	recovery, preparedImage bool
+	exerciseGPU             bool
 	setup                   bool
 	identity                map[string]string
 }
@@ -122,6 +128,9 @@ type crosvmTrial struct {
 func (t *crosvmTrial) run(ctx context.Context, out io.Writer) error {
 	opts, cleanupName := t.options, t.cleanupName
 	cpu, memoryMB, reserves := t.cpu, t.memoryMB, t.reserves
+	if t.exerciseGPU && !opts.GPU {
+		return errors.New("--exercise-gpu requires gpu enabled in native options")
+	}
 	backend, err := crosvm.OpenBackend(opts, slog.Default())
 	if err != nil {
 		return err
@@ -271,6 +280,14 @@ func (t *crosvmTrial) run(ctx context.Context, out io.Writer) error {
 	}
 	if e = backend.Verify(ctx, name); e != nil {
 		return errors.Join(e, cleanup())
+	}
+	if t.exerciseGPU {
+		if e = guest.ExerciseGPU(ctx, record); e != nil {
+			return errors.Join(e, cleanup())
+		}
+		if _, e = io.WriteString(out, "Gfxstream CDI mapped upload, compute and readback passed\n"); e != nil {
+			return errors.Join(e, cleanup())
+		}
 	}
 	if t.setup {
 		t.identity, e = guest.CloneIdentity(ctx, record)

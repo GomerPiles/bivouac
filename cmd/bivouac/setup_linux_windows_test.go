@@ -146,9 +146,11 @@ func TestSetupLinuxBuildPackInstall(t *testing.T) {
 	}
 	data := []byte("fixture")
 	pin := fmt.Sprintf("%x", sha256.Sum256(data))
+	dll := []byte("renderer")
+	write(dir, "gfxstream_backend.dll", dll)
 	src := config.Crosvm{
 		Root: filepath.Join(dir, "root"), User: "runner",
-		Binary: write(dir, "crosvm.exe", data), BinarySHA256: pin, QemuImg: write(dir, "qemu-img.exe", data),
+		Binary: write(dir, "crosvm.exe", data), BinarySHA256: pin, GfxstreamSHA256: fmt.Sprintf("%x", sha256.Sum256(dll)), QemuImg: write(dir, "qemu-img.exe", data),
 		CloudRoot: true, BaselineName: "generic", Baseline: write(dir, "source.raw", data),
 		Kernel: write(dir, "kernel", data), KernelSHA256: pin, Initrd: write(dir, "initrd", data), InitrdSHA256: pin,
 		Helper: write(dir, "helper", helper), SSHKey: write(dir, "placeholder", data),
@@ -174,7 +176,7 @@ func TestSetupLinuxBuildPackInstall(t *testing.T) {
 	builds := 0
 	run := func(tr *crosvmTrial, _ context.Context, _ io.Writer) error {
 		builds++
-		if tr.options.Root == src.Root || tr.ssh.RequirePrepared || !tr.setup || tr.options.Baseline != src.Baseline || filepath.Base(tr.outputRoot) != "Linux-Images" {
+		if tr.options.Root == src.Root || tr.ssh.RequirePrepared || !tr.setup || tr.options.Baseline != src.Baseline || tr.options.GfxstreamSHA256 != src.GfxstreamSHA256 || filepath.Base(tr.outputRoot) != "Linux-Images" {
 			t.Fatal("unsafe factory inputs")
 		}
 		if err := os.Mkdir(tr.outputRoot, 0700); err != nil {

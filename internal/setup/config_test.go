@@ -22,7 +22,7 @@ func TestSetupConfig(t *testing.T) {
 	h := config.HCS{Image: "windows", GuestName: "image", GuestUser: "ciuser", RunnerDir: `C:\actions-runner`}
 	hash := strings.Repeat("a", 64)
 	l := config.Crosvm{
-		Root: `D:\Instances`, User: "ciuser", Binary: `D:\Tools\crosvm.exe`, BinarySHA256: hash,
+		Root: `D:\Instances`, User: "ciuser", Binary: `D:\Tools\crosvm.exe`, BinarySHA256: hash, GfxstreamSHA256: strings.Repeat("b", 64),
 		QemuImg: `D:\Tools\qemu-img.exe`, BaselineName: "ci-linux", Baseline: `D:\Images\linux.raw`,
 		Kernel: `D:\Images\vmlinuz`, KernelSHA256: hash, Initrd: `D:\Images\initrd.img`, InitrdSHA256: hash,
 		Helper: `D:\Tools\helper`, SSHKey: `D:\Tools\identity`,
@@ -39,7 +39,7 @@ func TestSetupConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.Cache.Enabled || !c.Cache.ReleaseProxy || c.Cache.StoreUploads || c.Budget.JobTimeout.Duration <= 0 {
+	if !c.Cache.Enabled || !c.Cache.ReleaseProxy || !c.Cache.StoreUploads || c.Budget.JobTimeout.Duration <= 0 {
 		t.Fatal("generated settings shadow parser defaults")
 	}
 	if c.Budget.MaxInstances != 1 || c.Budget.ReserveCPU != 4 || c.Budget.ReserveMemoryGB != 5 ||

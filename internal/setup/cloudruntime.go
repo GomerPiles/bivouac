@@ -18,6 +18,7 @@ import (
 const (
 	RuntimeFolder  = "bivouac-runtime"
 	RuntimeNotices = "THIRD-PARTY-NOTICES.txt"
+	gfxstreamDLL   = "gfxstream_backend.dll"
 )
 
 type zipInput struct {
@@ -126,11 +127,13 @@ func copyRuntime(ctx context.Context, src, dst string, packaging bool) (string, 
 				runtime.QemuImg = filepath.Join(base, dir, name)
 			case "runtime/crosvm.exe":
 				runtime.Binary, runtime.BinarySHA256 = filepath.Join(base, dir, name), pin
+			case "runtime/" + gfxstreamDLL:
+				runtime.GfxstreamSHA256 = pin
 			}
 		}
 	}
-	if runtime.Binary == "" || runtime.QemuImg == "" {
-		return "", zero, errors.New("runtime requires runtime/crosvm.exe and qemu/qemu-img.exe")
+	if runtime.Binary == "" || runtime.GfxstreamSHA256 == "" || runtime.QemuImg == "" {
+		return "", zero, errors.New("runtime requires runtime/crosvm.exe, runtime/gfxstream_backend.dll and qemu/qemu-img.exe")
 	}
 	return hex.EncodeToString(digest.Sum(nil)), runtime, ctx.Err()
 }

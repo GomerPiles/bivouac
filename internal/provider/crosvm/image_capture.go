@@ -57,6 +57,9 @@ func CheckPreparedInputs(o Options, ssh SSHOptions) error {
 	if !strings.EqualFold(helper, m.Owner.HelperSHA256) {
 		return errors.New("prepared Linux helper differs from prepared image")
 	}
+	if err := verifyRenderer(o); err != nil {
+		return err
+	}
 	return verifyTools(o)
 }
 

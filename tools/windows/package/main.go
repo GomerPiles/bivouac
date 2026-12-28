@@ -29,7 +29,7 @@ const (
 
 func main() {
 	out := flag.String("out", "dist", "output directory")
-	runtimeDir := flag.String("runtime-dir", "", "include a separately built runtime from DIR with runtime/crosvm.exe, qemu/qemu-img.exe, adjacent DLLs and THIRD-PARTY-NOTICES.txt")
+	runtimeDir := flag.String("runtime-dir", "", "include a separately built runtime from DIR with runtime/crosvm.exe, runtime/gfxstream_backend.dll, qemu/qemu-img.exe, adjacent DLLs and THIRD-PARTY-NOTICES.txt")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
@@ -242,8 +242,8 @@ can reach the host and LAN. Use it only for trusted jobs. It disables the
 shared cache for both guests.
 
 If present, keep bivouac-runtime beside bivouac.exe. It contains patched
-runtime/crosvm.exe, qemu/qemu-img.exe and their adjacent DLLs. Distribution
-notices are in THIRD-PARTY-NOTICES.txt at the ZIP root.
+runtime/crosvm.exe, runtime/gfxstream_backend.dll, qemu/qemu-img.exe and
+their adjacent DLLs. See THIRD-PARTY-NOTICES.txt at the ZIP root.
 
 To test Windows alone before joining a pool, run
 

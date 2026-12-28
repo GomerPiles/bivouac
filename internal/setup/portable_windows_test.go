@@ -27,9 +27,10 @@ func stagedLinux(t *testing.T) (config.Crosvm, string) {
 	}
 	pin := fmt.Sprintf("%x", sha256.Sum256([]byte("sample")))
 	stage("runtime/graphics.DLL")
+	stage("runtime/gfxstream_backend.dll")
 	stage("linux/manifest.json")
 	return config.Crosvm{
-		Binary: stage("runtime/crosvm.exe"), BinarySHA256: pin, QemuImg: stage("runtime/qemu-img.exe"),
+		Binary: stage("runtime/crosvm.exe"), BinarySHA256: pin, GfxstreamSHA256: pin, QemuImg: stage("runtime/qemu-img.exe"),
 		Baseline: stage("linux/disk.raw"), Kernel: stage("linux/kernel"), KernelSHA256: pin,
 		Initrd: stage("linux/initrd"), InitrdSHA256: pin, Helper: stage("helper"), User: "ciuser",
 		SSHKey: filepath.Join(t.TempDir(), "identity"), CPU: 4, Root: t.TempDir(), BaselineName: "old-image",
@@ -54,7 +55,7 @@ func TestPortableLinux(t *testing.T) {
 	if got != dst {
 		t.Fatal("staged paths or settings did not round trip")
 	}
-	for _, asset := range []string{dst.Baseline, dst.Helper, dst.QemuImg, filepath.Join(target, "runtime", "graphics.DLL")} {
+	for _, asset := range []string{dst.Baseline, dst.Helper, dst.QemuImg, filepath.Join(target, "runtime", "graphics.DLL"), filepath.Join(target, "runtime", "gfxstream_backend.dll")} {
 		if err := os.WriteFile(asset, []byte("change"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -109,6 +110,7 @@ func TestPortableRejectsInvalidSource(t *testing.T) {
 	for _, change := range []func(*config.Crosvm){
 		func(v *config.Crosvm) { v.SSHKey = filepath.Join(dir, "identity") },
 		func(v *config.Crosvm) { v.KernelSHA256 = strings.Repeat("0", 64) },
+		func(v *config.Crosvm) { v.GfxstreamSHA256 = strings.Repeat("0", 64) },
 		func(v *config.Crosvm) { v.Binary = filepath.Join(t.TempDir(), "other") },
 		func(v *config.Crosvm) { v.Helper = v.Kernel },
 	} {

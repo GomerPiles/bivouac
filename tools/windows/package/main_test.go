@@ -125,7 +125,7 @@ func TestPackageRuntime(t *testing.T) {
 	for _, file := range []string{manager, vmhost, helper} {
 		write(stage, file)
 	}
-	files := []string{"runtime/crosvm.exe", "qemu/qemu-img.exe", "runtime/render.dll"}
+	files := []string{"runtime/crosvm.exe", "runtime/gfxstream_backend.dll", "qemu/qemu-img.exe", "runtime/render.dll"}
 	for _, file := range files {
 		write(src, file)
 	}
