@@ -67,6 +67,9 @@ func TestDisposableRunnerValidation(t *testing.T) {
 				if inst == nil || !inst.RunnerProbe || len(h.m.activeFor("macos")) != 0 {
 					t.Fatal("probe counted as a demand runner")
 				}
+				if !h.m.needsRuntime("macos") {
+					t.Fatal("validation guest would be skipped during startup recovery")
+				}
 				if c, _ := h.m.hostCapacity(ctx, "macos", nil); c != 0 {
 					t.Fatal("probe did not consume host slot")
 				}
