@@ -5,6 +5,7 @@ import (
 	"crypto/ecdh"
 	"crypto/hpke"
 	"crypto/rand"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,7 +14,20 @@ import (
 	"testing"
 
 	"github.com/GomerPiles/bivouac/internal/provider"
+	"github.com/GomerPiles/bivouac/internal/wsb"
 )
+
+func TestDeliveryRejectsInvalidPaddingAndDeadGuest(t *testing.T) {
+	f := newFixture(t)
+	f.client.exec = func() (uint32, error) { return keyTag | 0x10000, nil }
+	if _, err := readPublic(t.Context(), f.client, foreignID); err == nil {
+		t.Fatal("nonzero padding accepted")
+	}
+	f.client.exec = func() (uint32, error) { return 0, wsb.ErrNotRunning }
+	if err := f.p.waitGuest(t.Context(), f.client, foreignID, readyCode); !errors.Is(err, wsb.ErrNotRunning) {
+		t.Fatal("dead guest not reported", err)
+	}
+}
 
 func TestInteractiveDelivery(t *testing.T) {
 	key, err := hpke.DHKEM(ecdh.X25519()).GenerateKey()

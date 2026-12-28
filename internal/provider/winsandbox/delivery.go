@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/GomerPiles/bivouac/internal/provider"
+	"github.com/GomerPiles/bivouac/internal/wsb"
 )
 
 const (
@@ -57,6 +58,9 @@ func readPublic(ctx context.Context, client Client, id string) (hpke.PublicKey, 
 		for j := range 3 {
 			public[i*3+j] = byte((code >> (8 * j)) & 0xff)
 		}
+	}
+	if public[32] != 0 {
+		return nil, errors.New("invalid sandbox delivery key padding")
 	}
 	return hpke.DHKEM(ecdh.X25519()).NewPublicKey(public[:32])
 }
@@ -108,7 +112,7 @@ func (p *Provider) session(ctx context.Context, name string) (Client, string, er
 	if err != nil {
 		return nil, "", err
 	}
-	if !rec.Staged {
+	if !rec.Staged || rec.previousBoot(p.boot) {
 		return nil, "", provider.ErrNotOwned
 	}
 	c, err := p.wsb()
@@ -128,6 +132,9 @@ func (p *Provider) session(ctx context.Context, name string) (Client, string, er
 func (p *Provider) waitGuest(ctx context.Context, c Client, id string, want uint32) error {
 	for {
 		code, err := c.Exec(ctx, id, guestCommand("delivery"))
+		if errors.Is(err, wsb.ErrNotRunning) {
+			return err
+		}
 		if err == nil && code == softwareCode {
 			if p.opts.GPU {
 				return errors.New("hardware Direct3D 12 unavailable on the Sandbox desktop. Check the host graphics driver and Sandbox vGPU policy")

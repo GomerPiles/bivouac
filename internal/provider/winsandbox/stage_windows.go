@@ -75,6 +75,7 @@ Start-ScheduledTask -TaskName $name
 $deadline = [DateTime]::UtcNow.AddSeconds(15)
 do {
     Start-Sleep -Milliseconds 200
+    if (Test-Path -LiteralPath 'C:\ProgramData\Bivouac\Delivery\failed') { exit 16 }
     if ((Get-ScheduledTask -TaskName $name -TaskPath '\').State -eq 'Running') { exit 0 }
 } while ([DateTime]::UtcNow -lt $deadline)
 if ((Get-ScheduledTaskInfo -TaskName $name).LastTaskResult -eq 1) { exit 16 }

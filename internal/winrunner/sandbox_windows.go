@@ -25,7 +25,7 @@ const sandboxCompletedHook = `& 'C:\Program Files\Bivouac\bivouac.exe' guest win
 exit 0
 `
 
-func sandboxInstalled() bool {
+func SandboxInstalled() bool {
 	self, err := os.Executable()
 	return err == nil && strings.EqualFold(self, sandboxBinary)
 }
@@ -33,7 +33,7 @@ func sandboxInstalled() bool {
 // Sandbox uses an active RDP desktop, which need not own the console.
 func sandboxDesktop() error {
 	var session uint32
-	if !sandboxInstalled() || windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &session) != nil || session == 0 {
+	if !SandboxInstalled() || windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &session) != nil || session == 0 {
 		return errors.New("sandbox requires the installed interactive task")
 	}
 	token := windows.GetCurrentProcessToken()
@@ -133,13 +133,13 @@ func runSandbox(ctx context.Context, jit []byte, versionOnly bool) error {
 	return nil
 }
 
-func sandboxSystem() bool {
+func SandboxSystem() bool {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
-	return err == nil && user.User.Sid.IsWellKnown(windows.WinLocalSystemSid) && sandboxInstalled()
+	return err == nil && user.User.Sid.IsWellKnown(windows.WinLocalSystemSid) && SandboxInstalled()
 }
 
 func SandboxStatus() (provider.RunnerStatus, error) {
-	if !sandboxSystem() {
+	if !SandboxSystem() {
 		return provider.RunnerStatus{}, errors.New("sandbox control requires SYSTEM")
 	}
 	s, err := guestRunnerStatus(Config{RunnerDir: sandboxRunnerDir})
@@ -156,7 +156,7 @@ func SandboxStatus() (provider.RunnerStatus, error) {
 // SYSTEM cannot attach to the interactive console. The task delivers the
 // cancellation in-session and rechecks the recorded listener identity.
 func StopSandbox(ctx context.Context) error {
-	if !sandboxSystem() {
+	if !SandboxSystem() {
 		return errors.New("sandbox control requires SYSTEM")
 	}
 	if err := ctx.Err(); err != nil {

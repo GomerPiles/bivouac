@@ -63,9 +63,9 @@ type Client struct {
 	stopConfirm, stopPoll time.Duration
 }
 
-// New resolves wsb.exe, a per-user app execution alias, from PATH.
+// New resolves only Windows Sandbox's per-user app execution alias.
 func New(commands command.Runner) (*Client, error) {
-	binary, err := exec.LookPath("wsb.exe")
+	binary, err := aliasPath()
 	if err != nil || !filepath.IsAbs(binary) {
 		return nil, ErrUnavailable
 	}
@@ -145,6 +145,7 @@ func (c *Client) Connect(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.Binary, "connect", "--id", id, "--raw")
+	hideWindow(cmd)
 	if cmd.Run() != nil {
 		return errors.New("wsb connect failed. Use an interactive Windows session")
 	}

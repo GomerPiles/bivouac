@@ -51,6 +51,7 @@ type Provider struct {
 	opts    Options
 	poll    time.Duration
 	offline bool
+	boot    string
 
 	startMu sync.Mutex // Serialize dispatch and teardown of its durable record.
 	mu      sync.Mutex
@@ -81,7 +82,7 @@ func New(opts Options) (*Provider, error) {
 	if err := makeRecordDir(opts.Dir); err != nil {
 		return nil, err
 	}
-	return &Provider{opts: opts, poll: time.Second}, nil
+	return &Provider{opts: opts, poll: time.Second, boot: bootID()}, nil
 }
 
 func (p *Provider) Name() string { return p.opts.Name }
@@ -109,6 +110,9 @@ func (p *Provider) wsb() (Client, error) {
 
 // Activate checks that wsb resolves and answers. There is no runtime to start.
 func (p *Provider) Activate(ctx context.Context) error {
+	if err := p.prunePending(); err != nil {
+		return err
+	}
 	if err := CheckArchive(p.opts.RunnerArchive, p.opts.RunnerSHA256); err != nil {
 		return err
 	}
@@ -176,6 +180,7 @@ func (p *Provider) Start(ctx context.Context, name string, launchLog io.Writer) 
 	}
 	rec.Staged = true
 	rec.StartPending = true
+	rec.BootID = p.boot
 	if err = p.save(rec); err != nil {
 		return errors.Join(err, unstage(dir))
 	}
@@ -294,6 +299,7 @@ func (p *Provider) Status(ctx context.Context, name string) (provider.Status, er
 		return provider.Status{}, err
 	}
 	running, err := listed(ctx, client, rec.SandboxID)
+	running = running && !rec.previousBoot(p.boot)
 	if err != nil || !rec.visible(running) {
 		return provider.Status{}, err
 	}
@@ -335,6 +341,10 @@ func (p *Provider) Delete(ctx context.Context, name string) error {
 
 // stopListed stops only the recorded GUID, and only while it is listed.
 func (p *Provider) stopListed(ctx context.Context, rec *record) error {
+	if rec.previousBoot(p.boot) {
+		rec.StartPending = false
+		return nil
+	}
 	client, err := p.wsb()
 	if err != nil {
 		return err
@@ -371,11 +381,13 @@ func (p *Provider) List(ctx context.Context) ([]provider.Owned, []provider.Forei
 	var owned []provider.Owned
 	var foreign []provider.Foreign
 	for _, rec := range recs {
-		running := slices.Contains(ids, rec.SandboxID)
+		running := !rec.previousBoot(p.boot) && slices.Contains(ids, rec.SandboxID)
 		if !rec.visible(running) {
 			continue
 		}
-		ids = slices.DeleteFunc(ids, func(id string) bool { return id == rec.SandboxID })
+		if running {
+			ids = slices.DeleteFunc(ids, func(id string) bool { return id == rec.SandboxID })
+		}
 		if rec.Meta.ControllerID == p.opts.ControllerID {
 			owned = append(owned, provider.Owned{Name: rec.Name, Running: running, Meta: rec.Meta})
 		} else {

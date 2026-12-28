@@ -205,6 +205,7 @@ func (m *Manager) Run(ctx context.Context) error {
 			mode = control.ModeDrain
 		}
 		exit := m.apply(runCtx, mode)
+		m.reapLateSandboxes(runCtx)
 		m.writeStatus(ctx, mode)
 		if !time.Now().Before(nextPerformance) {
 			if sample, err := performance.Sample(); err == nil {
@@ -465,6 +466,14 @@ func (m *Manager) rawCapacityWith(ctx context.Context, name string, inv *invento
 		}
 	}
 
+	if activeTotal < m.o.Config.Budget.MaxInstances && pcfg.WinSandbox == nil {
+		late, err := m.lateSandboxes(ctx, guests)
+		if err != nil {
+			return 0, 0
+		}
+		guests = append(guests, late...)
+		activeTotal += len(late)
+	}
 	// Reserve record slots too: simultaneous guest losses cannot grow the
 	// backlog beyond max_instances + max_pending_cleanup - 1.
 	limits := []int{m.o.Config.Budget.MaxInstances - activeTotal, m.o.Config.Budget.MaxInstances + m.o.Config.Budget.MaxPendingCleanup - 1 - len(all)}
@@ -510,10 +519,10 @@ func (m *Manager) rawCapacityWith(ctx context.Context, name string, inv *invento
 					}
 				}
 			}
-			for _, o := range inv.owned {
-				if o.Running && !tracked[o.Name] && !hostLimitExempt(p, o.Name) {
-					ours++
-				}
+		}
+		for _, o := range inv.owned {
+			if o.Running && !tracked[o.Name] && !hostLimitExempt(p, o.Name) {
+				ours++
 			}
 		}
 		for _, f := range inv.foreign {
@@ -620,6 +629,11 @@ func (m *Manager) launch(ctx context.Context, providerName string, scaleSetID in
 	}
 	if capacity, _ := m.capacity(ctx, providerName); capacity == 0 {
 		return nil, fmt.Errorf("no capacity for provider %s", providerName)
+	}
+	if force, err := m.o.Files.ForceRequested(); err != nil {
+		return nil, fmt.Errorf("check forced shutdown: %w", err)
+	} else if force {
+		return nil, errors.New("forced shutdown requested")
 	}
 	id := m.o.NewID()
 	inst := &state.Instance{

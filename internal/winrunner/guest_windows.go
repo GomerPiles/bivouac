@@ -501,24 +501,28 @@ func guestListener(ctx context.Context, cfg Config, options listenerOptions) err
 	}
 	cmd.Env = nil
 	clear(jit)
-	if cmd.Process.Pid < 1 || uint64(cmd.Process.Pid) > 0xffffffff {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return errors.New("invalid native listener PID")
+	// A version probe can finish before the first identity query. No worker
+	// will need to find it later, so only collect its exit code.
+	if !options.versionOnly {
+		if cmd.Process.Pid < 1 || uint64(cmd.Process.Pid) > 0xffffffff {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return errors.New("invalid native listener PID")
+		}
+		identity, live, err := processIdentity(uint32(cmd.Process.Pid))
+		if err != nil || !live {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return errors.New("listener identity could not be recorded")
+		}
+		if err := publishListenerAndCheckCancellation(root, func() error { return write("listener.json", identity) }, cancel); err != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return errors.Join(err, recordCancelled())
+		}
+		stopPerformance := perf.StartRecorder(ctx, base, cfg.RunnerDir)
+		defer stopPerformance()
 	}
-	identity, live, err := processIdentity(uint32(cmd.Process.Pid))
-	if err != nil || !live {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return errors.New("listener identity could not be recorded")
-	}
-	if err := publishListenerAndCheckCancellation(root, func() error { return write("listener.json", identity) }, cancel); err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return errors.Join(err, recordCancelled())
-	}
-	stopPerformance := perf.StartRecorder(ctx, base, cfg.RunnerDir)
-	defer stopPerformance()
 	var waitErr error
 	if options.sandboxJIT != nil {
 		waitErr = waitSandbox(ctx, root, cmd, cfg)

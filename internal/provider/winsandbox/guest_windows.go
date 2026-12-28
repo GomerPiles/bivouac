@@ -19,6 +19,9 @@ const receiptDir = "C:\\ProgramData\\Bivouac\\Delivery"
 // Guest implements the fixed wsb entry points. Replies carry only public
 // key chunks or bounded status codes, never process output.
 func Guest(ctx context.Context, args []string) (uint32, error) {
+	if len(args) > 0 && (args[0] == "public" || args[0] == "delivery") && !winrunner.SandboxSystem() {
+		return 0, errors.New("sandbox control requires SYSTEM")
+	}
 	if len(args) == 2 && args[0] == "public" {
 		index, err := strconv.Atoi(args[1])
 		if err != nil {
@@ -85,8 +88,8 @@ func readBounded(path string, max int64) ([]byte, error) {
 }
 
 func listen(ctx context.Context) (err error) {
-	if err = winrunner.SandboxReady(); err != nil {
-		return err
+	if !winrunner.SandboxInstalled() {
+		return errors.New("sandbox requires the installed interactive task")
 	}
 	if err = os.Mkdir(receiptDir, 0700); err != nil {
 		return err
@@ -96,6 +99,9 @@ func listen(ctx context.Context) (err error) {
 			_ = os.WriteFile(filepath.Join(receiptDir, "failed"), nil, 0600)
 		}
 	}()
+	if err = winrunner.SandboxReady(); err != nil {
+		return err
+	}
 	if winrunner.SandboxGPU() {
 		if err := os.WriteFile(filepath.Join(receiptDir, "hardware"), nil, 0600); err != nil {
 			return err
@@ -123,7 +129,11 @@ func receive(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = os.WriteFile(filepath.Join(receiptDir, "public"), key.PublicKey().Bytes(), 0600); err != nil {
+	tmp := filepath.Join(receiptDir, "public.new")
+	if err = os.WriteFile(tmp, key.PublicKey().Bytes(), 0600); err != nil {
+		return nil, err
+	}
+	if err = os.Rename(tmp, filepath.Join(receiptDir, "public")); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
