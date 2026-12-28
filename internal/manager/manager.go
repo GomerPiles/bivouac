@@ -99,6 +99,7 @@ type Manager struct {
 	runtimes     map[string]runtimeState // guarded by mu; separate from pool retries
 	previousMode control.Mode            // guarded by mu; last mode observed by the loop
 	nextProbe    time.Time               // owned by the control loop
+	lastCapacity map[string]int          // last published slots, owned by the control loop
 	admissions   map[string]admission    // guarded by mu; last verdict of each provider.Admitter
 }
 
@@ -1441,6 +1442,7 @@ func (m *Manager) writeStatus(ctx context.Context, mode control.Mode) {
 		}
 	}
 	s.Budgets.Active = len(s.Guests)
+	resumed := false
 	tracked := recordedNames(active)
 	names := m.o.Config.ProviderNames()
 	for _, name := range names {
@@ -1451,6 +1453,9 @@ func (m *Manager) writeStatus(ctx context.Context, mode control.Mode) {
 			inv = m.list(ctx, name)
 		}
 		c, foreign := m.capacityWith(ctx, name, &inv)
+		if m.lastCapacity != nil && m.lastCapacity[name] == 0 && c > 0 {
+			resumed = true
+		}
 		s.Budgets.Capacity[name] = c
 		s.Budgets.Foreign += foreign
 		if inv.err == nil {
@@ -1460,6 +1465,10 @@ func (m *Manager) writeStatus(ctx context.Context, mode control.Mode) {
 				}
 			}
 		}
+	}
+	m.lastCapacity = s.Budgets.Capacity
+	if resumed {
+		m.wakePollers()
 	}
 	sort.Strings(s.Unmanaged)
 	errs := m.o.Store.Errors()

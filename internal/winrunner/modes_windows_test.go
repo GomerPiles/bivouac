@@ -63,6 +63,21 @@ func TestCheckListener(t *testing.T) {
 	if err := checkListener(t.Context(), t.TempDir(), want); err == nil || runner.IsInvalid(err) {
 		t.Fatal("listener start error attributed to archive", err)
 	}
+	t.Setenv("BIVOUAC_TEST_LISTENER_VERSION", want)
+	base := t.TempDir()
+	if err := guestListener(t.Context(), Config{RunnerDir: dir}, listenerOptions{
+		base: base, desktop: func() error { return nil }, sandboxJIT: []byte{}, versionOnly: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(base, "listener.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("version-only probe published a listener identity", err)
+	}
+	data, err = os.ReadFile(filepath.Join(base, "runner.exit"))
+	var result struct{ Code *int }
+	if err != nil || json.Unmarshal(data, &result) != nil || result.Code == nil || *result.Code != 0 {
+		t.Fatal("fast listener exit was not recorded", err)
+	}
 }
 
 func TestGuestListenerRefusesExistingCancellation(t *testing.T) {
