@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -108,7 +109,7 @@ func installRunner(ctx context.Context, base string, in io.Reader, probe func(co
 			return "", errors.New("configured runner in baseline")
 		}
 	}
-	if err := root.Mkdir(RuntimeDir, 0700); err != nil {
+	if err := root.Mkdir(RuntimeDir, 0755); err != nil {
 		return "", err
 	}
 	dir, err := root.OpenRoot(RuntimeDir)
@@ -132,7 +133,7 @@ func installRunner(ctx context.Context, base string, in io.Reader, probe func(co
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return "", err
 	}
-	entries, err := planVerifiedArchive(f, false)
+	entries, err := planVerifiedArchiveFor(f, false, runtime.GOOS == "darwin")
 	if err != nil {
 		return "", runner.Invalid(err)
 	}

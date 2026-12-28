@@ -125,7 +125,7 @@ diag)
 diag-runner)
   cd "$runner" 2>/dev/null || exit 0
   # An adopted clone may have its own runtime, independent of current selection.
-  if [ -d bivouac-runtime ]; then cd bivouac-runtime || exit 0; fi
+  if [ ! -L bivouac-runtime ] && [ -d bivouac-runtime ]; then cd bivouac-runtime || exit 0; fi
   if [ -d _diag ]; then tar czf - _diag; fi
   ;;
 session)

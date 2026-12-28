@@ -1,9 +1,14 @@
 package vz
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,7 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GomerPiles/bivouac/internal/linuxguest"
 	"github.com/GomerPiles/bivouac/internal/perf"
+	"github.com/GomerPiles/bivouac/internal/runner"
 )
 
 // Exercise the wrapper's real child process and recorder together, including
@@ -155,5 +162,145 @@ exit 7
 	job, err := os.ReadFile(filepath.Join(root, "bivouac", "job"))
 	if err != nil || string(job) != "run_id=123\nrepository=example/repository\njob=macos\n" {
 		t.Fatal("job identity changed", err)
+	}
+}
+
+func darwinRunnerTarGz(t *testing.T, listenerScript string, extra ...*tar.Header) ([]byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	writeFile := func(name, body string, mode int64) {
+		t.Helper()
+		if err := tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: mode, Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile("bin/Runner.Listener", listenerScript, 0o755)
+	writeFile("run.sh", "#!/bin/sh\n", 0o755)
+	writeFile("config.sh", "#!/bin/sh\n", 0o755)
+	for _, h := range extra {
+		if err := tw.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(tw.Close(), gz.Close()); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	return buf.Bytes(), hex.EncodeToString(sum[:])
+}
+
+func TestDarwinInstallRunnerAndDiag(t *testing.T) {
+	if err := installGuestRunner(t.Context(), "relative/path", strings.NewReader(""), io.Discard); err == nil {
+		t.Fatal("accepted relative runner directory")
+	}
+
+	listener := "#!/bin/sh\n[ \"$1\" = --version ] || exit 2\n[ \"$(basename \"$PWD\")\" = " + linuxguest.RuntimeDir + " ] || exit 3\necho 2.339.1\n"
+	for _, kind := range []string{"ok", "mismatch", "case-collision"} {
+		t.Run(kind, func(t *testing.T) {
+			var extra []*tar.Header
+			want := "2.339.1"
+			switch kind {
+			case "mismatch":
+				want = "2.340.0"
+			case "case-collision":
+				extra = []*tar.Header{
+					{Name: "bin/CaseTest", Typeflag: tar.TypeReg, Mode: 0o644},
+					{Name: "bin/casetest", Typeflag: tar.TypeReg, Mode: 0o644},
+				}
+			}
+			data, hash := darwinRunnerTarGz(t, listener, extra...)
+			archivePath := filepath.Join(t.TempDir(), "runner.tar.gz")
+			if err := os.WriteFile(archivePath, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			base := t.TempDir()
+			a := runner.Archive{Path: archivePath, SHA256: hash, Size: int64(len(data)), Version: want}
+			err := linuxguest.DeliverRunner(a, func(in io.Reader) ([]byte, error) {
+				var out bytes.Buffer
+				if err := installGuestRunner(t.Context(), base, in, &out); err != nil {
+					return nil, err
+				}
+				return out.Bytes(), nil
+			})
+			if (err == nil) != (kind == "ok") {
+				t.Fatalf("DeliverRunner(%s): %v", kind, err)
+			}
+			if runner.IsInvalid(err) != (kind != "ok") {
+				t.Fatalf("expected invalid=%t, got err=%v", kind != "ok", err)
+			}
+			if kind != "ok" {
+				return
+			}
+			info, err := os.Stat(filepath.Join(base, linuxguest.RuntimeDir))
+			if err != nil || info.Mode().Perm()&0o055 != 0o055 {
+				t.Fatalf("runtime dir permissions: %v %v", info, err)
+			}
+			if _, err := os.Stat(filepath.Join(base, ".bivouac-runner.tar.gz")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("temporary archive remained: %v", err)
+			}
+		})
+	}
+
+	// Verify guest.sh diag-runner reads bivouac-runtime/_diag and refuses a symlinked bivouac-runtime.
+	scriptPath := filepath.Join(t.TempDir(), "guest.sh")
+	if err := os.WriteFile(scriptPath, guestScript, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(scriptPath, 0o700); err != nil { // #nosec G302 -- Synthetic test script in t.TempDir().
+		t.Fatal(err)
+	}
+	for _, symlink := range []bool{false, true} {
+		t.Run(map[bool]string{false: "managed", true: "symlink"}[symlink], func(t *testing.T) {
+			base := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(base, "_diag"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(base, "_diag", "base.log"), []byte("baseline\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if symlink {
+				decoy := t.TempDir()
+				if err := os.MkdirAll(filepath.Join(decoy, "_diag"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(decoy, "_diag", "decoy.log"), []byte("decoy\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(decoy, filepath.Join(base, linuxguest.RuntimeDir)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.MkdirAll(filepath.Join(base, linuxguest.RuntimeDir, "_diag"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(base, linuxguest.RuntimeDir, "_diag", "managed.log"), []byte("managed\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.CommandContext(t.Context(), "/bin/sh", scriptPath, "diag-runner", base)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			dest := t.TempDir()
+			if err := extractDiagnostics(bytes.NewReader(out), dest, newDiagBudget()); err != nil {
+				t.Fatal(err)
+			}
+			wantFile := filepath.Join(dest, "_diag", "managed.log")
+			if symlink {
+				wantFile = filepath.Join(dest, "_diag", "base.log")
+				if _, err := os.Stat(filepath.Join(dest, "_diag", "decoy.log")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("diag-runner followed symlinked bivouac-runtime")
+				}
+			}
+			if _, err := os.Stat(wantFile); err != nil {
+				t.Fatalf("expected %s: %v", wantFile, err)
+			}
+		})
 	}
 }

@@ -26,12 +26,16 @@ func RunGuest(ctx context.Context, operation, runner string, out io.Writer) erro
 		return errors.New("the guest adapter requires macOS")
 	}
 	if operation == "install-runner" {
-		if os.Getuid() == 0 || !filepath.IsAbs(runner) {
-			return errors.New("runner installation requires an unprivileged guest and an absolute directory")
-		}
-		return linuxguest.InstallRunner(ctx, runner, os.Stdin, out)
+		return installGuestRunner(ctx, runner, os.Stdin, out)
 	}
 	return runGuest(ctx, operation, guestDirectory, runner, out)
+}
+
+func installGuestRunner(ctx context.Context, runner string, in io.Reader, out io.Writer) error {
+	if os.Getuid() == 0 || !filepath.IsAbs(runner) {
+		return errors.New("runner installation requires an unprivileged guest and an absolute directory")
+	}
+	return linuxguest.InstallRunner(ctx, runner, in, out)
 }
 
 func runGuest(ctx context.Context, operation, directory, runner string, out io.Writer) error {

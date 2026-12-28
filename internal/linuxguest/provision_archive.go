@@ -71,8 +71,9 @@ func provisionArchiveEntry(h *tar.Header) (provisionEntry, error) {
 	default:
 		return e, errors.New("unsupported runner archive entry")
 	}
+	lower := strings.ToLower(name)
 	for _, reserved := range []string{".runner", ".credentials", ".credentials_rsaparams", "_work", "_diag"} {
-		if name == reserved || strings.HasPrefix(name, reserved+"/") {
+		if lower == reserved || strings.HasPrefix(lower, reserved+"/") {
 			return e, errors.New("runner archive contains enrollment or job state")
 		}
 	}
@@ -104,6 +105,10 @@ func planRunnerArchive(source io.ReadSeeker, expected string, factory bool) ([]p
 }
 
 func planVerifiedArchive(source io.ReadSeeker, factory bool) ([]provisionEntry, error) {
+	return planVerifiedArchiveFor(source, factory, false)
+}
+
+func planVerifiedArchiveFor(source io.ReadSeeker, factory, caseInsensitive bool) ([]provisionEntry, error) {
 	compressed, err := gzip.NewReader(source)
 	if err != nil {
 		return nil, errors.New("runner archive must be gzip")
@@ -112,6 +117,10 @@ func planVerifiedArchive(source io.ReadSeeker, factory bool) ([]provisionEntry, 
 	reader := tar.NewReader(compressed)
 	entries := []provisionEntry{}
 	names := map[string]byte{}
+	var folded map[string]byte
+	if caseInsensitive {
+		folded = map[string]byte{}
+	}
 	var size int64
 	for {
 		h, err := reader.Next()
@@ -132,6 +141,13 @@ func planVerifiedArchive(source io.ReadSeeker, factory bool) ([]provisionEntry, 
 		if _, duplicate := names[e.name]; duplicate {
 			return nil, errors.New("duplicate runner archive path")
 		}
+		if caseInsensitive {
+			lower := strings.ToLower(e.name)
+			if _, duplicate := folded[lower]; duplicate {
+				return nil, errors.New("duplicate runner archive path")
+			}
+			folded[lower] = e.kind
+		}
 		names[e.name] = e.kind
 		entries = append(entries, e)
 	}
@@ -139,6 +155,11 @@ func planVerifiedArchive(source io.ReadSeeker, factory bool) ([]provisionEntry, 
 		for parent := path.Dir(e.name); parent != "."; parent = path.Dir(parent) {
 			if kind, found := names[parent]; found && kind != tar.TypeDir {
 				return nil, errors.New("runner archive parent is not a directory")
+			}
+			if caseInsensitive {
+				if kind, found := folded[strings.ToLower(parent)]; found && kind != tar.TypeDir {
+					return nil, errors.New("runner archive parent is not a directory")
+				}
 			}
 		}
 		if e.kind == tar.TypeLink && names[e.link] != tar.TypeReg {
