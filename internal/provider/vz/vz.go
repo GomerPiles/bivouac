@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -23,8 +24,10 @@ import (
 	"github.com/GomerPiles/bivouac/internal/cache"
 	"github.com/GomerPiles/bivouac/internal/config"
 	"github.com/GomerPiles/bivouac/internal/guestagent"
+	"github.com/GomerPiles/bivouac/internal/linuxguest"
 	"github.com/GomerPiles/bivouac/internal/provider"
 	"github.com/GomerPiles/bivouac/internal/redact"
+	"github.com/GomerPiles/bivouac/internal/runner"
 	"github.com/GomerPiles/bivouac/internal/state"
 	"github.com/GomerPiles/bivouac/internal/vm"
 )
@@ -494,6 +497,9 @@ func (p *Provider) StartRunner(ctx context.Context, name string, jit []byte) err
 	dir, err := p.runnerDir(name)
 	if err != nil {
 		return err
+	}
+	if _, ok := runner.FromContext(ctx); ok {
+		dir = path.Join(dir, linuxguest.RuntimeDir)
 	}
 	return p.startupStage(name, "jit_delivery", func() error {
 		out, err := p.guest(ctx, name, []string{guestPath, "start", dir}, bytes.NewReader(jit), statusOutputLimit)

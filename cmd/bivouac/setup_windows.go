@@ -320,6 +320,13 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 	if err != nil {
 		return err
 	}
+	if a, ok := sandboxBootstrap(win.WinSandbox); ok {
+		if store := (env{layout: layout}).runnerStores(c)["windows"]; store != nil {
+			if err := store.Seed(a); err != nil {
+				_, _ = fmt.Fprintln(out, "Could not reuse the tested runner ZIP. The manager will download and validate it again.")
+			}
+		}
+	}
 	return w.verifyAndEnroll(ctx, layout, c)
 }
 

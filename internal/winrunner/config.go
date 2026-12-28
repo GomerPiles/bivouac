@@ -8,27 +8,47 @@
 package winrunner
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
+
+	"github.com/GomerPiles/bivouac/internal/runner"
 )
 
 // Config is the per-instance guest configuration, delivered as JSON.
 type Config struct {
-	NativeName    string `json:"native_name"`
-	RunnerName    string `json:"runner_name"`
-	ControllerID  string `json:"controller_id"`
-	User          string `json:"user"`
-	RunnerDir     string `json:"runner_dir"`
-	Address       string `json:"address"`
-	Gateway       string `json:"gateway"`
-	Prefix        int    `json:"prefix"`
-	MAC           string `json:"mac"`
-	Archive       bool   `json:"archive"`
-	ArchiveSHA256 string `json:"archive_sha256"`
+	NativeName     string `json:"native_name"`
+	RunnerName     string `json:"runner_name"`
+	ControllerID   string `json:"controller_id"`
+	User           string `json:"user"`
+	RunnerDir      string `json:"runner_dir"`
+	ImageRunnerDir string `json:"image_runner_dir,omitempty"`
+	RunnerVersion  string `json:"runner_version,omitempty"`
+	Address        string `json:"address"`
+	Gateway        string `json:"gateway"`
+	Prefix         int    `json:"prefix"`
+	MAC            string `json:"mac"`
+	Archive        bool   `json:"archive"`
+	ArchiveSHA256  string `json:"archive_sha256"`
+}
+
+// SelectArchive preserves the configured ZIP or preinstalled runner when
+// the manager has no selection for this guest.
+func SelectArchive(ctx context.Context, path, digest string) (runner.Archive, error) {
+	a, ok := runner.FromContext(ctx)
+	if !ok {
+		return runner.Archive{Path: path, SHA256: digest}, nil
+	}
+	if !filepath.IsAbs(a.Path) || !runner.ValidVersion(a.Version) || a.Size < 1 || a.Size > 512<<20 ||
+		len(a.SHA256) != 64 || strings.Trim(a.SHA256, "0123456789abcdefABCDEF") != "" {
+		return runner.Archive{}, runner.Invalid(errors.New("invalid Windows runner selection"))
+	}
+	return a, nil
 }
 
 // ValidRunnerDir restricts the runner to a dedicated directory on the guest's
@@ -66,24 +86,46 @@ func instanceID(name string) (string, error) {
 	return id, nil
 }
 
-// VerifyArchive checks a runner package before it is sent to a guest.
-func VerifyArchive(path, expected string) error {
+// OpenInput binds a regular file to the directory entry inspected before
+// opening. Transfer and verification must use the returned handle.
+func OpenInput(path string) (*os.File, os.FileInfo, error) {
+	entry, err := os.Lstat(path)
+	if err != nil || !entry.Mode().IsRegular() {
+		return nil, nil, errors.New("expected a regular guest transfer source")
+	}
 	f, err := os.Open(path)
 	if err != nil {
-		return errors.New("runner archive unavailable")
+		return nil, nil, errors.New("guest transfer source unavailable")
+	}
+	stat, err := f.Stat()
+	if err != nil || !stat.Mode().IsRegular() || !os.SameFile(entry, stat) {
+		_ = f.Close()
+		return nil, nil, errors.New("guest transfer source changed")
+	}
+	return f, stat, nil
+}
+
+// VerifyArchive checks a runner package before it is sent to a guest.
+func VerifyArchive(path, expected string) error {
+	f, stat, err := OpenInput(path)
+	if err != nil {
+		return err
 	}
 	defer func() { _ = f.Close() }()
-	stat, err := f.Stat()
-	if err != nil || !stat.Mode().IsRegular() || stat.Size() > 512<<20 {
-		return errors.New("invalid bounded runner archive")
+	return verifyArchive(f, stat.Size(), expected)
+}
+
+func verifyArchive(f *os.File, size int64, expected string) error {
+	if size <= 0 || size > 512<<20 {
+		return runner.Invalid(errors.New("invalid bounded runner archive"))
 	}
 	hash := sha256.New()
 	n, err := io.Copy(hash, io.LimitReader(f, 512<<20+1))
-	if err != nil || n > 512<<20 || n != stat.Size() {
+	if err != nil || n > 512<<20 || n != size {
 		return errors.New("read runner archive")
 	}
 	if !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), expected) {
-		return errors.New("runner archive hash differs")
+		return runner.Invalid(errors.New("runner archive hash differs"))
 	}
 	return nil
 }

@@ -67,6 +67,7 @@ type Instance struct {
 	CPU             int       `json:"cpu,omitempty"` // full pair reservation, frozen at admission
 	MemoryGB        int       `json:"memory_gb,omitempty"`
 	RunnerID        int64     `json:"runner_id,omitempty"`
+	RunnerProbe     bool      `json:"runner_probe,omitempty"` // never registers with GitHub
 	ScaleSetID      int       `json:"scale_set_id,omitempty"`
 	Phase           Phase     `json:"phase"`
 	Job             *Job      `json:"job,omitempty"`

@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/GomerPiles/bivouac/internal/runner"
 	"github.com/GomerPiles/bivouac/internal/wsb"
 )
 
@@ -43,13 +45,14 @@ func stageFixture(t *testing.T, names ...string) (dir, exe, archive, pin string)
 
 func TestStageAndPrepareRunner(t *testing.T) {
 	dir, exe, archive, pin := stageFixture(t, "bin/Runner.Listener.exe")
-	if err := stage(dir, exe, archive, strings.Repeat("0", 64)); err == nil {
+	if err := stage(dir, exe, runner.Archive{Path: archive, SHA256: strings.Repeat("0", 64)}); !runner.IsInvalid(err) {
 		t.Fatal("accepted a mismatched archive")
 	}
-	if err := stage(dir, exe, archive, pin); err != nil {
+	input := runner.Archive{Path: archive, SHA256: pin}
+	if err := stage(dir, exe, input); err != nil {
 		t.Fatal(err)
 	}
-	if err := stage(dir, exe, archive, pin); err == nil {
+	if err := stage(dir, exe, input); err == nil {
 		t.Fatal("reused an existing directory")
 	}
 	guest := t.TempDir()
@@ -82,10 +85,10 @@ func TestStageAndPrepareRunner(t *testing.T) {
 }
 
 func TestRejectSandboxRunner(t *testing.T) {
-	for _, extra := range []string{"tampered", ".runner", "../escape"} {
+	for _, extra := range []string{"tampered", ".runner", "_work/path", "_diag/path", "../escape"} {
 		t.Run(extra, func(t *testing.T) {
 			dir, exe, archive, pin := stageFixture(t, "bin/Runner.Listener.exe", extra)
-			if err := stage(dir, exe, archive, pin); err != nil {
+			if err := stage(dir, exe, runner.Archive{Path: archive, SHA256: pin}); err != nil {
 				t.Fatal(err)
 			}
 			if extra == "tampered" {
@@ -94,10 +97,67 @@ func TestRejectSandboxRunner(t *testing.T) {
 				}
 			}
 			guest := t.TempDir()
-			if err := prepareRunner(t.Context(), dir, filepath.Join(guest, "install"), filepath.Join(guest, "runner")); err == nil {
+			if err := prepareRunner(t.Context(), dir, filepath.Join(guest, "install"), filepath.Join(guest, "runner")); !runner.IsInvalid(err) {
 				t.Fatal("accepted unsafe runner")
 			}
 		})
+	}
+}
+
+func TestSandboxDirectoryFailureIsTransient(t *testing.T) {
+	dir, exe, archive, pin := stageFixture(t, "bin/Runner.Listener.exe")
+	if err := stage(dir, exe, runner.Archive{Path: archive, SHA256: pin}); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareRunner(t.Context(), dir, filepath.Join(t.TempDir(), "install"), t.TempDir()); err == nil || runner.IsInvalid(err) {
+		t.Fatal("directory collision attributed to runner", err)
+	}
+}
+
+func TestSelectedRunner(t *testing.T) {
+	_, _, path, pin := stageFixture(t, "bin/Runner.Listener.exe")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := runner.Archive{Path: path, Size: int64(len(data)), Version: "2.345.1", SHA256: pin}
+	ctx := runner.WithArchive(t.Context(), a)
+	f := newFixture(t)
+	f.create(t, instance)
+	if err := f.p.Start(ctx, instance, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"runner.zip": string(data), "runner.version": a.Version, "runner.sha256": pin} {
+		got, err := os.ReadFile(filepath.Join(f.p.input(instance), name))
+		if err != nil || string(got) != want {
+			t.Fatalf("staged %s differs", name)
+		}
+	}
+	if f.p.opts.RunnerArchive == path {
+		t.Fatal("changed provider defaults")
+	}
+	for _, operation := range []string{"bootstrap", "delivery"} {
+		f.client.exec = func() (uint32, error) {
+			if strings.HasSuffix(f.client.calls[len(f.client.calls)-1], operation) {
+				return invalidRunnerCode, nil
+			}
+			return 0, nil
+		}
+		if err := f.p.WaitReady(ctx, instance); !runner.IsInvalid(err) {
+			t.Fatalf("lost %s rejection: %v", operation, err)
+		}
+	}
+}
+
+func TestInvalidRunnerSelectionRefusesDispatch(t *testing.T) {
+	f := newFixture(t)
+	f.create(t, instance)
+	a := runner.Archive{Path: f.p.opts.RunnerArchive, SHA256: f.p.opts.RunnerSHA256, Size: 1, Version: "2.345.1"}
+	if err := f.p.Start(runner.WithArchive(t.Context(), a), instance, io.Discard); !runner.IsInvalid(err) {
+		t.Fatal("accepted incorrect runner size", err)
+	}
+	if len(f.client.mutations()) > 0 {
+		t.Fatal("dispatched invalid runner")
 	}
 }
 

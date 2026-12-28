@@ -14,6 +14,7 @@ internal/linuxguest  transport-neutral Linux runner runtime, execution profiles 
 internal/guestagent  in-guest command agent over vsock, and its host client
 internal/engine      bounded opaque container API streams between disposable guests
 internal/github      scale set client wrapper (actions/scaleset) and test fake
+internal/runner      verified Actions runner releases, retirement and local version selection
 internal/state       durable instance records and controller ID (atomic JSON)
 internal/control     mode file, pid file, status snapshot (CLI <-> daemon)
 internal/config      one TOML file, validated, no secrets
@@ -167,6 +168,25 @@ record. HTTP 404 from the runner DELETE confirms a missing runner;
 authentication failures and busy errors retain it.
 An instance with scale-set ID zero belongs to REST mode. Changing demand
 mode with retained records is refused; finish cleanup before switching.
+
+## Actions runner versions
+
+Each GitHub.com provider keeps its own current, previous and pending archives
+outside the job cache. The manager checks official stable release metadata,
+size and SHA-256 on the host. Only retirement queries use App credentials.
+An unavailable schedule preserves known registration and execution cutoffs.
+Either cutoff stops new admissions for the affected version. Automatic
+discovery can advance to the latest stable release during a schedule outage.
+Explicit pins require a successful live schedule check. Offline rollback
+requires a cached successful check, including an explicit pair of null dates.
+
+A validation guest reserves normal capacity and follows the usual ownership,
+readiness and cleanup rules. Container-pair providers validate the macOS
+runner alone without launching an engine companion. It never registers, counts
+toward GitHub demand or gets adopted. Readiness verifies the installed listener
+version before promotion. Each new guest keeps its selection through startup.
+Providers extract to private guest storage via the Sandbox input mapping, HCS
+agent, SSH or VZ agent. No writable host runner directory is shared.
 
 ## Instance lifecycle
 

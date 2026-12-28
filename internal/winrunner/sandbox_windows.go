@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -68,27 +67,17 @@ func sandboxActive(id uint32, sessions []windows.WTS_SESSION_INFO) bool {
 	return false
 }
 
-func SandboxReady() error {
+func SandboxReady(ctx context.Context, expected string) error {
 	if err := sandboxDesktop(); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(guestBase, 0700); err != nil {
 		return err
 	}
-	for _, file := range []string{".runner", ".credentials", ".credentials_rsaparams"} {
-		if _, err := os.Lstat(filepath.Join(sandboxRunnerDir, file)); !errors.Is(err, os.ErrNotExist) {
-			return errors.New("sandbox requires an unconfigured runner")
-		}
+	if err := unconfigured(sandboxRunnerDir); err != nil {
+		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(sandboxRunnerDir, "bin", "Runner.Listener.exe"), "--version")
-	cmd.Dir = sandboxRunnerDir
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	if cmd.Run() != nil {
-		return errors.New("sandbox listener check failed")
-	}
-	return nil
+	return checkListener(ctx, sandboxRunnerDir, expected)
 }
 
 // SandboxGPU checks the same desktop and hardware device as the listener.

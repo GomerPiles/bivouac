@@ -24,7 +24,7 @@ func TestSandboxActiveDesktopSession(t *testing.T) {
 }
 
 func TestSandboxRefusesHostProcess(t *testing.T) {
-	if SandboxReady() == nil || RunSandbox(t.Context(), nil) == nil || StopSandbox(t.Context()) == nil {
+	if SandboxReady(t.Context(), "") == nil || RunSandbox(t.Context(), nil) == nil || StopSandbox(t.Context()) == nil {
 		t.Fatal("accepted an uninstalled process")
 	}
 	if _, err := SandboxStatus(); err == nil {

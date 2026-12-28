@@ -81,7 +81,7 @@ func prepareLinuxImage(ctx context.Context, self string, input io.Reader, out io
 	if err != nil {
 		return err
 	}
-	if cfg.Profile != request.Profile || cfg.Name != request.Name || cfg.ControllerID != request.ControllerID || cfg.BootID != request.BootID {
+	if cfg.RunnerDir != RunnerBase || cfg.Profile != request.Profile || cfg.Name != request.Name || cfg.ControllerID != request.ControllerID || cfg.BootID != request.BootID {
 		return errors.New("image factory bootstrap identity differs")
 	}
 	stage = 3

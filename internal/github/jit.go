@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GomerPiles/bivouac/internal/runner"
 	"github.com/golang-jwt/jwt/v4"
 )
 
@@ -197,6 +198,27 @@ func (c *JITClient) Check(ctx context.Context, group string) error {
 	}
 	_, err := c.RunnerByName(ctx, "bivouac-doctor-access-check")
 	return err
+}
+
+// RunnerSchedule reads both deprecation dates using the configured App scope.
+// Omitted fields must not silently clear a previously observed cutoff.
+func (c *JITClient) RunnerSchedule(ctx context.Context, version string) (time.Time, time.Time, error) {
+	if !runner.ValidVersion(version) {
+		return time.Time{}, time.Time{}, errors.New("invalid runner version")
+	}
+	var result struct {
+		Version      string          `json:"runner_version"`
+		Registration json.RawMessage `json:"registration_deprecates_at"`
+		Runtime      json.RawMessage `json:"runtime_deprecates_at"`
+	}
+	if err := c.call(ctx, http.MethodGet, c.scope+"/actions/runners/deprecations/"+version, nil, &result); err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	var registration, runtime time.Time
+	if result.Version != version || json.Unmarshal(result.Registration, &registration) != nil || json.Unmarshal(result.Runtime, &runtime) != nil {
+		return time.Time{}, time.Time{}, errors.New("invalid runner retirement schedule")
+	}
+	return registration, runtime, nil
 }
 
 func (c *JITClient) GenerateRunnerJIT(ctx context.Context, name, group string, labels []string, workFolder string) (JITConfig, error) {

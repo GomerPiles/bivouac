@@ -43,6 +43,10 @@ func TestRESTJITRegistrationAndCleanup(t *testing.T) {
 					t.Error("missing authenticated REST headers")
 				}
 				switch {
+				case r.Method == http.MethodGet && r.URL.Path == target.scope+"/actions/runners/deprecations/2.339.1":
+					_, _ = fmt.Fprint(w, `{"runner_version":"2.339.1","registration_deprecates_at":null,"runtime_deprecates_at":"2027-01-20T00:00:00Z"}`)
+				case r.URL.Path == target.scope+"/actions/runners/deprecations/2.339.0":
+					_, _ = fmt.Fprint(w, `{"runner_version":"2.339.0","registration_deprecates_at":null}`)
 				case r.URL.Path == target.scope+"/actions/runners/generate-jitconfig":
 					var body struct {
 						Name   string   `json:"name"`
@@ -79,6 +83,13 @@ func TestRESTJITRegistrationAndCleanup(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.base, c.http = srv.URL, srv.Client()
+			reg, run, err := c.RunnerSchedule(t.Context(), "2.339.1")
+			if err != nil || !reg.IsZero() || run.Format(time.RFC3339) != "2027-01-20T00:00:00Z" {
+				t.Fatalf("retirement dates %v %v: %v", reg, run, err)
+			}
+			if _, _, err := c.RunnerSchedule(t.Context(), "2.339.0"); err == nil {
+				t.Fatal("accepted missing runtime date")
+			}
 			cfg, err := c.GenerateRunnerJIT(t.Context(), "bivouac-test", "default", []string{"bivouac-experimental"}, "_work")
 			if err != nil || cfg.RunnerID != 42 || string(cfg.Encoded) != "test-config" {
 				t.Fatalf("JIT: %+v %v", cfg, err)

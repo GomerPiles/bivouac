@@ -71,8 +71,9 @@ func (m *Manager) activateStartup(ctx context.Context, mode control.Mode) error 
 }
 
 func (m *Manager) needsRuntime(name string) bool {
-	for _, inst := range m.activeFor(name) {
-		if inst.Phase != state.PhaseDeregistering {
+	// A validation guest has no GitHub demand but still needs provider cleanup.
+	for _, inst := range m.o.Store.List() {
+		if inst.Provider == name && inst.Phase != state.PhaseDeregistering {
 			return true
 		}
 	}

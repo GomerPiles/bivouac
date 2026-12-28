@@ -24,20 +24,23 @@ import (
 	"github.com/GomerPiles/bivouac/internal/hostinfo"
 	"github.com/GomerPiles/bivouac/internal/perf"
 	"github.com/GomerPiles/bivouac/internal/provider"
+	"github.com/GomerPiles/bivouac/internal/runner"
 	"github.com/GomerPiles/bivouac/internal/state"
 )
 
 // Options wires the manager.
 type Options struct {
-	Cache     *cache.Service
-	Config    *config.Config
-	Store     *state.Store
-	Files     control.Files
-	Providers map[string]provider.Provider
-	GitHub    github.ScaleSets
-	JIT       github.JITRunners
-	Host      hostinfo.Info
-	Log       *slog.Logger
+	Runners      map[string]*runner.Store
+	RunnerSource runner.Source
+	Cache        *cache.Service
+	Config       *config.Config
+	Store        *state.Store
+	Files        control.Files
+	Providers    map[string]provider.Provider
+	GitHub       github.ScaleSets
+	JIT          github.JITRunners
+	Host         hostinfo.Info
+	Log          *slog.Logger
 	// LogDir receives per-instance launch logs; DiagDir the diagnostics.
 	LogDir  string
 	DiagDir string
@@ -95,6 +98,8 @@ type Manager struct {
 	launchRetry  map[string]time.Time    // guarded by mu; after a failed instance, when launches may retry without a fresh demand signal
 	runtimes     map[string]runtimeState // guarded by mu; separate from pool retries
 	previousMode control.Mode            // guarded by mu; last mode observed by the loop
+	nextProbe    time.Time               // owned by the control loop
+	lastCapacity map[string]int          // last published slots, owned by the control loop
 	admissions   map[string]admission    // guarded by mu; last verdict of each provider.Admitter
 }
 
@@ -104,8 +109,9 @@ type admission struct {
 }
 
 type run struct {
-	inst   *state.Instance
-	cancel context.CancelFunc
+	archiveSHA256 string
+	inst          *state.Instance
+	cancel        context.CancelFunc
 	// stopNow asks the run to abandon the job immediately (stop mode).
 	stopNow chan struct{}
 	once    sync.Once
@@ -193,6 +199,9 @@ func (m *Manager) Run(ctx context.Context) error {
 	if err := m.Reconcile(runCtx); err != nil {
 		return fmt.Errorf("reconcile: %w", err)
 	}
+	if len(m.o.Runners) > 0 {
+		m.wg.Go(func() { m.refreshRunners(runCtx) })
+	}
 	ticker := time.NewTicker(m.o.Tick)
 	defer ticker.Stop()
 	defer m.stopPollers()
@@ -268,6 +277,7 @@ func (m *Manager) apply(ctx context.Context, mode control.Mode) bool {
 	switch mode {
 	case control.ModeOn:
 		starting := m.activateAsync(ctx, time.Now())
+		m.validatePendingRunner(ctx)
 		phase := "polling"
 		if m.o.Config.GitHub.Demand == config.DemandJIT {
 			m.fillPool(ctx)
@@ -378,7 +388,7 @@ func (m *Manager) activeCount() int {
 func (m *Manager) activeFor(provider string) []*state.Instance {
 	var out []*state.Instance
 	for _, inst := range m.o.Store.List() {
-		if inst.Provider == provider {
+		if inst.Provider == provider && !inst.RunnerProbe {
 			out = append(out, inst)
 		}
 	}
@@ -442,6 +452,20 @@ func (m *Manager) rawCapacity(ctx context.Context, name string) (int, int) {
 }
 
 func (m *Manager) rawCapacityWith(ctx context.Context, name string, inv *inventory) (int, int) {
+	c, foreign := m.hostCapacity(ctx, name, inv)
+	if store := m.o.Runners[name]; store != nil && c > 0 {
+		if _, err := store.Active(); err != nil {
+			return 0, foreign
+		}
+	}
+	return c, foreign
+}
+
+func (m *Manager) hostCapacity(ctx context.Context, name string, inv *inventory) (int, int) {
+	return m.hostCapacityFor(ctx, name, inv, false)
+}
+
+func (m *Manager) hostCapacityFor(ctx context.Context, name string, inv *inventory, probe bool) (int, int) {
 	if !m.runtimeActive(name) {
 		// The verdict is not reconsulted while inactive; do not report it stale.
 		m.mu.Lock()
@@ -532,7 +556,7 @@ func (m *Manager) rawCapacityWith(ctx context.Context, name string, inv *invento
 		}
 		limits = append(limits, hostLimit-max(foreign, reserved)-ours)
 	}
-	if cpu, mem := guestSize(pcfg); cpu > 0 || mem > 0 {
+	if cpu, mem := guestSizeFor(pcfg, probe); cpu > 0 || mem > 0 {
 		usedCPU, usedMem := 0, 0
 		for _, inst := range guests {
 			c, g := guestSize(m.o.Config.Providers[inst.Provider])
@@ -601,6 +625,13 @@ func recordedNames(active []*state.Instance) map[string]bool {
 	return names
 }
 
+func guestSizeFor(p config.Provider, probe bool) (cpu, memGB int) {
+	if probe && p.VZ != nil {
+		return p.VZ.CPU, p.VZ.MemoryGB
+	}
+	return guestSize(p)
+}
+
 func guestSize(p config.Provider) (cpu, memGB int) {
 	if p.HCS != nil {
 		return p.HCS.CPU, p.HCS.MemoryGB
@@ -622,12 +653,17 @@ func guestSize(p config.Provider) (cpu, memGB int) {
 
 // launch creates a new instance and starts its lifecycle goroutine.
 func (m *Manager) launch(ctx context.Context, providerName string, scaleSetID int, sweep bool) (*state.Instance, error) {
+	return m.launchGuest(ctx, providerName, scaleSetID, sweep, false)
+}
+
+func (m *Manager) launchGuest(ctx context.Context, providerName string, scaleSetID int, sweep, probe bool) (*state.Instance, error) {
 	m.admissionMu.Lock()
 	defer m.admissionMu.Unlock()
 	if !m.runtimeActive(providerName) {
 		return nil, fmt.Errorf("no capacity for provider %s: host runtime is inactive", providerName)
 	}
-	if capacity, _ := m.capacity(ctx, providerName); capacity == 0 {
+	capacity, _ := m.hostCapacityFor(ctx, providerName, nil, probe)
+	if capacity == 0 || !m.accepting.Load() {
 		return nil, fmt.Errorf("no capacity for provider %s", providerName)
 	}
 	if force, err := m.o.Files.ForceRequested(); err != nil {
@@ -635,23 +671,41 @@ func (m *Manager) launch(ctx context.Context, providerName string, scaleSetID in
 	} else if force {
 		return nil, errors.New("forced shutdown requested")
 	}
+	var archive runner.Archive
+	if store := m.o.Runners[providerName]; store != nil {
+		var err error
+		if probe {
+			archive, err = store.Candidate()
+			if err == nil && archive.Version == "" {
+				return nil, errors.New("no pending runner")
+			}
+		} else {
+			archive, err = store.Active()
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 	id := m.o.NewID()
 	inst := &state.Instance{
-		ID:         id,
-		Provider:   providerName,
-		Name:       config.NamePrefix + providerName + "-" + id,
-		ScaleSetID: scaleSetID,
-		Phase:      state.PhaseCreating,
-		CreatedAt:  time.Now(),
-		Sweep:      sweep,
+		ID:          id,
+		Provider:    providerName,
+		Name:        config.NamePrefix + providerName + "-" + id,
+		ScaleSetID:  scaleSetID,
+		RunnerProbe: probe,
+		Phase:       state.PhaseCreating,
+		CreatedAt:   time.Now(),
+		Sweep:       sweep,
 	}
 	if pc := m.o.Config.Providers[providerName]; pc.Crosvm != nil || pc.HCS != nil || pc.WinSandbox != nil {
 		inst.CPU, inst.MemoryGB = guestSize(m.o.Config.Providers[providerName])
 	}
 	if t := m.o.Config.Providers[providerName].VZ; t != nil && t.Containers != nil {
-		inst.EngineName = inst.Name + "-engine"
-		inst.ContainerEngine = t.Containers.Engine
-		inst.CPU, inst.MemoryGB = guestSize(m.o.Config.Providers[providerName])
+		inst.CPU, inst.MemoryGB = guestSizeFor(m.o.Config.Providers[providerName], probe)
+		if !probe {
+			inst.EngineName = inst.Name + "-engine"
+			inst.ContainerEngine = t.Containers.Engine
+		}
 	}
 	if err := m.o.Store.Put(inst); err != nil {
 		return nil, err
@@ -662,6 +716,9 @@ func (m *Manager) launch(ctx context.Context, providerName string, scaleSetID in
 	if root == nil {
 		root = ctx
 	}
+	if archive.Version != "" {
+		root = runner.WithArchive(root, archive)
+	}
 	m.track(root, inst, false)
 	return inst, nil
 }
@@ -671,6 +728,9 @@ func (m *Manager) launch(ctx context.Context, providerName string, scaleSetID in
 func (m *Manager) track(ctx context.Context, inst *state.Instance, adopted bool) {
 	rctx, cancel := context.WithCancel(ctx)
 	r := &run{inst: inst, cancel: cancel, stopNow: make(chan struct{})}
+	if a, ok := runner.FromContext(ctx); ok {
+		r.archiveSHA256 = a.SHA256
+	}
 	m.mu.Lock()
 	m.runs[inst.ID] = r
 	m.mu.Unlock()
@@ -764,15 +824,24 @@ func (m *Manager) lifecycle(ctx context.Context, r *run, adopted bool) {
 	}
 
 	if !adopted {
+		startupFailure := func(err error) {
+			if inst.RunnerProbe && ctx.Err() == nil && !r.stopRequested() {
+				archive, _ := runner.FromContext(ctx)
+				if saveErr := m.o.Runners[inst.Provider].Validated(archive, err); saveErr != nil {
+					log.Warn("record runner validation failure", "error", saveErr)
+				}
+			}
+			m.fail(inst, err)
+		}
 		spec, err := m.spec(inst, pcfg)
 		if err != nil {
-			m.fail(inst, err)
+			startupFailure(err)
 			teardown("bad spec")
 			return
 		}
 		t0 := time.Now()
 		if err := p.Create(ctx, spec); err != nil {
-			m.fail(inst, fmt.Errorf("create: %w", err))
+			startupFailure(fmt.Errorf("create: %w", err))
 			teardown("create failed")
 			return
 		}
@@ -798,7 +867,7 @@ func (m *Manager) lifecycle(ctx context.Context, r *run, adopted bool) {
 		}
 		t1 := time.Now()
 		if err := p.Start(ctx, inst.Name, sink); err != nil {
-			m.fail(inst, fmt.Errorf("start: %w", err))
+			startupFailure(fmt.Errorf("start: %w", err))
 			teardown("start failed")
 			return
 		}
@@ -821,7 +890,7 @@ func (m *Manager) lifecycle(ctx context.Context, r *run, adopted bool) {
 				teardown(reasonStopStartup)
 				return
 			}
-			m.fail(inst, fmt.Errorf("guest never became ready: %w", err))
+			startupFailure(fmt.Errorf("guest never became ready: %w", err))
 			teardown("not ready")
 			return
 		}
@@ -829,6 +898,18 @@ func (m *Manager) lifecycle(ctx context.Context, r *run, adopted bool) {
 		m.setPhaseOf(inst, state.PhaseReady, func(i *state.Instance) { i.Timings.BootMS = bootMS })
 		log.Info("guest ready", "clone_ms", cloneMS, "boot_ms", bootMS)
 
+		if inst.RunnerProbe {
+			archive, _ := runner.FromContext(ctx)
+			if !r.stopRequested() && ctx.Err() == nil {
+				if err := m.o.Runners[inst.Provider].Validated(archive, nil); err != nil {
+					log.Warn("runner promotion skipped", "error", err)
+				} else {
+					log.Info("validated runner", "version", archive.Version)
+				}
+			}
+			teardown("runner validation complete")
+			return
+		}
 		t2 := time.Now()
 		if r.stopRequested() {
 			teardown(reasonStopStartup)
@@ -1134,7 +1215,7 @@ func (m *Manager) teardown(ctx context.Context, inst *state.Instance, reason str
 			return teardownRetry
 		}
 		if st.Exists {
-			if st.Running && (reason == "stop requested" || reason == "job timeout" || reason == "reconcile: unfinished teardown") {
+			if st.Running && !cur.RunnerProbe && (reason == "stop requested" || reason == "job timeout" || reason == "reconcile: unfinished teardown") {
 				// The official worker can spend 7.5 s on SIGINT and another
 				// 2.5 s on SIGTERM before killing a stubborn step. Leave time
 				// afterwards for it to report the result to GitHub.
@@ -1142,7 +1223,7 @@ func (m *Manager) teardown(ctx context.Context, inst *state.Instance, reason str
 					log.Warn("stop runner; forcing guest teardown", "error", err)
 				}
 			}
-			if st.Running && m.o.DiagDir != "" {
+			if st.Running && m.o.DiagDir != "" && reason != "runner validation complete" {
 				m.setPhaseOf(inst, state.PhaseCollecting, nil)
 				dir := filepath.Join(m.o.DiagDir, time.Now().UTC().Format("20060102T150405Z")+"-"+inst.Name)
 				if err := call(m.o.DiagTimeout, func(c context.Context) error { return diag.Collect(c, p, inst.Name, dir, cur, reason) }); err != nil {
@@ -1183,7 +1264,7 @@ func (m *Manager) teardown(ctx context.Context, inst *state.Instance, reason str
 		log.Info("guest deleted; host capacity released", "teardown_ms", cur.Timings.TeardownMS)
 		m.notify()
 	}
-	if cur.RunnerID == 0 {
+	if cur.RunnerID == 0 && !cur.RunnerProbe {
 		// A timed-out registration request may still have created a runner.
 		var id int64
 		err := call(m.o.ProviderTimeout, func(c context.Context) error {
@@ -1239,13 +1320,13 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 	records := m.o.Store.List()
 	for _, inst := range records {
 		pc := m.o.Config.Providers[inst.Provider]
-		if pc.VZ != nil && ((pc.VZ.Containers != nil) != (inst.EngineName != "")) {
+		if !inst.RunnerProbe && pc.VZ != nil && ((pc.VZ.Containers != nil) != (inst.EngineName != "")) {
 			return fmt.Errorf("%w: cannot change container topology with retained records; finish cleanup first", ErrRefused)
 		}
-		if pc.VZ != nil && pc.VZ.Containers != nil && inst.ContainerEngine != pc.VZ.Containers.Engine {
+		if !inst.RunnerProbe && pc.VZ != nil && pc.VZ.Containers != nil && inst.ContainerEngine != pc.VZ.Containers.Engine {
 			return fmt.Errorf("%w: cannot change container engine with retained records; finish cleanup first", ErrRefused)
 		}
-		if (inst.ScaleSetID == 0) != (m.o.Config.GitHub.Demand == config.DemandJIT) {
+		if !inst.RunnerProbe && (inst.ScaleSetID == 0) != (m.o.Config.GitHub.Demand == config.DemandJIT) {
 			return fmt.Errorf("%w: cannot change demand mode with retained instance records; finish cleanup first", ErrRefused)
 		}
 	}
@@ -1291,7 +1372,7 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 			_, _ = m.o.Store.Update(inst.ID, func(i *state.Instance) { i.LastError = msg })
 			continue
 		}
-		if inst.Phase != state.PhaseDestroying && st.Exists && st.Owned && st.Running {
+		if !inst.RunnerProbe && inst.Phase != state.PhaseDestroying && st.Exists && st.Owned && st.Running {
 			var rs provider.RunnerStatus
 			err := bounded(ctx, m.o.RunnerStatusTimeout, func(c context.Context) error {
 				var err error
@@ -1374,6 +1455,7 @@ func (m *Manager) writeStatus(ctx context.Context, mode control.Mode) {
 		}
 	}
 	s.Budgets.Active = len(s.Guests)
+	resumed := false
 	tracked := recordedNames(active)
 	names := m.o.Config.ProviderNames()
 	for _, name := range names {
@@ -1384,6 +1466,9 @@ func (m *Manager) writeStatus(ctx context.Context, mode control.Mode) {
 			inv = m.list(ctx, name)
 		}
 		c, foreign := m.capacityWith(ctx, name, &inv)
+		if m.lastCapacity != nil && m.lastCapacity[name] == 0 && c > 0 {
+			resumed = true
+		}
 		s.Budgets.Capacity[name] = c
 		s.Budgets.Foreign += foreign
 		if inv.err == nil {
@@ -1393,6 +1478,10 @@ func (m *Manager) writeStatus(ctx context.Context, mode control.Mode) {
 				}
 			}
 		}
+	}
+	m.lastCapacity = s.Budgets.Capacity
+	if resumed {
+		m.wakePollers()
 	}
 	sort.Strings(s.Unmanaged)
 	errs := m.o.Store.Errors()

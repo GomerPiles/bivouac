@@ -5,6 +5,9 @@ package hcsvm
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -17,7 +20,9 @@ import (
 
 	"github.com/GomerPiles/bivouac/internal/guestagent"
 	"github.com/GomerPiles/bivouac/internal/provider"
+	"github.com/GomerPiles/bivouac/internal/runner"
 	"github.com/GomerPiles/bivouac/internal/vmhost"
+	"github.com/GomerPiles/bivouac/internal/winrunner"
 )
 
 const controller = "ctl-test"
@@ -176,6 +181,64 @@ func fixture(t *testing.T, network bool) (*Provider, *fakeHost, *fakeTransport) 
 }
 
 var hostNow = time.Date(2026, 10, 21, 8, 38, 0, 0, time.UTC)
+
+func TestManagedRunnerAvoidsImageDirectory(t *testing.T) {
+	for _, path := range []string{`C:\bivouac-runner`, `c:\BiVoUaC-Runner\`, `C:\bivouac-runner\runner`} {
+		p, _, _ := fixture(t, true)
+		p.opts.RunnerDir = path
+		b, err := p.config(vmhost.GuestInfo{}, runner.Archive{Path: "fixture", Version: "2.345.1"})
+		var cfg winrunner.Config
+		if err != nil || json.Unmarshal(b, &cfg) != nil || cfg.ImageRunnerDir != path || cfg.RunnerDir != `C:\bivouac-runtime` {
+			t.Fatal("managed runner overlaps the configured image directory", err)
+		}
+	}
+}
+
+func TestSelectedRunnerBeforeRegistration(t *testing.T) {
+	data := []byte("selected archive")
+	digest := sha256.Sum256(data)
+	a := runner.Archive{Path: filepath.Join(t.TempDir(), "runner.zip"), SHA256: hex.EncodeToString(digest[:]), Size: int64(len(data)), Version: "2.345.1"}
+	if err := os.WriteFile(a.Path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, reply string
+		invalid     bool
+	}{
+		{"ready", `{"ready":true,"session":1,"desktop":"Default","runner_version":"2.345.1"}`, false},
+		{"wrong version", `{"ready":true,"session":1,"desktop":"Default","runner_version":"2.345.0"}`, true},
+		{"missing proof", `{"ready":true,"session":1,"desktop":"Default"}`, true},
+		{"extraction", `{"runner_invalid":true}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _, f := fixture(t, true)
+			f.replies["guest windows prepare"] = tc.reply
+			ctx := runner.WithArchive(t.Context(), a)
+			if err := p.Create(ctx, spec()); err != nil {
+				t.Fatal(err)
+			}
+			err := p.WaitReady(ctx, spec().Name)
+			if (err != nil) != tc.invalid || runner.IsInvalid(err) != tc.invalid {
+				t.Fatal(err)
+			}
+			var cfg winrunner.Config
+			if json.Unmarshal(f.sent["bivouac-config.json"], &cfg) != nil || !cfg.Archive || cfg.RunnerVersion != a.Version ||
+				cfg.ArchiveSHA256 != a.SHA256 || cfg.ImageRunnerDir != p.opts.RunnerDir || cfg.RunnerDir != `C:\bivouac-runner` ||
+				!bytes.Equal(f.sent["bivouac-runner.zip"], data) || p.opts.RunnerArchive != "" {
+				t.Fatal("runner selection or image directory changed")
+			}
+		})
+	}
+
+	p, _, f := fixture(t, true)
+	if err := p.Create(t.Context(), spec()); err != nil {
+		t.Fatal(err)
+	}
+	a.SHA256 = strings.Repeat("0", 64)
+	if err := p.WaitReady(runner.WithArchive(t.Context(), a), spec().Name); !runner.IsInvalid(err) || f.sent["bivouac-runner.zip"] != nil {
+		t.Fatal("incorrect digest not rejected before delivery", err)
+	}
+}
 
 func TestWaitReadySetsTheGuestClockFromTheHost(t *testing.T) {
 	p, _, f := fixture(t, true)

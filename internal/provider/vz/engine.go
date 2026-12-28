@@ -51,6 +51,31 @@ func (p *Provider) pairStatus(ctx context.Context, name string) (provider.Status
 	return a, b, nil
 }
 
+func (p *Provider) probeRecord(name string) (*state.Instance, error) {
+	if p.records == nil || p.cfg.Containers == nil || p.records.ControllerID() != p.controllerID {
+		return nil, provider.ErrNotOwned
+	}
+	for _, i := range p.records.List() {
+		if i.Name == name && i.Provider == p.name && i.RunnerProbe && i.EngineName == "" && i.ContainerEngine == "" && i.ID != "" {
+			return i, nil
+		}
+	}
+	return nil, provider.ErrNotOwned
+}
+
+func (p *Provider) probeStatus(ctx context.Context, name string) (provider.Status, error) {
+	i, err := p.probeRecord(name)
+	if err != nil {
+		return provider.Status{}, err
+	}
+	a, err := p.statusVM(ctx, name)
+	if err != nil {
+		return a, err
+	}
+	a.Owned = a.Owned && a.Meta.InstanceID == i.ID && a.Meta.EngineName == "" && a.Meta.ParentName == ""
+	return a, nil
+}
+
 // Create persists pair linkage in both provider markers. The manager has already
 // recorded both names. Any failure retains the record for ownership-checked retry.
 func (p *Provider) Create(ctx context.Context, spec provider.Spec) error {
@@ -63,6 +88,22 @@ func (p *Provider) Create(ctx context.Context, spec provider.Spec) error {
 		}
 		if err := p.preflightRunner(ctx); err != nil {
 			return err
+		}
+		return p.createVM(ctx, spec, p.runner.OS, MachineOptions(p.cfg.Machine))
+	}
+	if i, err := p.probeRecord(spec.Name); err == nil {
+		if spec.Meta.InstanceID != i.ID || spec.Meta.ControllerID != p.controllerID {
+			return provider.ErrNotOwned
+		}
+		if err := p.preflightRunner(ctx); err != nil {
+			return err
+		}
+		st, err := p.statusVM(ctx, spec.Name)
+		if err != nil {
+			return err
+		}
+		if st.Exists {
+			return provider.ErrNotOwned
 		}
 		return p.createVM(ctx, spec, p.runner.OS, MachineOptions(p.cfg.Machine))
 	}
@@ -130,6 +171,28 @@ func (p *Provider) Start(ctx context.Context, name string, log io.Writer) error 
 		}
 		return p.startVM(ctx, name, launch, log)
 	}
+	if _, err := p.probeRecord(name); err == nil {
+		a, err := p.probeStatus(ctx, name)
+		if err != nil {
+			return err
+		}
+		if !a.Exists || !a.Owned {
+			return provider.ErrNotOwned
+		}
+		if err := p.isolation(ctx); err != nil {
+			return err
+		}
+		m, _ := p.readMeta(name)
+		m.NetworkPolicy = rootnet.PolicyID
+		data, err := json.Marshal(m)
+		if err != nil {
+			return err
+		}
+		if err := state.WriteAtomic(filepath.Join(p.vmDir(name), markerFile), data, 0o600); err != nil {
+			return err
+		}
+		return p.startVM(ctx, name, Launch{RootlessNetwork: true, Machine: MachineOptions(p.cfg.Machine)}, log)
+	}
 	a, b, err := p.pairStatus(ctx, name)
 	if err != nil {
 		return err
@@ -163,13 +226,25 @@ func (p *Provider) Start(ctx context.Context, name string, log io.Writer) error 
 }
 
 func (p *Provider) WaitReady(ctx context.Context, name string) error {
+	probe := false
 	if p.cfg.Containers != nil {
-		a, b, err := p.pairStatus(ctx, name)
-		if err != nil {
-			return err
-		}
-		if !a.Exists || !b.Exists || !a.Owned || !b.Owned {
-			return provider.ErrNotOwned
+		if _, err := p.probeRecord(name); err == nil {
+			a, err := p.probeStatus(ctx, name)
+			if err != nil {
+				return err
+			}
+			if !a.Exists || !a.Owned {
+				return provider.ErrNotOwned
+			}
+			probe = true
+		} else {
+			a, b, err := p.pairStatus(ctx, name)
+			if err != nil {
+				return err
+			}
+			if !a.Exists || !b.Exists || !a.Owned || !b.Owned {
+				return provider.ErrNotOwned
+			}
 		}
 	}
 	if err := p.ownsGuest(name); err != nil {
@@ -184,7 +259,7 @@ func (p *Provider) WaitReady(ctx context.Context, name string) error {
 	if err := p.prepareRunnerGuest(ctx, name); err != nil {
 		return err
 	}
-	if p.cfg.Containers == nil {
+	if p.cfg.Containers == nil || probe {
 		return nil
 	}
 	a, b, err := p.pairStatus(ctx, name)
@@ -298,6 +373,9 @@ func (p *Provider) Status(ctx context.Context, name string) (provider.Status, er
 	if p.cfg.Containers == nil {
 		return p.statusVM(ctx, name)
 	}
+	if _, err := p.probeRecord(name); err == nil {
+		return p.probeStatus(ctx, name)
+	}
 	a, b, err := p.pairStatus(ctx, name)
 	if err != nil {
 		return provider.Status{}, err
@@ -315,6 +393,19 @@ func (p *Provider) Stop(ctx context.Context, name string, timeout time.Duration)
 			return provider.ErrNotOwned
 		}
 		return p.stopVM(ctx, name, timeout)
+	}
+	if _, err := p.probeRecord(name); err == nil {
+		a, err := p.probeStatus(ctx, name)
+		if err != nil {
+			return err
+		}
+		if a.Exists && !a.Owned {
+			return provider.ErrNotOwned
+		}
+		if a.Exists && a.Running {
+			return p.stopVM(ctx, name, timeout)
+		}
+		return nil
 	}
 	a, b, err := p.pairStatus(ctx, name)
 	if err != nil {
@@ -340,6 +431,19 @@ func (p *Provider) Delete(ctx context.Context, name string) error {
 	if p.cfg.Containers == nil {
 		if m, ok := p.readMeta(name); ok && (m.ParentName != "" || m.EngineName != "") {
 			return provider.ErrNotOwned
+		}
+		return p.deleteVM(ctx, name)
+	}
+	if _, err := p.probeRecord(name); err == nil {
+		a, err := p.probeStatus(ctx, name)
+		if err != nil {
+			return err
+		}
+		if a.Exists && !a.Owned {
+			return provider.ErrNotOwned
+		}
+		if a.Running {
+			return errors.New("refusing to delete a running validation guest")
 		}
 		return p.deleteVM(ctx, name)
 	}
@@ -402,7 +506,26 @@ func (p *Provider) List(ctx context.Context) ([]provider.Owned, []provider.Forei
 	var owned []provider.Owned
 	if p.records != nil {
 		for _, i := range p.records.List() {
-			if i.Provider != p.name || i.EngineName == "" {
+			if i.Provider != p.name {
+				continue
+			}
+			if i.RunnerProbe && i.EngineName == "" {
+				if p.records.ControllerID() != p.controllerID || i.ID == "" || i.ContainerEngine != "" {
+					continue
+				}
+				known[i.Name] = true
+				a, err := p.probeStatus(ctx, i.Name)
+				if err != nil {
+					return nil, nil, err
+				}
+				if a.Exists && a.Owned {
+					owned = append(owned, provider.Owned{Name: i.Name, Running: a.Running, Meta: a.Meta})
+				} else {
+					known[i.Name] = false
+				}
+				continue
+			}
+			if i.EngineName == "" {
 				continue
 			}
 			known[i.Name], known[i.EngineName] = true, true

@@ -5,6 +5,7 @@ import (
 	"debug/elf"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,9 +13,9 @@ import (
 
 	"github.com/GomerPiles/bivouac/internal/guestagent"
 	"github.com/GomerPiles/bivouac/internal/linuxguest"
-	"github.com/GomerPiles/bivouac/internal/vzrecipe"
-
+	"github.com/GomerPiles/bivouac/internal/runner"
 	"github.com/GomerPiles/bivouac/internal/vm"
+	"github.com/GomerPiles/bivouac/internal/vzrecipe"
 )
 
 // GuestRuntime selects the runner guest's runtime, independently of host checks.
@@ -91,7 +92,21 @@ func (p *Provider) prepareRunnerGuest(ctx context.Context, name string) error {
 		if err := p.startupStage(name, "script_install", func() error { return p.installGuestScript(ctx, name) }); err != nil {
 			return err
 		}
-		return p.startupStage(name, "aqua_session_check", func() error { return p.checkSession(ctx, name) })
+		if err := p.startupStage(name, "aqua_session_check", func() error { return p.checkSession(ctx, name) }); err != nil {
+			return err
+		}
+		archive, ok := runner.FromContext(ctx)
+		if !ok {
+			return nil
+		}
+		if err := p.installGuestHelper(ctx, name); err != nil {
+			return err
+		}
+		return p.startupStage(name, "runner_install", func() error {
+			return linuxguest.DeliverRunner(archive, func(input io.Reader) ([]byte, error) {
+				return p.guest(ctx, name, []string{guestHelper, "guest", "macos", "install-runner", m.Guest.RunnerDir}, input, 128)
+			})
+		})
 	case "linux":
 		return p.prepareLinux(ctx, name)
 	default:

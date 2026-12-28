@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/diag"
 	"github.com/GomerPiles/bivouac/internal/linuxguest"
 	"github.com/GomerPiles/bivouac/internal/provider"
+	"github.com/GomerPiles/bivouac/internal/runner"
 	"github.com/GomerPiles/bivouac/internal/winhost"
 )
 
@@ -280,7 +282,36 @@ func (g *SSHGuest) ready(ctx context.Context, r Record, preparedOnly bool) (resu
 			}
 		}
 	}
-	cfg := linuxguest.GuestConfig{Profile: linuxguest.Crosvm, Name: r.Name, ControllerID: r.Meta.ControllerID, RunnerDir: "/opt/actions-runner", GPU: r.GPU}
+	cfg := linuxguest.GuestConfig{Profile: linuxguest.Crosvm, Name: r.Name, ControllerID: r.Meta.ControllerID, RunnerDir: linuxguest.RunnerBase, GPU: r.GPU}
+	if archive, ok := runner.FromContext(ctx); ok {
+		args, err := g.arguments(r, false)
+		if err != nil {
+			return err
+		}
+		args = append(args, g.opts.User+"@127.0.0.1", helperPath, "guest", "linux", "runner-capability")
+		reply, err := g.commands.OutputLimit(ctx, g.ssh, args, 128)
+		var exit *command.ExitError
+		if err != nil && !errors.As(err, &exit) {
+			return err
+		}
+		if err != nil || string(reply) != linuxguest.RunnerCapability {
+			return runner.IncompatibleHelper{}
+		}
+		start := time.Now()
+		err = linuxguest.DeliverRunner(archive, func(input io.Reader) ([]byte, error) {
+			args, err := g.arguments(r, false)
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, g.opts.User+"@127.0.0.1", helperPath, "guest", "linux", "install-runner")
+			return g.commands.InputStream(ctx, g.ssh, args, input, 128)
+		})
+		logStartup(r.Name, "runner_install", start, err)
+		if err != nil {
+			return err
+		}
+		cfg.RunnerDir = linuxguest.ManagedRunnerDir
+	}
 	data, err := json.Marshal(cfg)
 	if err != nil {
 		return err

@@ -74,9 +74,15 @@ func TestProviderAdmissionGatesCapacity(t *testing.T) {
 		t.Fatal("verdict changes not logged exactly once", logs.String())
 	}
 
+	wake := make(chan struct{}, 2)
+	h.m.pollers["macos"] = &poller{wake: wake}
 	gate.set(provider.Admission{})
 	if s := status(); s.Budgets.Capacity["macos"] != 2 || len(s.LastErrors) != 0 {
 		t.Fatal("restored admission", s.Budgets.Capacity, s.LastErrors)
+	}
+	status()
+	if len(wake) != 1 {
+		t.Fatal("expected one wake on capacity restoration")
 	}
 	if !strings.Contains(logs.String(), "admits guests again") {
 		t.Fatal("restoration not logged", logs.String())

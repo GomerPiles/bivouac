@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/GomerPiles/bivouac/internal/runner"
 	"github.com/GomerPiles/bivouac/internal/winrunner"
 )
 
@@ -27,13 +28,12 @@ func CheckArchive(archive, pin string) error {
 }
 
 func copyAsset(root *os.Root, name, source string, limit int64) error {
-	in, err := os.Open(source)
+	in, info, err := winrunner.OpenInput(source)
 	if err != nil {
 		return errors.New("sandbox input unavailable")
 	}
 	defer func() { _ = in.Close() }()
-	info, err := in.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > limit {
+	if info.Size() < 1 || info.Size() > limit {
 		return errors.New("invalid sandbox input size or type")
 	}
 	out, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -47,7 +47,8 @@ func copyAsset(root *os.Root, name, source string, limit int64) error {
 	return nil
 }
 
-func stage(dir, exe, archive, pin string) (err error) {
+func stage(dir, exe string, archive runner.Archive) (err error) {
+	pin := archive.SHA256
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || len(pin) != 64 || strings.Trim(pin, "0123456789abcdefABCDEF") != "" {
 		return errors.New("invalid sandbox input directory or runner pin")
 	}
@@ -67,11 +68,23 @@ func stage(dir, exe, archive, pin string) (err error) {
 	if err = copyAsset(root, "bivouac.exe", exe, maxCLI); err != nil {
 		return err
 	}
-	if err = copyAsset(root, "runner.zip", archive, maxZIP); err != nil {
+	if err = copyAsset(root, "runner.zip", archive.Path, maxZIP); err != nil {
 		return err
 	}
 	// Verify the exact copy to be shared, not a source that may have changed.
+	if archive.Size != 0 {
+		info, err := root.Stat("runner.zip")
+		if err != nil {
+			return err
+		}
+		if info.Size() != archive.Size {
+			return runner.Invalid(errors.New("unexpected Sandbox runner archive size"))
+		}
+	}
 	if err = CheckArchive(filepath.Join(dir, "runner.zip"), pin); err != nil {
+		return err
+	}
+	if err = root.WriteFile("runner.version", []byte(archive.Version), 0o600); err != nil {
 		return err
 	}
 	return root.WriteFile("runner.sha256", []byte(pin), 0o600)
@@ -101,7 +114,7 @@ func unstage(dir string) error {
 }
 
 func removeStageFiles(root *os.Root) error {
-	for _, name := range []string{"delivery.ready", "delivery.bin", "runner.sha256", "runner.zip", "bivouac.exe"} {
+	for _, name := range []string{"delivery.ready", "delivery.bin", "runner.version", "runner.sha256", "runner.zip", "bivouac.exe"} {
 		entry, err := root.Lstat(name)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -118,7 +131,7 @@ func removeStageFiles(root *os.Root) error {
 
 // The guest first copies into protected local storage so the archive
 // verified here is also the one the extractor opens.
-func prepareRunner(ctx context.Context, input, install, runner string) error {
+func prepareRunner(ctx context.Context, input, install, dir string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -145,23 +158,8 @@ func prepareRunner(ctx context.Context, input, install, runner string) error {
 		return err
 	}
 	archive := filepath.Join(install, "runner.zip")
-	if err := CheckArchive(archive, string(pin)); err != nil {
+	if err := winrunner.ExtractRunner(ctx, archive, string(pin), dir); err != nil {
 		return err
 	}
-	if err := winrunner.ExtractRunner(ctx, archive, runner); err != nil {
-		return err
-	}
-	if err := root.Remove("runner.zip"); err != nil {
-		return err
-	}
-	listener, err := os.Lstat(filepath.Join(runner, "bin", "Runner.Listener.exe"))
-	if err != nil || !listener.Mode().IsRegular() || listener.Size() == 0 {
-		return errors.New("sandbox runner package lacks the official listener")
-	}
-	for _, name := range []string{".runner", ".credentials", ".credentials_rsaparams"} {
-		if _, err := os.Lstat(filepath.Join(runner, name)); !errors.Is(err, os.ErrNotExist) {
-			return errors.New("sandbox requires an unconfigured runner")
-		}
-	}
-	return nil
+	return root.Remove("runner.zip")
 }

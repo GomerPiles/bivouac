@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/GomerPiles/bivouac/internal/runner"
 )
 
 func readyFacts() (Config, preflightFacts) {
@@ -37,6 +39,16 @@ func TestPrepareInstanceCheck(t *testing.T) {
 	if err := checkPrepareInstance([]byte("invalid"), cfg); err == nil {
 		t.Fatal("accepted malformed previous config")
 	}
+}
+
+func extractTestRunner(t *testing.T, ctx context.Context, archive, dest string) error {
+	t.Helper()
+	b, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(b)
+	return ExtractRunner(ctx, archive, hex.EncodeToString(digest[:]), dest)
 }
 
 func TestRunnerArchiveHash(t *testing.T) {
@@ -69,7 +81,7 @@ func TestRunnerArchiveEntryCountBound(t *testing.T) {
 	if err := os.WriteFile(archive, data.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := ExtractRunner(t.Context(), archive, filepath.Join(t.TempDir(), "runner")); err == nil || !strings.Contains(err.Error(), "entry bound") {
+	if err := extractTestRunner(t, t.Context(), archive, filepath.Join(t.TempDir(), "runner")); err == nil || !strings.Contains(err.Error(), "entry bound") {
 		t.Fatal("archive entry bound was not enforced", err)
 	}
 }
@@ -179,7 +191,7 @@ func TestRunnerExtractionPathsAndLinks(t *testing.T) {
 		t.Run(strings.ReplaceAll(name, "/", "_"), func(t *testing.T) {
 			archive := makeRunnerZip(t, []string{name}, 0o600)
 			dest := filepath.Join(t.TempDir(), "runner")
-			if err := ExtractRunner(t.Context(), archive, dest); err == nil {
+			if err := extractTestRunner(t, t.Context(), archive, dest); err == nil {
 				t.Fatal("accepted unsafe archive")
 			}
 			if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
@@ -189,12 +201,12 @@ func TestRunnerExtractionPathsAndLinks(t *testing.T) {
 	}
 	for _, mode := range []os.FileMode{os.ModeSymlink | 0o777, os.ModeNamedPipe | 0o600, os.ModeDevice | 0o600} {
 		archive := makeRunnerZip(t, []string{"link"}, mode)
-		if err := ExtractRunner(t.Context(), archive, filepath.Join(t.TempDir(), "runner")); err == nil {
+		if err := extractTestRunner(t, t.Context(), archive, filepath.Join(t.TempDir(), "runner")); err == nil {
 			t.Fatal("accepted special archive entry")
 		}
 	}
 	for _, names := range [][]string{{"bin/tool", "BIN/TOOL"}, {"bin/tool", `bin\tool`}} {
-		if err := ExtractRunner(t.Context(), makeRunnerZip(t, names, 0o600), filepath.Join(t.TempDir(), "runner")); err == nil {
+		if err := extractTestRunner(t, t.Context(), makeRunnerZip(t, names, 0o600), filepath.Join(t.TempDir(), "runner")); err == nil {
 			t.Fatal("accepted duplicate Windows paths")
 		}
 	}
@@ -203,18 +215,18 @@ func TestRunnerExtractionPathsAndLinks(t *testing.T) {
 func TestRunnerExtractionBoundsFreshnessAndSuccess(t *testing.T) {
 	archive := makeRunnerZip(t, []string{"bin/Runner.Listener.exe"}, 0o600)
 	dest := filepath.Join(t.TempDir(), "runner")
-	if err := ExtractRunner(t.Context(), archive, dest); err != nil {
+	if err := extractTestRunner(t, t.Context(), archive, dest); err != nil {
 		t.Fatal(err)
 	}
 	if content, err := os.ReadFile(filepath.Join(dest, "bin", "Runner.Listener.exe")); err != nil || string(content) != "generic runner fixture" {
 		t.Fatal("extracted content differs", err)
 	}
-	if err := ExtractRunner(t.Context(), archive, dest); err == nil {
+	if err := extractTestRunner(t, t.Context(), archive, dest); err == nil {
 		t.Fatal("reused runner directory")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := ExtractRunner(ctx, archive, filepath.Join(t.TempDir(), "runner")); !errors.Is(err, context.Canceled) {
+	if err := extractTestRunner(t, ctx, archive, filepath.Join(t.TempDir(), "runner")); !errors.Is(err, context.Canceled) {
 		t.Fatal("extraction ignored cancellation", err)
 	}
 	for _, sizes := range [][]uint64{{maxRunnerFile + 1}, {maxRunnerFile, maxRunnerFile, maxRunnerFile, maxRunnerFile, 1}} {
@@ -234,9 +246,40 @@ func TestRunnerExtractionBoundsFreshnessAndSuccess(t *testing.T) {
 		if err := os.WriteFile(path, data.Bytes(), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := ExtractRunner(t.Context(), path, filepath.Join(t.TempDir(), "runner")); err == nil {
+		if err := extractTestRunner(t, t.Context(), path, filepath.Join(t.TempDir(), "runner")); err == nil {
 			t.Fatal("accepted expansion beyond bound")
 		}
+	}
+}
+
+func TestRunnerFailureClassification(t *testing.T) {
+	archive := makeRunnerZip(t, []string{"bin/Runner.Listener.exe"}, 0600)
+	if err := extractTestRunner(t, t.Context(), archive, t.TempDir()); err == nil || runner.IsInvalid(err) {
+		t.Fatal("directory creation error attributed to archive", err)
+	}
+	if err := VerifyArchive(filepath.Join(t.TempDir(), "missing"), ""); err == nil || runner.IsInvalid(err) {
+		t.Fatal("missing input attributed to archive", err)
+	}
+	if err := VerifyArchive(archive, strings.Repeat("0", 64)); !runner.IsInvalid(err) {
+		t.Fatal("wrong digest not attributed to archive", err)
+	}
+	for _, extra := range []string{"_work/path", "_diag/path", ".runner", "bin/runner.listener.exe", "../escape"} {
+		bad := makeRunnerZip(t, []string{"bin/Runner.Listener.exe", extra}, 0600)
+		if err := extractTestRunner(t, t.Context(), bad, filepath.Join(t.TempDir(), "new")); !runner.IsInvalid(err) {
+			t.Fatal("invalid ZIP not attributed to archive", extra, err)
+		}
+	}
+}
+
+func TestOpenInputRejectsLink(t *testing.T) {
+	archive := makeRunnerZip(t, []string{"bin/Runner.Listener.exe"}, 0600)
+	path := filepath.Join(t.TempDir(), "link.zip")
+	if err := os.Symlink(archive, path); err != nil {
+		t.Skip("requires local symlink support")
+	}
+	if f, _, err := OpenInput(path); err == nil {
+		_ = f.Close()
+		t.Fatal("transfer followed a link")
 	}
 }
 
