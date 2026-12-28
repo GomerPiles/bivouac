@@ -48,7 +48,7 @@ func imageFacts(image string, check func(string) error) (int, ImageGuest) {
 	if d.Decode(&manifest) != nil || d.Decode(new(any)) != io.EOF || !strings.EqualFold(manifest.Output, image) || manifest.WindowsContract < 1 || !manifest.AgentTask.Valid() || !manifest.RunnerTask.Valid() || !manifest.AutologonAccountMatches {
 		return 0, ImageGuest{}
 	}
-	if !imageName.MatchString(manifest.Name) || len(manifest.Name) > 15 || !imageName.MatchString(manifest.User) || len(manifest.User) > 31 {
+	if !imageName.MatchString(manifest.Name) || len(manifest.Name) > 15 || !guestagent.ValidWindowsUser(manifest.User) {
 		return manifest.WindowsContract, ImageGuest{}
 	}
 	return manifest.WindowsContract, manifest.ImageGuest

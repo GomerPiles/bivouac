@@ -132,7 +132,7 @@ func transferManifest(r io.Reader) (Manifest, error) {
 		return Manifest{}, errors.New("invalid factory manifest")
 	}
 	name, err := GuestName(m.BuildID)
-	if err != nil || m.GuestName != name || !safeUser(m.GuestUser) || !localPath(m.Output) || !strings.EqualFold(filepath.Base(m.Output), "disk.vhdx") || filepath.Base(filepath.Dir(m.Output)) != m.BuildID || m.Size <= 0 || m.Size > 256<<30 || !pin(m.SHA256) {
+	if err != nil || m.GuestName != name || !guestagent.ValidWindowsUser(m.GuestUser) || !localPath(m.Output) || !strings.EqualFold(filepath.Base(m.Output), "disk.vhdx") || filepath.Base(filepath.Dir(m.Output)) != m.BuildID || m.Size <= 0 || m.Size > 256<<30 || !pin(m.SHA256) {
 		return Manifest{}, errors.New("invalid factory image identity")
 	}
 	if m.WindowsContract != guestagent.WindowsContract || !m.tasksValid() || !validRunnerVersion(m.RunnerVersion) || !m.SSHServerAbsent || !pin(m.AgentSHA256) {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GomerPiles/bivouac/internal/guestagent"
 	"github.com/GomerPiles/bivouac/internal/guesttune"
 	"github.com/GomerPiles/bivouac/internal/vzrecipe"
 
@@ -608,7 +609,7 @@ func (c *Config) Validate() error {
 			if !h.Experimental {
 				errs = append(errs, fmt.Errorf("provider %q: hcs requires experimental = true until live validation is complete", name))
 			}
-			if !nameRE.MatchString(h.Image) || !nameRE.MatchString(h.GuestName) || len(h.GuestName) > 15 || !nameRE.MatchString(h.GuestUser) {
+			if !nameRE.MatchString(h.Image) || !nameRE.MatchString(h.GuestName) || len(h.GuestName) > 15 || !guestagent.ValidWindowsUser(h.GuestUser) {
 				errs = append(errs, fmt.Errorf("provider %q: hcs needs a VM host image name and the image's guest name (at most 15 characters) and user", name))
 			}
 			if h.CPU < 1 || h.CPU > 64 || h.MemoryGB < 1 || h.MemoryGB > 256 {

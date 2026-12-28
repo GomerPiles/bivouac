@@ -113,17 +113,6 @@ func within(root, path string) bool {
 	p := strings.ToLower(path)
 	return p == r || strings.HasPrefix(p, r+`\`)
 }
-func safeUser(s string) bool {
-	if len(s) < 1 || len(s) > 20 {
-		return false
-	}
-	for _, r := range s {
-		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' && r != '-' {
-			return false
-		}
-	}
-	return true
-}
 func (c Config) Validate() error {
 	// Configured paths are Windows paths whatever the build's OS, so split
 	// on backslashes rather than with filepath.
@@ -131,7 +120,7 @@ func (c Config) Validate() error {
 	if !localPath(c.ISO) || !strings.HasSuffix(strings.ToLower(c.ISO), ".iso") || !pin(c.ISOSHA256) || !localPath(c.ImageRoot) || len(strings.TrimRight(c.ImageRoot, `\`)) < 4 || within(c.ImageRoot, c.ISO) || within(sourceDir, c.ImageRoot) {
 		return errors.New("ISO and image root must be disjoint local absolute paths with an ISO SHA-256")
 	}
-	if !safeUser(c.GuestUser) || !mediaIdentifier(c.EditionID, 64) || c.ImageIndex > 128 || c.DiskGB < 64 || c.DiskGB > 256 {
+	if !guestagent.ValidWindowsUser(c.GuestUser) || !mediaIdentifier(c.EditionID, 64) || c.ImageIndex > 128 || c.DiskGB < 64 || c.DiskGB > 256 {
 		return errors.New("invalid user, edition, image index or disk size (64-256 GiB)")
 	}
 	if c.Defender != defenderExclusions && c.Defender != defenderTamper {

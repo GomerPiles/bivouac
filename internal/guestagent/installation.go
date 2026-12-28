@@ -3,6 +3,20 @@ package guestagent
 const WindowsTaskName = "bivouac-guest-agent"
 const WindowsRunnerTaskName = "bivouac-guest-runner"
 
+// ValidWindowsUser restricts local image accounts to the manager's identifiers
+// and the image factory's 20-character limit.
+func ValidWindowsUser(s string) bool {
+	if len(s) < 1 || len(s) > 20 || s[0] == '-' {
+		return false
+	}
+	for _, r := range s {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+			return false
+		}
+	}
+	return true
+}
+
 // TaskFacts contains only public predicates, never account identifiers or XML.
 type TaskFacts struct {
 	TaskSystem   bool   `json:"task_system"`
