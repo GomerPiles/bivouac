@@ -33,6 +33,6 @@ func TestDarwinSampler(t *testing.T) {
 	if sample.IdleKnown && sample.Idle < 0 {
 		t.Fatalf("negative idle duration: %v", sample.Idle)
 	}
-	t.Logf("darwin presence sample: locked=%v idle_known=%v idle=%v busy=%v reason=%q",
-		sample.Locked, sample.IdleKnown, sample.Idle, sample.Busy, sample.BusyReason)
+	t.Logf("darwin presence sample: locked=%v(%v) idle=%v(%v) busy=%v(%v) reason=%q errs=%v",
+		sample.Locked, sample.LockedKnown, sample.Idle, sample.IdleKnown, sample.Busy, sample.BusyKnown, sample.BusyReason, sample.ProbeErrors)
 }

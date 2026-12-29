@@ -104,8 +104,8 @@ func (s *darwinSampler) Close() error {
 	return errors.Join(errs...)
 }
 
-// Sample reads the current macOS session lock state, HID idle duration, and
-// display-sleep power assertions.
+// Sample reads the current macOS session lock state, console ownership, HID
+// idle duration, and display-sleep power assertions.
 func (s *darwinSampler) Sample(ctx context.Context) (Sample, error) {
 	if err := ctx.Err(); err != nil {
 		return Sample{}, err
@@ -116,17 +116,38 @@ func (s *darwinSampler) Sample(ctx context.Context) (Sample, error) {
 	}
 	defer s.cfRelease(sessionDict)
 
+	// Fast User Switching: when another user owns the physical console, this
+	// session's input/lock readings do not describe who is using the Mac.
+	if onConsole, present := s.dictBoolOrNonZero(sessionDict, "kCGSSessionOnConsoleKey"); present && !onConsole {
+		return Sample{
+			LockedKnown: true,
+			Locked:      false,
+			BusyKnown:   true,
+			Busy:        true,
+			BusyReason:  "session not on console",
+		}, nil
+	}
+
 	var out Sample
-	out.Locked = s.dictBoolOrNonZero(sessionDict, "CGSSessionScreenIsLocked")
+	out.Locked, _ = s.dictBoolOrNonZero(sessionDict, "CGSSessionScreenIsLocked")
+	out.LockedKnown = true
 
 	if secs := s.secondsSinceLastEvent(cgEventSourceCombinedSession, cgAnyInputEventType); !math.IsNaN(secs) && !math.IsInf(secs, 0) && secs >= 0 {
 		out.Idle = time.Duration(secs * float64(time.Second))
 		out.IdleKnown = true
+	} else {
+		out.ProbeErrors = append(out.ProbeErrors, "HID idle time unavailable")
 	}
 
-	if !out.Locked && s.hasDisplaySleepAssertion() {
-		out.Busy = true
-		out.BusyReason = "display sleep prevented"
+	busy, err := s.hasDisplaySleepAssertion()
+	if err != nil {
+		out.ProbeErrors = append(out.ProbeErrors, err.Error())
+	} else {
+		out.BusyKnown = true
+		if !out.Locked && busy {
+			out.Busy = true
+			out.BusyReason = "display sleep prevented"
+		}
 	}
 	return out, nil
 }
@@ -140,26 +161,29 @@ func (s *darwinSampler) dictValue(dict uintptr, key string) uintptr {
 	return s.cfDictGetValue(dict, cfKey)
 }
 
-func (s *darwinSampler) dictBoolOrNonZero(dict uintptr, key string) bool {
+func (s *darwinSampler) dictBoolOrNonZero(dict uintptr, key string) (value, present bool) {
 	val := s.dictValue(dict, key)
 	if val == 0 {
-		return false
+		return false, false
 	}
 	switch s.cfGetTypeID(val) {
 	case s.cfBooleanTypeID():
-		return s.cfBooleanValue(val) != 0
+		return s.cfBooleanValue(val) != 0, true
 	case s.cfNumberTypeID():
 		var n int64
-		return s.cfNumberGetValue(val, cfNumberSInt64Type, &n) != 0 && n != 0
+		if s.cfNumberGetValue(val, cfNumberSInt64Type, &n) != 0 {
+			return n != 0, true
+		}
+		return false, false
 	default:
-		return false
+		return false, false
 	}
 }
 
-func (s *darwinSampler) hasDisplaySleepAssertion() bool {
+func (s *darwinSampler) hasDisplaySleepAssertion() (bool, error) {
 	var assertions uintptr
-	if s.copyAssertionsStatus(&assertions) != 0 || assertions == 0 {
-		return false
+	if rc := s.copyAssertionsStatus(&assertions); rc != 0 || assertions == 0 {
+		return false, errors.New("IOPMCopyAssertionsStatus failed")
 	}
 	defer s.cfRelease(assertions)
 	for _, key := range []string{"PreventUserIdleDisplaySleep", "NoDisplaySleepAssertion"} {
@@ -169,8 +193,8 @@ func (s *darwinSampler) hasDisplaySleepAssertion() bool {
 		}
 		var level int64
 		if s.cfNumberGetValue(val, cfNumberSInt64Type, &level) != 0 && level > 0 {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }

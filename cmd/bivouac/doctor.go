@@ -348,12 +348,40 @@ func doctorPresence(ctx context.Context, cfg config.Presence, add func(string, s
 		add("FAIL", "presence", err.Error())
 		return
 	}
+	policy := presence.Policy{
+		IdleAfter:    cfg.IdleAfter.Duration,
+		ResumeOnLock: cfg.ResumeOnLock,
+		LockGrace:    cfg.LockGrace.Duration,
+	}
+	locked := "unknown"
+	if sample.LockedKnown {
+		locked = fmt.Sprintf("%v", sample.Locked)
+	}
 	idle := "unknown"
 	if sample.IdleKnown {
 		idle = sample.Idle.Round(time.Second).String()
 	}
-	detail := fmt.Sprintf("locked=%v, idle=%s, busy=%v; on_active=%s, idle_after=%s, resume_on_lock=%v, lock_grace=%s",
-		sample.Locked, idle, sample.Busy, cfg.OnActive, cfg.IdleAfter, cfg.ResumeOnLock, cfg.LockGrace)
+	busy := "unknown"
+	if sample.BusyKnown {
+		busy = fmt.Sprintf("%v", sample.Busy)
+		if sample.Busy && sample.BusyReason != "" {
+			busy += " (" + sample.BusyReason + ")"
+		}
+	}
+	detail := fmt.Sprintf("locked=%s, idle=%s, busy=%s; on_active=%s, idle_after=%s, resume_on_lock=%v, lock_grace=%s",
+		locked, idle, busy, cfg.OnActive, cfg.IdleAfter, cfg.ResumeOnLock, cfg.LockGrace)
+	if missing := policy.MissingSignals(sample); len(missing) > 0 {
+		msg := fmt.Sprintf("missing required signal(s): %s (%s)", strings.Join(missing, ", "), detail)
+		if len(sample.ProbeErrors) > 0 {
+			msg += "; errors: " + strings.Join(sample.ProbeErrors, "; ")
+		}
+		add("FAIL", "presence", msg)
+		return
+	}
+	if len(sample.ProbeErrors) > 0 {
+		add("WARN", "presence", fmt.Sprintf("%s; degraded optional probe(s): %s", detail, strings.Join(sample.ProbeErrors, "; ")))
+		return
+	}
 	add("PASS", "presence", detail)
 }
 

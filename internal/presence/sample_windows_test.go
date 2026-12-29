@@ -19,6 +19,18 @@ func TestIdleDurationRollover(t *testing.T) {
 	}
 }
 
+func TestClassifyConsoleOwnership(t *testing.T) {
+	if owns, reason := classifyConsoleOwnership(1, 1); !owns || reason != "" {
+		t.Fatalf("matching session: got owns=%v reason=%q", owns, reason)
+	}
+	if owns, reason := classifyConsoleOwnership(1, 2); owns || reason != "another console session active" {
+		t.Fatalf("fast user switch: got owns=%v reason=%q", owns, reason)
+	}
+	if owns, reason := classifyConsoleOwnership(1, wtsNoActiveConsole); owns || reason != "no active console session" {
+		t.Fatalf("no active console: got owns=%v reason=%q", owns, reason)
+	}
+}
+
 func TestParseWTSInfoEx(t *testing.T) {
 	build := func(level, state, flags uint32) []byte {
 		buf := make([]byte, wtsInfoExHeaderSize)
@@ -40,8 +52,9 @@ func TestParseWTSInfoEx(t *testing.T) {
 	if locked, known, err := parseWTSInfoEx(build(1, 0, uint32(wtsSessionStateUnlock))); err != nil || !known || locked {
 		t.Fatalf("unlocked: got locked=%v known=%v err=%v", locked, known, err)
 	}
-	if locked, known, err := parseWTSInfoEx(build(1, uint32(wtsDisconnected), uint32(wtsSessionStateUnlock))); err != nil || !known || !locked {
-		t.Fatalf("disconnected: got locked=%v known=%v err=%v", locked, known, err)
+	// A disconnected session must NOT be reported as locked (Fast User Switching).
+	if locked, known, err := parseWTSInfoEx(build(1, uint32(wtsDisconnected), uint32(wtsSessionStateLock))); err == nil || known || locked {
+		t.Fatalf("disconnected must error and not report locked: got locked=%v known=%v err=%v", locked, known, err)
 	}
 	if locked, known, err := parseWTSInfoEx(build(1, 0, 0xFFFFFFFF)); err != nil || known || locked {
 		t.Fatalf("unknown: got locked=%v known=%v err=%v", locked, known, err)
@@ -49,8 +62,9 @@ func TestParseWTSInfoEx(t *testing.T) {
 }
 
 func TestClassifyNotificationState(t *testing.T) {
-	if lf, busy, _ := classifyNotificationState(qunsNotPresent); !lf || busy {
-		t.Fatalf("QUNS_NOT_PRESENT: got lockedFallback=%v busy=%v", lf, busy)
+	// QUNS_NOT_PRESENT (1) fires for screensavers too; must not report busy or locked.
+	if busy, reason := classifyNotificationState(1); busy || reason != "" {
+		t.Fatalf("QUNS_NOT_PRESENT: got busy=%v reason=%q", busy, reason)
 	}
 	for _, tc := range []struct {
 		state  uint32
@@ -60,13 +74,13 @@ func TestClassifyNotificationState(t *testing.T) {
 		{qunsRunningD3DFullScrn, "fullscreen D3D app"},
 		{qunsPresentationMode, "presentation mode"},
 	} {
-		lf, busy, reason := classifyNotificationState(tc.state)
-		if lf || !busy || reason != tc.reason {
-			t.Fatalf("state %d: got lockedFallback=%v busy=%v reason=%q", tc.state, lf, busy, reason)
+		busy, reason := classifyNotificationState(tc.state)
+		if !busy || reason != tc.reason {
+			t.Fatalf("state %d: got busy=%v reason=%q", tc.state, busy, reason)
 		}
 	}
-	if lf, busy, reason := classifyNotificationState(5); lf || busy || reason != "" {
-		t.Fatalf("QUNS_ACCEPTS_NOTIFICATIONS: got lockedFallback=%v busy=%v reason=%q", lf, busy, reason)
+	if busy, reason := classifyNotificationState(5); busy || reason != "" {
+		t.Fatalf("QUNS_ACCEPTS_NOTIFICATIONS: got busy=%v reason=%q", busy, reason)
 	}
 }
 
@@ -83,6 +97,6 @@ func TestWindowsSamplerSmoke(t *testing.T) {
 	if sample.IdleKnown && sample.Idle < 0 {
 		t.Fatalf("negative idle duration: %v", sample.Idle)
 	}
-	t.Logf("windows presence sample: locked=%v idle_known=%v idle=%v busy=%v reason=%q",
-		sample.Locked, sample.IdleKnown, sample.Idle, sample.Busy, sample.BusyReason)
+	t.Logf("windows presence sample: locked=%v(%v) idle=%v(%v) busy=%v(%v) reason=%q errs=%v",
+		sample.Locked, sample.LockedKnown, sample.Idle, sample.IdleKnown, sample.Busy, sample.BusyKnown, sample.BusyReason, sample.ProbeErrors)
 }
