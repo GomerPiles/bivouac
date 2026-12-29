@@ -125,9 +125,9 @@ func (e env) imageStatus(args []string, out io.Writer) error {
 		case "winsandbox":
 			_, _ = fmt.Fprintf(out, "%s (winsandbox): tracks host Windows Sandbox OS automatically\n", name)
 		case "hcs":
-			_, _ = fmt.Fprintf(out, "%s (hcs): image %q (manual elevated rebuild via `bivouac image build --config FILE`)\n", name, p.HCS.Image)
+			_, _ = fmt.Fprintf(out, "%s (hcs): image %q (config only; image files, age, and drift are not checked on Windows; see docs/operations.md)\n", name, p.HCS.Image)
 		case "crosvm":
-			_, _ = fmt.Fprintf(out, "%s (crosvm): baseline %q (rebuild via `bivouac crosvm build-image`)\n", name, p.Crosvm.BaselineName)
+			_, _ = fmt.Fprintf(out, "%s (crosvm): baseline %q (config only; image files, age, and drift are not checked on Windows; see docs/crosvm.md)\n", name, p.Crosvm.BaselineName)
 		case "vz":
 			e.printVZImageStatus(out, name, p, now)
 		}
@@ -211,9 +211,9 @@ func (e env) imageRefresh(ctx context.Context, args []string, out io.Writer) err
 		_, err := fmt.Fprintln(out, "Windows Sandbox tracks the host Windows OS automatically; no image refresh needed.")
 		return err
 	case "hcs":
-		return errors.New("HCS images require an elevated rebuild: run `bivouac image build --config FILE` in an administrator shell and update vmhost.json")
+		return errors.New(`HCS image refresh is manual and elevated; follow "Direct HCS image factory" and "Coordinated HCS cutover and rollback" in docs/operations.md`)
 	case "crosvm":
-		return errors.New("crosvm images are refreshed via `bivouac crosvm build-image` followed by `bivouac crosvm validate --require-prepared`")
+		return errors.New(`crosvm image refresh is manual; follow "Prepared images" in docs/crosvm.md`)
 	case "vz":
 		f := imageBuildFlags{provider: name, live: true}
 		switch p.ImageOS() {

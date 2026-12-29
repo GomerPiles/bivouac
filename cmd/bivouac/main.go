@@ -52,9 +52,9 @@ Setup:
   secret check        report whether an item exists   (also: secret delete)
   image build         build or refresh a provider's CI-tuned baseline (vz: Linux
                       builds, macOS prepares an imported baseline; --config: HCS)
-  image status        show baseline age, staleness, auto-refresh and rollback state
-  image refresh       blue/green refresh of a baseline without stopping the daemon
-  image rollback      atomically restore the previous baseline generation (offline)
+  image status        show baseline age, staleness, auto-refresh and rollback state (vz; config summary on Windows)
+  image refresh       blue/green refresh of a vz baseline without stopping the daemon
+  image rollback      atomically restore the previous vz baseline generation (offline)
   image inspect       show a baseline's provenance and profile (--config: HCS)
   image cleanup       recover interrupted image builds (--config --build ID: HCS)
   vz import           copy a Tart-format VM into the VM store as a baseline

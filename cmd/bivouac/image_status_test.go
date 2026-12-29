@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,5 +133,98 @@ func TestLinuxRefreshPreservesDiskSize(t *testing.T) {
 	}
 	if got := linuxRefreshDiskGB(vms, "linux-32"); got != 32 {
 		t.Fatalf("expected preserved disk size 32 GiB, got %d", got)
+	}
+}
+
+func TestImageStatusAndRefreshForWindowsProviders(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	sha := strings.Repeat("a", 64)
+	tomlCfg := `
+[cache]
+enabled = false
+
+[github]
+url = "https://github.com/example-org"
+app_client_id = "Iv1.test"
+app_installation_id = 1
+private_key_secret = "key"
+
+[providers.sb]
+type = "winsandbox"
+scaleset = "bivouac-sb"
+[providers.sb.winsandbox]
+experimental = true
+trusted = true
+runner_archive = 'C:\Bivouac\runner.zip'
+runner_sha256 = "` + sha + `"
+memory_gb = 4
+
+[providers.win]
+type = "hcs"
+scaleset = "bivouac-win"
+[providers.win.hcs]
+experimental = true
+image = "win11-base"
+guest_name = "runner1"
+guest_user = "runner"
+cpu = 4
+memory_gb = 8
+runner_dir = 'C:\actions-runner'
+
+[providers.gpu]
+type = "crosvm"
+scaleset = "bivouac-gpu"
+[providers.gpu.crosvm]
+experimental = true
+root = 'C:\Bivouac\crosvm'
+binary = 'C:\Bivouac\crosvm\crosvm.exe'
+binary_sha256 = "` + sha + `"
+gfxstream_sha256 = "` + sha + `"
+qemu_img = 'C:\Bivouac\crosvm\qemu-img.exe'
+baseline_name = "ubuntu-gpu"
+baseline = 'C:\Bivouac\crosvm\ubuntu.qcow2'
+kernel = 'C:\Bivouac\crosvm\vmlinux'
+kernel_sha256 = "` + sha + `"
+initrd = 'C:\Bivouac\crosvm\initrd.img'
+initrd_sha256 = "` + sha + `"
+helper = 'C:\Bivouac\crosvm\bivouac-linux-amd64'
+user = "runner"
+cpu = 4
+memory_gb = 8
+`
+	if err := os.WriteFile(cfgPath, []byte(tomlCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := env{layout: paths.Layout{Config: cfgPath, State: dir, VMs: dir}}
+
+	var statusOut bytes.Buffer
+	if err := e.imageStatus(nil, &statusOut); err != nil {
+		t.Fatalf("imageStatus: %v", err)
+	}
+	got := statusOut.String()
+	for _, want := range []string{
+		"sb (winsandbox): tracks host Windows Sandbox OS automatically",
+		`win (hcs): image "win11-base" (config only; image files, age, and drift are not checked on Windows`,
+		`gpu (crosvm): baseline "ubuntu-gpu" (config only; image files, age, and drift are not checked on Windows`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("imageStatus missing %q in:\n%s", want, got)
+		}
+	}
+
+	var sbOut bytes.Buffer
+	if err := e.imageRefresh(context.Background(), []string{"--provider", "sb"}, &sbOut); err != nil {
+		t.Fatalf("winsandbox imageRefresh: %v", err)
+	}
+	if !strings.Contains(sbOut.String(), "no image refresh needed") {
+		t.Fatalf("unexpected winsandbox refresh output: %q", sbOut.String())
+	}
+
+	if err := e.imageRefresh(context.Background(), []string{"--provider", "win"}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "Direct HCS image factory") {
+		t.Fatalf("unexpected hcs imageRefresh error: %v", err)
+	}
+	if err := e.imageRefresh(context.Background(), []string{"--provider", "gpu"}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "Prepared images") {
+		t.Fatalf("unexpected crosvm imageRefresh error: %v", err)
 	}
 }
