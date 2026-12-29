@@ -33,6 +33,7 @@ internal/hvsock      cancellable, deadline-aware Hyper-V socket dialer
 internal/vmhost      privileged VM host core: HCS guests, differencing disks, ownership journal
 internal/winrunner   Windows guest runner adapter (`guest windows`), fixed Go modes
 internal/perf        bounded numeric host/guest performance sampling
+internal/presence    opt-in interactive host-use detection (macOS CoreGraphics/IOKit; Windows Win32/WTS/Shell)
 internal/cache       bounded objects, authenticated download service, guest client
 internal/redact      credential redaction applied at every sink
 internal/install     optional launchd LaunchAgent (macOS) / limited per-user login task (Windows)
@@ -66,6 +67,20 @@ write it and nudge the daemon.
 
 The session stays open in drain and stop to preserve pending assignments
 and receive job-completion messages.
+
+- **Optional host-presence auto-pause (`[presence]`).** Disabled by default.
+  When enabled and the durable operator mode is `on`, the manager runs at most
+  one asynchronous host-use probe at a time (macOS: CoreGraphics console
+  ownership, session lock, and HID idle + IOKit display-sleep assertions via
+  purego; Windows: `WTSGetActiveConsoleSessionId`, `GetLastInputInfo`,
+  `WTSQuerySessionInformationW`, and `SHQueryUserNotificationState`). Positive
+  interactive use (or another user owning the console) applies `on_active`
+  (`drain` or `stop`); initialization, `lock_grace`, and sustained probe
+  failures hold new admissions (`pending` → `drain`) without cancelling adopted
+  jobs. Admission resumes when locked (after `lock_grace`, if `resume_on_lock`)
+  or idle for `idle_after` with a known non-busy state. Explicit manual
+  `drain`, `stop`, and `off` never block on sampling and always take
+  precedence. See `internal/presence`.
 
 The daemon and `vz cleanup` take the same exclusive state-directory lock.
 

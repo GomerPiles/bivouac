@@ -23,6 +23,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/github"
 	"github.com/GomerPiles/bivouac/internal/hostinfo"
 	"github.com/GomerPiles/bivouac/internal/perf"
+	"github.com/GomerPiles/bivouac/internal/presence"
 	"github.com/GomerPiles/bivouac/internal/provider"
 	"github.com/GomerPiles/bivouac/internal/runner"
 	"github.com/GomerPiles/bivouac/internal/state"
@@ -40,6 +41,7 @@ type Options struct {
 	GitHub       github.ScaleSets
 	JIT          github.JITRunners
 	Host         hostinfo.Info
+	Presence     presence.Sampler
 	Log          *slog.Logger
 	// LogDir receives per-instance launch logs; DiagDir the diagnostics.
 	LogDir  string
@@ -77,30 +79,48 @@ type Options struct {
 	// Capabilities.OperationTimeout is longer gets that bound for Status,
 	// Stop and Delete.
 	ProviderTimeout time.Duration
+	// PresenceTimeout bounds each host-presence probe before it counts as a
+	// timeout error without spawning another worker. Default 5s.
+	PresenceTimeout time.Duration
+	// PresenceErrorGrace overrides presence.DefaultErrorGrace for tests.
+	PresenceErrorGrace time.Duration
 	// NoSweep disables the sweep runner started after a session opens or a
 	// label-matched job is detected. Tests use it.
 	NoSweep bool
+}
+
+type presenceProbeResult struct {
+	sample presence.Sample
+	err    error
 }
 
 // Manager runs the daemon.
 type Manager struct {
 	o Options
 
-	admissionMu  sync.Mutex // capacity check and durable reservation across pollers
-	mu           sync.Mutex
-	root         context.Context // Run's context; instance lifecycles hang off it, not off a poller
-	accepting    atomic.Bool     // mode is on: capacity may be offered and guests launched
-	runs         map[string]*run // active instance goroutines by instance ID
-	pollers      map[string]*poller
-	events       chan struct{}
-	phase        string
-	wg           sync.WaitGroup
-	launchRetry  map[string]time.Time    // guarded by mu; after a failed instance, when launches may retry without a fresh demand signal
-	runtimes     map[string]runtimeState // guarded by mu; separate from pool retries
-	previousMode control.Mode            // guarded by mu; last mode observed by the loop
-	nextProbe    time.Time               // owned by the control loop
-	lastCapacity map[string]int          // last published slots, owned by the control loop
-	admissions   map[string]admission    // guarded by mu; last verdict of each provider.Admitter
+	admissionMu        sync.Mutex // capacity check and durable reservation across pollers
+	mu                 sync.Mutex
+	root               context.Context // Run's context; instance lifecycles hang off it, not off a poller
+	accepting          atomic.Bool     // mode is on: capacity may be offered and guests launched
+	runs               map[string]*run // active instance goroutines by instance ID
+	pollers            map[string]*poller
+	events             chan struct{}
+	phase              string
+	wg                 sync.WaitGroup
+	launchRetry        map[string]time.Time     // guarded by mu; after a failed instance, when launches may retry without a fresh demand signal
+	runtimes           map[string]runtimeState  // guarded by mu; separate from pool retries
+	previousMode       control.Mode             // guarded by mu; last mode observed by the loop
+	nextProbe          time.Time                // owned by the control loop
+	lastCapacity       map[string]int           // last published slots, owned by the control loop
+	admissions         map[string]admission     // guarded by mu; last verdict of each provider.Admitter
+	presence           *presence.Tracker        // owned by the control loop when cfg.Presence.Enabled
+	presenceCh         chan presenceProbeResult // cap 1; single in-flight probe delivers here
+	presenceInFlight   bool                     // owned by the control loop
+	presenceStarted    time.Time                // owned by the control loop
+	presenceLastSample time.Time                // owned by the control loop
+	presenceEval       presence.Evaluation      // owned by the control loop
+	presenceHasEval    bool                     // owned by the control loop
+	presenceStatus     *control.PresenceStatus  // guarded by mu
 }
 
 type admission struct {
@@ -177,7 +197,24 @@ func New(o Options) (*Manager, error) {
 	if o.ProviderTimeout == 0 {
 		o.ProviderTimeout = 2 * time.Minute
 	}
-	return &Manager{o: o, runs: map[string]*run{}, pollers: map[string]*poller{}, events: make(chan struct{}, 1), launchRetry: map[string]time.Time{}, runtimes: map[string]runtimeState{}, admissions: map[string]admission{}}, nil
+	if o.PresenceTimeout == 0 {
+		o.PresenceTimeout = 5 * time.Second
+	}
+	var tracker *presence.Tracker
+	var presenceCh chan presenceProbeResult
+	if o.Config.Presence.Enabled {
+		if o.Presence == nil {
+			return nil, errors.New("manager: presence sampler required when presence is enabled")
+		}
+		tracker = presence.NewTracker(presence.Policy{
+			IdleAfter:    o.Config.Presence.IdleAfter.Duration,
+			ResumeOnLock: o.Config.Presence.ResumeOnLock,
+			LockGrace:    o.Config.Presence.LockGrace.Duration,
+			ErrorGrace:   o.PresenceErrorGrace,
+		})
+		presenceCh = make(chan presenceProbeResult, 1)
+	}
+	return &Manager{o: o, runs: map[string]*run{}, pollers: map[string]*poller{}, events: make(chan struct{}, 1), launchRetry: map[string]time.Time{}, runtimes: map[string]runtimeState{}, admissions: map[string]admission{}, presence: tracker, presenceCh: presenceCh}, nil
 }
 
 // Run executes the control loop until ctx is cancelled or the mode is off and
@@ -192,7 +229,7 @@ func (m *Manager) Run(ctx context.Context) error {
 	m.mu.Lock()
 	m.previousMode = mode
 	m.mu.Unlock()
-	m.accepting.Store(err == nil && mode == control.ModeOn)
+	m.accepting.Store(err == nil && mode == control.ModeOn && m.presence == nil)
 	if err := m.activateStartup(runCtx, mode); err != nil {
 		return err
 	}
@@ -264,15 +301,112 @@ func (m *Manager) Run(ctx context.Context) error {
 	}
 }
 
-// apply moves the daemon toward the mode. It reports whether the daemon
-// should exit.
+// evaluatePresence drives at most one asynchronous host-presence probe so a
+// stalled OS query can never block manual drain/stop/off or accumulate workers.
+// The probe goroutine is intentionally unjoined on shutdown; presenceCh is
+// buffered (cap 1) so a late completion never blocks or leaks on send.
+func (m *Manager) evaluatePresence(ctx context.Context, mode control.Mode) (effective control.Mode, paused bool) {
+	if m.presence == nil {
+		return mode, false
+	}
+	if mode == control.ModeOff {
+		return control.ModeOff, false
+	}
+
+	now := time.Now()
+	var ev presence.Evaluation
+	gotResult := false
+	select {
+	case res := <-m.presenceCh:
+		m.presenceInFlight = false
+		m.presenceLastSample = now
+		ev = m.presence.Evaluate(now, res.sample, res.err)
+		gotResult = true
+	default:
+	}
+
+	if !gotResult && m.presenceInFlight && now.Sub(m.presenceStarted) >= m.o.PresenceTimeout {
+		ev = m.presence.Evaluate(now, presence.Sample{}, context.DeadlineExceeded)
+		gotResult = true
+	}
+
+	if !m.presenceInFlight && (!m.presenceHasEval || now.Sub(m.presenceLastSample) >= m.o.Tick) {
+		m.presenceInFlight = true
+		m.presenceStarted = now
+		timeout := m.o.PresenceTimeout
+		go func() {
+			pctx, cancel := context.WithTimeout(ctx, timeout)
+			sample, err := m.o.Presence.Sample(pctx)
+			cancel()
+			m.presenceCh <- presenceProbeResult{sample: sample, err: err}
+			select {
+			case m.events <- struct{}{}:
+			default:
+			}
+		}()
+	}
+
+	switch {
+	case gotResult:
+		if ev.ErrorChanged {
+			if ev.Err != nil {
+				m.o.Log.Warn("presence check unavailable; pausing admission", "error", ev.Err)
+			} else {
+				m.o.Log.Info("presence check recovered")
+			}
+		}
+		if ev.Changed {
+			m.o.Log.Info("host presence", "state", ev.State, "reason", ev.Reason, "locked", ev.Sample.Locked, "busy", ev.Sample.Busy)
+		}
+		m.presenceEval = ev
+		m.presenceHasEval = true
+	case m.presenceHasEval:
+		ev = m.presenceEval
+	default:
+		ev = presence.Evaluation{State: presence.StatePending, Reason: "initializing"}
+	}
+
+	effective = mode
+	if mode == control.ModeOn {
+		switch ev.State {
+		case presence.StateActive:
+			paused = true
+			if m.o.Config.Presence.OnActive == config.PresenceStop {
+				effective = control.ModeStop
+			} else {
+				effective = control.ModeDrain
+			}
+		case presence.StatePending:
+			// Hold new admissions during initialization, lock grace, or
+			// sustained probe failure without treating it as user return, so
+			// on_active="stop" never cancels an adopted job.
+			paused = true
+			effective = control.ModeDrain
+		case presence.StateAway:
+			// Stay in ModeOn.
+		}
+	}
+	status := &control.PresenceStatus{State: string(ev.State), Reason: ev.Reason, Paused: paused}
+	m.mu.Lock()
+	m.presenceStatus = status
+	m.mu.Unlock()
+	return effective, paused
+}
+
+// apply moves the daemon toward the mode (applying host-presence auto-pause
+// when enabled). It reports whether the daemon should exit.
 func (m *Manager) apply(ctx context.Context, mode control.Mode) bool {
+	mode, presencePaused := m.evaluatePresence(ctx, mode)
 	// Keep the session open in drain and stop. Local execution capacity is
 	// zero in those modes; assigned jobs wait for on. Only off closes it.
 	m.observeMode(mode)
 	if on := mode == control.ModeOn; m.accepting.Swap(on) != on && on {
 		// Assignments kept queued through drain or stop may launch now.
 		m.wakePollers()
+	}
+	idlePhase := "idle"
+	if presencePaused {
+		idlePhase = "paused"
 	}
 	switch mode {
 	case control.ModeOn:
@@ -296,7 +430,7 @@ func (m *Manager) apply(ctx context.Context, mode control.Mode) bool {
 		if m.activeCount() > 0 {
 			m.setPhase("draining")
 		} else {
-			m.setPhase("idle")
+			m.setPhase(idlePhase)
 		}
 	case control.ModeStop:
 		if m.o.Config.GitHub.Demand == config.DemandScaleSet {
@@ -306,7 +440,7 @@ func (m *Manager) apply(ctx context.Context, mode control.Mode) bool {
 			m.setPhase("stopping")
 			m.cancelRuns(true)
 		} else {
-			m.setPhase("idle")
+			m.setPhase(idlePhase)
 		}
 	case control.ModeOff:
 		// Count only after the pollers have stopped: a poller can be inside
@@ -915,8 +1049,11 @@ func (m *Manager) lifecycle(ctx context.Context, r *run, adopted bool) {
 			teardown(reasonStopStartup)
 			return
 		}
-		if m.o.Config.GitHub.Demand == config.DemandJIT && !m.accepting.Load() {
-			teardown("idle pool paused")
+		if !m.accepting.Load() {
+			if inst.Sweep {
+				m.restoreSweep(inst.Provider)
+			}
+			teardown("admission paused")
 			return
 		}
 		var jit github.JITConfig
@@ -939,8 +1076,11 @@ func (m *Manager) lifecycle(ctx context.Context, r *run, adopted bool) {
 			teardown(reasonStopStartup)
 			return
 		}
-		if m.o.Config.GitHub.Demand == config.DemandJIT && !m.accepting.Load() {
-			teardown("idle pool paused")
+		if !m.accepting.Load() {
+			if inst.Sweep {
+				m.restoreSweep(inst.Provider)
+			}
+			teardown("admission paused")
 			return
 		}
 		if err := p.StartRunner(ctx, inst.Name, jit.Encoded); err != nil {
@@ -1120,11 +1260,14 @@ func (m *Manager) waitRunner(ctx context.Context, r *run, p provider.Provider, i
 					}
 				})
 			}
-			if m.o.Config.GitHub.Demand == config.DemandJIT && !m.accepting.Load() && cur.Job == nil && st.Job == nil {
+			if !m.accepting.Load() && cur.Job == nil && st.Job == nil && cur.RunnerID != 0 {
 				// Withdraw before stopping the guest. A busy-runner rejection
 				// protects a job accepted concurrently with drain/off.
 				if err := m.registry().RemoveRunner(ctx, cur.RunnerID); err == nil {
-					return "idle pool paused"
+					if cur.Sweep {
+						m.restoreSweep(cur.Provider)
+					}
+					return "admission paused"
 				}
 			}
 			if cur.Phase == state.PhaseRunning && cur.Job == nil {
@@ -1490,6 +1633,10 @@ func (m *Manager) writeStatus(ctx context.Context, mode control.Mode) {
 	}
 	s.LastErrors = errs
 	m.mu.Lock()
+	if m.presenceStatus != nil {
+		ps := *m.presenceStatus
+		s.Presence = &ps
+	}
 	for _, name := range names {
 		if e := m.runtimes[name].lastError; e.Message != "" {
 			s.LastErrors = append(s.LastErrors, e)
@@ -1527,6 +1674,20 @@ func Describe(s *control.Status, mode control.Mode, alive bool) string {
 		daemon = "not running (last snapshot " + s.UpdatedAt.Format(time.RFC3339) + ")"
 	}
 	fmt.Fprintf(&b, "mode: %s\ndaemon: %s\nphase: %s\n", mode, daemon, s.Phase)
+	if s.Presence != nil {
+		fmt.Fprintf(&b, "presence: %s", s.Presence.State)
+		if s.Presence.Reason != "" {
+			fmt.Fprintf(&b, " (%s)", s.Presence.Reason)
+		}
+		if s.Presence.Paused {
+			if s.Presence.State == string(presence.StateActive) {
+				b.WriteString(" - CI paused while host is in use")
+			} else {
+				b.WriteString(" - CI paused")
+			}
+		}
+		b.WriteString("\n")
+	}
 	fmt.Fprintf(&b, "guests: %d active of %d max", s.Budgets.Active, s.Budgets.MaxInstances)
 	if s.Budgets.Foreign > 0 {
 		fmt.Fprintf(&b, ", %d foreign running", s.Budgets.Foreign)

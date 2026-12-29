@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/GomerPiles/bivouac/internal/github"
@@ -24,6 +25,9 @@ type poller struct {
 	// every job stranded by a previously advertised zero capacity.
 	// Retained registration cleanup also gets one recovery sweep.
 	sweep bool
+	// resweep requests another sweep from outside the poller goroutine (for
+	// example when a booting/idle sweep is withdrawn on drain).
+	resweep atomic.Bool
 	// assigned are run IDs the scale set assigned to us and not yet started.
 	assigned     map[int64]bool
 	cleanupSwept map[string]bool
@@ -212,7 +216,21 @@ func (m *Manager) awaitPoll(ctx, pollCtx context.Context, sess github.Session, p
 // next poll result rather than retry in step with each failed teardown.
 // polled reports a poll result ready to supersede the saved count; it is
 // checked after the capacity check, which can block, and before each launch.
+func (m *Manager) restoreSweep(name string) {
+	if m.o.NoSweep {
+		return
+	}
+	m.mu.Lock()
+	if p := m.pollers[name]; p != nil {
+		p.resweep.Store(true)
+	}
+	m.mu.Unlock()
+}
+
 func (m *Manager) serveUnserved(ctx context.Context, p *poller, scaleSetID int, polled func() bool) {
+	if p.resweep.Swap(false) {
+		p.sweep = true
+	}
 	if ctx.Err() != nil || (p.unserved == 0 && !p.sweep) {
 		return
 	}
@@ -307,6 +325,9 @@ func (m *Manager) handleJobMessages(p *poller, msg *github.Message) {
 // converge acquires available jobs, starts guests for assigned jobs within
 // capacity, starts a pending sweep, and retires surplus idle runners.
 func (m *Manager) converge(ctx context.Context, sess github.Session, p *poller, scaleSetID int, stats *github.Statistics, msg *github.Message) {
+	if p.resweep.Swap(false) {
+		p.sweep = true
+	}
 	log := m.o.Log.With("provider", p.name)
 	if !m.o.NoSweep {
 		if p.cleanupSwept == nil {
