@@ -149,6 +149,11 @@ func (s Store) readTransaction() (*Transaction, error) {
 	return &tx, nil
 }
 
+// PendingTransaction returns the active crash-recovery transaction, if any.
+func (s Store) PendingTransaction() (*Transaction, error) {
+	return s.readTransaction()
+}
+
 // SaveCheck persists release check metadata atomically under the store lock
 // without touching backup.json or transaction.json.
 func (s Store) SaveCheck(chk CheckStatus) error {
@@ -299,7 +304,7 @@ func (s Store) SwapFiles(currentVersion, targetVersion, stagedDir, installDir st
 		if err != nil {
 			return BackupRecord{}, fmt.Errorf("inspect existing %s: %w", name, err)
 		}
-		if err := copyFileAtomic(src, filepath.Join(backupDir, name), 0o755); err != nil {
+		if err := copyFileAtomic(src, filepath.Join(backupDir, name)); err != nil {
 			return BackupRecord{}, fmt.Errorf("backup %s: %w", name, err)
 		}
 		rec.Files[name] = digest
@@ -380,7 +385,9 @@ func (s Store) SwapFiles(currentVersion, targetVersion, stagedDir, installDir st
 
 // Rollback restores previously backed-up binaries (or recovers an interrupted
 // transaction) after verifying every backup file's SHA-256. Newly added
-// companions recorded in Added are removed.
+// companions recorded in Added are removed. A transaction journal is written
+// before the first mutation so a mid-rollback failure stays pending and
+// blocks daemon startup until rollback completes.
 func (s Store) Rollback() (BackupRecord, error) {
 	lock, err := s.acquireLock()
 	if err != nil {
@@ -391,6 +398,17 @@ func (s Store) Rollback() (BackupRecord, error) {
 	rec, fromTx, err := s.loadVerifiedRollbackLocked()
 	if err != nil {
 		return BackupRecord{}, err
+	}
+	if !fromTx {
+		tx := Transaction{
+			Operation:     "rollback",
+			TargetVersion: rec.Version,
+			Backup:        rec,
+			StartedAt:     time.Now().UTC(),
+		}
+		if err := s.writeTransactionLocked(tx); err != nil {
+			return BackupRecord{}, fmt.Errorf("journal rollback transaction: %w", err)
+		}
 	}
 	backupDir := s.backupDir(rec.ID)
 
@@ -421,8 +439,9 @@ func (s Store) Rollback() (BackupRecord, error) {
 	for _, p := range prevTemp {
 		_ = os.Remove(p)
 	}
-	if fromTx {
-		_ = os.Remove(s.transactionPath())
+	_ = os.Remove(s.transactionPath())
+	committed, _ := s.readBackup()
+	if committed == nil || committed.ID != rec.ID {
 		_ = os.RemoveAll(backupDir)
 	}
 	return rec, nil
@@ -432,7 +451,7 @@ func validBackupID(id string) bool {
 	return len(id) == 16 && strings.Trim(id, "0123456789abcdef") == ""
 }
 
-func copyFileAtomic(src, dst string, mode os.FileMode) error {
+func copyFileAtomic(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -451,7 +470,7 @@ func copyFileAtomic(src, dst string, mode os.FileMode) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Chmod(tmp, mode); err != nil {
+	if err := os.Chmod(tmp, 0o755); err != nil { // #nosec G302 -- Installed host and companion binaries must be executable.
 		_ = os.Remove(tmp)
 		return err
 	}
@@ -471,7 +490,7 @@ func (s Store) replaceFile(src, dst string) (string, error) {
 	}
 	suffix := hex.EncodeToString(token[:])
 	staged := filepath.Join(dir, ".bivouac-next-"+suffix)
-	if err := copyFileAtomic(src, staged, 0o755); err != nil {
+	if err := copyFileAtomic(src, staged); err != nil {
 		return "", err
 	}
 	return s.installStaged(staged, dst, suffix)

@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -140,10 +141,113 @@ func TestUpdateRejectsInvalidConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := env{layout: paths.Layout{State: dir, Config: badCfg}, files: control.Files{Dir: dir}}
-	if _, err := e.buildHostEnv(); err == nil {
+	if _, err := e.buildHostEnv(""); err == nil {
 		t.Fatal("buildHostEnv silently ignored corrupt config.toml")
 	}
 	if _, err := e.updateSource(); err == nil {
 		t.Fatal("updateSource silently ignored corrupt config.toml")
+	}
+}
+
+func TestWithStoppedDaemonDoesNotRestartFailedUnrestoredSwap(t *testing.T) {
+	t.Setenv("BIVOUAC_HOME", t.TempDir())
+	layout, err := paths.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := layout.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	e := env{
+		layout: layout,
+		files:  control.Files{Dir: layout.State},
+		wake:   func() (bool, error) { return true, nil },
+	}
+	if err := e.files.WriteMode(control.ModeOn); err != nil {
+		t.Fatal(err)
+	}
+	release := fakeManager(t, e, 10)
+	launched := 0
+	prepare := func(context.Context) (backgroundLaunch, error) {
+		return func(context.Context) error {
+			launched++
+			return nil
+		}, nil
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- e.withStoppedDaemon(ctx, true, prepare, func() (bool, error) {
+			return false, errors.New("partial rollback failure")
+		})
+	}()
+	waitLifecycleMode(t, ctx, e, control.ModeOff, done)
+	if err := e.files.WriteStatus(&control.Status{PID: 10, Mode: control.ModeOff, Phase: "exiting"}); err != nil {
+		t.Fatal(err)
+	}
+	release()
+
+	err = <-done
+	if err == nil || !strings.Contains(err.Error(), "partial rollback failure") {
+		t.Fatalf("expected partial rollback failure, got %v", err)
+	}
+	if launched != 0 {
+		t.Fatalf("daemon was restarted despite restoreDaemon=false on error (launched=%d)", launched)
+	}
+	if mode, err := e.files.ReadMode(); err != nil || mode != control.ModeOff {
+		t.Fatalf("expected mode to stay off after failed swap, got %q err=%v", mode, err)
+	}
+}
+
+func TestManageStartRefusesPendingUpdateRecovery(t *testing.T) {
+	stateDir := t.TempDir()
+	txDir := filepath.Join(stateDir, "selfupdate")
+	if err := os.MkdirAll(txDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	txData, _ := json.Marshal(selfupdate.Transaction{
+		Operation:     "rollback",
+		TargetVersion: "v0.1.0",
+		Backup:        selfupdate.BackupRecord{ID: "0123456789abcdef", InstallDir: stateDir},
+	})
+	if err := os.WriteFile(filepath.Join(txDir, "transaction.json"), txData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := env{
+		layout: paths.Layout{State: stateDir, Logs: stateDir},
+		files:  control.Files{Dir: stateDir},
+		wake:   func() (bool, error) { return true, nil },
+	}
+	err := e.manage(t.Context(), "start", false, func(context.Context) (backgroundLaunch, error) {
+		return nil, errors.New("should not prepare launch")
+	})
+	if err == nil || !strings.Contains(err.Error(), "pending recovery") {
+		t.Fatalf("expected pending recovery refusal, got %v", err)
+	}
+}
+
+func TestVerifyBinaryVersionOutput(t *testing.T) {
+	if err := verifyBinaryVersionOutput("bivouac v0.2.0\n", "v0.2.0"); err != nil {
+		t.Fatalf("valid version rejected: %v", err)
+	}
+	if err := verifyBinaryVersionOutput("bivouac 0.2.0\n", "v0.2.0"); err != nil {
+		t.Fatalf("valid untagged version rejected: %v", err)
+	}
+	if err := verifyBinaryVersionOutput("bivouac v0.1.0\n", "v0.2.0"); err == nil {
+		t.Fatal("mislabeled binary version was accepted")
+	}
+	if err := verifyBinaryVersionOutput("unexpected output\n", "v0.2.0"); err == nil {
+		t.Fatal("malformed version output was accepted")
+	}
+}
+
+func TestUsesBundledCrosvmHelper(t *testing.T) {
+	if !usesBundledCrosvmHelper(`C:\Program Files\Bivouac\bivouac-linux-amd64`, `C:\Program Files\Bivouac`) {
+		t.Fatal("expected bundled crosvm helper match")
+	}
+	if usesBundledCrosvmHelper(`C:\Custom\bivouac-linux-amd64`, `C:\Program Files\Bivouac`) {
+		t.Fatal("external crosvm helper matched bundled path")
 	}
 }

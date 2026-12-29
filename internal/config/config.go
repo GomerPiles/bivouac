@@ -47,8 +47,6 @@ type Config struct {
 
 // Update configures signed bivouac binary update checks.
 type Update struct {
-	// Mode is "off" (default when no signing key is configured), "notify", or "compatible".
-	Mode string `toml:"mode"`
 	// Repo overrides the GitHub owner/repo release source (default GomerPiles/bivouac).
 	Repo string `toml:"repo"`
 	// PublicKey optionally overrides the base64 Ed25519 release signing public key.
@@ -571,9 +569,6 @@ func (c *Config) Validate() error {
 		if c.Cache.MaxGB < 1 || c.Cache.MaxGB > 1024 || c.Cache.MaxObjectMB < 1 || c.Cache.MaxObjectMB > c.Cache.MaxGB*1024 {
 			errs = append(errs, errors.New("cache limits must be positive, max_gb <= 1024, and max_object_mb must fit max_gb"))
 		}
-	}
-	if c.Update.Mode != "" && c.Update.Mode != "off" && c.Update.Mode != "notify" && c.Update.Mode != "compatible" {
-		errs = append(errs, errors.New(`update.mode must be "off", "notify", or "compatible"`))
 	}
 	if c.Update.Repo != "" && !selfupdate.ValidRepo(c.Update.Repo) {
 		errs = append(errs, errors.New("update.repo must be owner/name"))

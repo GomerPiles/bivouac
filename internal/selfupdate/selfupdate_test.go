@@ -300,6 +300,68 @@ func TestSwapFilesCrashRecoveryRetainsJournalAndRecovers(t *testing.T) {
 	}
 }
 
+func TestRollbackFailureRetainsPendingTransactionAndRecoversOnRetry(t *testing.T) {
+	tmp := t.TempDir()
+	installDir := filepath.Join(tmp, "bin")
+	stagedDir := filepath.Join(tmp, "staged")
+	for _, d := range []string{installDir, stagedDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, data := range map[string]string{"bivouac": "old-1", "bivouac-linux-arm64": "old-2"} {
+		if err := os.WriteFile(filepath.Join(installDir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, data := range map[string]string{"bivouac": "new-1", "bivouac-linux-arm64": "new-2"} {
+		if err := os.WriteFile(filepath.Join(stagedDir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store := Store{Dir: filepath.Join(tmp, "state")}
+	backup, err := store.SwapFiles("v0.1.0", "v0.2.0", stagedDir, installDir, []string{"bivouac", "bivouac-linux-arm64"})
+	if err != nil {
+		t.Fatalf("initial swap: %v", err)
+	}
+
+	// Fail on the 2nd restored file during rollback.
+	calls := 0
+	store.replaceFn = func(src, dst string) (string, error) {
+		calls++
+		if calls == 2 {
+			return "", errors.New("injected mid-rollback failure")
+		}
+		return (Store{Dir: store.Dir}).replaceFile(src, dst)
+	}
+	if _, err := store.Rollback(); err == nil {
+		t.Fatal("expected mid-rollback failure")
+	}
+	tx, err := store.PendingTransaction()
+	if err != nil || tx == nil || tx.Operation != "rollback" {
+		t.Fatalf("expected pending rollback transaction after failure, got tx=%+v err=%v", tx, err)
+	}
+
+	// Retrying rollback clears transaction.json, restores all files, and keeps committed backup intact.
+	store.replaceFn = nil
+	if _, err := store.Rollback(); err != nil {
+		t.Fatalf("retry rollback failed: %v", err)
+	}
+	if tx, err := store.PendingTransaction(); err != nil || tx != nil {
+		t.Fatalf("expected transaction cleared after retry rollback, got tx=%+v err=%v", tx, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(installDir, "bivouac")); string(got) != "old-1" {
+		t.Fatalf("expected old-1, got %q", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(installDir, "bivouac-linux-arm64")); string(got) != "old-2" {
+		t.Fatalf("expected old-2, got %q", got)
+	}
+	if gotBackup, err := store.VerifyBackup(); err != nil || gotBackup.ID != backup.ID {
+		t.Fatalf("committed backup should remain valid after rollback retry, got %+v err=%v", gotBackup, err)
+	}
+}
+
 func TestExtractZipAndRejectTraversal(t *testing.T) {
 	tmp := t.TempDir()
 	goodZip := buildTestZip(t, map[string][]byte{
@@ -368,6 +430,26 @@ func TestCheckCompatibilityFlagsBreakingContractsAndRecipePins(t *testing.T) {
 	winCompat := CheckCompatibility(m, HostEnv{Platform: "windows/amd64", GuestAgentVersion: 1, WindowsContract: 3, HasHCS: true, VMHostInstalled: true})
 	if winCompat.Compatible || len(winCompat.Breaking) != 1 || len(winCompat.Notices) == 0 {
 		t.Fatalf("unexpected Windows compatibility: %+v", winCompat)
+	}
+
+	// HCS-only guest_agent_version change must be breaking even when WindowsContract is unchanged.
+	hcsAgentChange := CheckCompatibility(m, HostEnv{Platform: "windows/amd64", GuestAgentVersion: 0, WindowsContract: 4, HasHCS: true})
+	if hcsAgentChange.Compatible || len(hcsAgentChange.Breaking) != 1 || !strings.Contains(hcsAgentChange.Breaking[0], "Windows HCS images") {
+		t.Fatalf("expected HCS guest agent mismatch to be breaking, got %+v", hcsAgentChange)
+	}
+
+	// Crosvm notice appears only when the configured helper is the bundled helper.
+	mWithHelper := m
+	a := m.Assets["windows/amd64"]
+	a.LinuxHelperSHA256 = strings.Repeat("e", 64)
+	mWithHelper.Assets = map[string]Asset{"windows/amd64": a}
+	externalCrosvm := CheckCompatibility(mWithHelper, HostEnv{Platform: "windows/amd64", GuestAgentVersion: 1, WindowsContract: 4, CrosvmUsesBundledHelper: false})
+	if len(externalCrosvm.Notices) != 0 {
+		t.Fatalf("external crosvm helper should not emit bundled-helper notice: %+v", externalCrosvm)
+	}
+	bundledCrosvm := CheckCompatibility(mWithHelper, HostEnv{Platform: "windows/amd64", GuestAgentVersion: 1, WindowsContract: 4, CrosvmUsesBundledHelper: true})
+	if len(bundledCrosvm.Notices) != 1 {
+		t.Fatalf("bundled crosvm helper should emit helper notice: %+v", bundledCrosvm)
 	}
 }
 

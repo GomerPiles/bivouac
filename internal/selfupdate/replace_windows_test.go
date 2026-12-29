@@ -61,7 +61,7 @@ func TestSwapAndRollbackRunningWindowsImages(t *testing.T) {
 	install, stage := t.TempDir(), t.TempDir()
 	const name = "bivouac.exe"
 	for _, dir := range []string{install, stage} {
-		if err := copyFileAtomic(self, filepath.Join(dir, name), 0755); err != nil {
+		if err := copyFileAtomic(self, filepath.Join(dir, name)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -151,7 +151,7 @@ func TestRetryAfterInterruptedImageLink(t *testing.T) {
 	}
 	s := Store{Dir: t.TempDir()}
 	dst := filepath.Join(t.TempDir(), "bivouac.exe")
-	if err := copyFileAtomic(self, dst, 0755); err != nil {
+	if err := copyFileAtomic(self, dst); err != nil {
 		t.Fatal(err)
 	}
 	h, id, err := openImage(dst, windows.FILE_READ_ATTRIBUTES)

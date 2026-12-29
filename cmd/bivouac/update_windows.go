@@ -11,8 +11,8 @@ import (
 	"github.com/GomerPiles/bivouac/internal/vmhost"
 )
 
-func verifyStagedBundle(ctx context.Context, staged selfupdate.StagedBundle) error {
-	return checkBinaryRuns(ctx, filepath.Join(staged.Dir, "bivouac.exe"))
+func verifyStagedBundle(ctx context.Context, staged selfupdate.StagedBundle, wantVersion string) error {
+	return checkBinaryRuns(ctx, filepath.Join(staged.Dir, "bivouac.exe"), wantVersion)
 }
 
 // Compare resolved paths, not file IDs. A second hard link would keep

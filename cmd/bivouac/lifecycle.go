@@ -131,6 +131,11 @@ func (e env) manage(ctx context.Context, cmd string, force bool, prepare func(co
 	}
 	// Check that a replacement can start before stopping a working manager.
 	var launch backgroundLaunch
+	if start || restart {
+		if err := e.checkNoPendingUpdate(); err != nil {
+			return err
+		}
+	}
 	if restart || !alive {
 		launch, err = prepare(ctx)
 		if err != nil {
@@ -199,7 +204,7 @@ func (e env) withStoppedDaemon(ctx context.Context, restart bool, prepare func(c
 	restoreDaemon, fnErr := fn()
 	_ = daemonLock.Release()
 
-	shouldRestart := wasRunning && (restart || restoreDaemon) && prevMode != control.ModeOff
+	shouldRestart := wasRunning && prevMode != control.ModeOff && ((fnErr == nil && restart) || (fnErr != nil && restoreDaemon))
 	if shouldRestart {
 		if launch == nil {
 			launch, err = prepare(ctx)

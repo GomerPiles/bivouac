@@ -1,22 +1,25 @@
 package selfupdate
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // HostEnv captures the local binary and configured provider contracts so
 // updates can report compatibility before draining.
 type HostEnv struct {
-	Platform          string // e.g. "darwin/arm64" or "windows/amd64"
-	Version           string
-	GuestAgentVersion int
-	WindowsContract   int
-	VZLinuxRecipe     string
-	VZLinuxSourceSHA  string
-	VZLinuxRunnerSHA  string
-	HasMacOSVZ        bool
-	HasLinuxVZ        bool
-	HasHCS            bool
-	HasCrosvm         bool
-	VMHostInstalled   bool
+	Platform                string // e.g. "darwin/arm64" or "windows/amd64"
+	Version                 string
+	GuestAgentVersion       int
+	WindowsContract         int
+	VZLinuxRecipe           string
+	VZLinuxSourceSHA        string
+	VZLinuxRunnerSHA        string
+	HasMacOSVZ              bool
+	HasLinuxVZ              bool
+	HasHCS                  bool
+	CrosvmUsesBundledHelper bool
+	VMHostInstalled         bool
 }
 
 // Compatibility summarizes whether a release can be applied cleanly without
@@ -37,11 +40,21 @@ func CheckCompatibility(target Manifest, env HostEnv) Compatibility {
 		return c
 	}
 
-	if target.Contracts.GuestAgentVersion != env.GuestAgentVersion && (env.HasMacOSVZ || env.HasLinuxVZ) {
+	if target.Contracts.GuestAgentVersion != env.GuestAgentVersion && (env.HasMacOSVZ || env.HasLinuxVZ || env.HasHCS) {
+		var affected []string
+		if env.HasMacOSVZ {
+			affected = append(affected, "macOS baselines require `guest macos install-agent` + re-import")
+		}
+		if env.HasLinuxVZ {
+			affected = append(affected, "Linux VZ baselines require rebuild")
+		}
+		if env.HasHCS {
+			affected = append(affected, "Windows HCS images require rebuild (`bivouac image build`)")
+		}
 		c.Compatible = false
 		c.Breaking = append(c.Breaking, fmt.Sprintf(
-			"guest agent protocol changes (%d -> %d): macOS baselines require `guest macos install-agent` + re-import and Linux baselines require rebuild",
-			env.GuestAgentVersion, target.Contracts.GuestAgentVersion,
+			"guest agent protocol changes (%d -> %d): %s",
+			env.GuestAgentVersion, target.Contracts.GuestAgentVersion, strings.Join(affected, "; "),
 		))
 	}
 
@@ -66,7 +79,7 @@ func CheckCompatibility(target Manifest, env HostEnv) Compatibility {
 		}
 	}
 
-	if env.HasCrosvm && asset.LinuxHelperSHA256 != "" {
+	if env.CrosvmUsesBundledHelper && asset.LinuxHelperSHA256 != "" {
 		c.Notices = append(c.Notices, "bundled Linux AMD64 helper will be updated; Crosvm falls back to upload until prepared images are rebuilt")
 	}
 

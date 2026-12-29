@@ -40,6 +40,20 @@ func (e env) selfUpdateStore() selfupdate.Store {
 	return selfupdate.Store{Dir: filepath.Join(e.layout.State, "selfupdate")}
 }
 
+func (e env) checkNoPendingUpdate() error {
+	if e.layout.State == "" {
+		return nil
+	}
+	tx, err := e.selfUpdateStore().PendingTransaction()
+	if err != nil {
+		return fmt.Errorf("cannot verify self-update recovery state: %w", err)
+	}
+	if tx != nil {
+		return fmt.Errorf("an interrupted bivouac %s to %s is pending recovery; run `bivouac update rollback` first", tx.Operation, tx.TargetVersion)
+	}
+	return nil
+}
+
 func printUpdateHint(out io.Writer, store selfupdate.Store) {
 	st, err := store.Read()
 	if err != nil || st.AvailableVersion == "" {
@@ -110,7 +124,15 @@ func (e env) loadOptionalConfig() (*config.Config, error) {
 	return e.loadConfig("")
 }
 
-func (e env) buildHostEnv() (selfupdate.HostEnv, error) {
+func (e env) buildHostEnv(installDir string) (selfupdate.HostEnv, error) {
+	if installDir == "" {
+		if exe, err := os.Executable(); err == nil {
+			if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil {
+				exe = resolved
+			}
+			installDir = filepath.Dir(exe)
+		}
+	}
 	recipe := vzrecipe.Registry()[0]
 	host := selfupdate.HostEnv{
 		Platform:          runtime.GOOS + "/" + runtime.GOARCH,
@@ -138,11 +160,26 @@ func (e env) buildHostEnv() (selfupdate.HostEnv, error) {
 			case "hcs":
 				host.HasHCS = true
 			case "crosvm":
-				host.HasCrosvm = true
+				if p.Crosvm != nil && usesBundledCrosvmHelper(p.Crosvm.Helper, installDir) {
+					host.CrosvmUsesBundledHelper = true
+				}
 			}
 		}
 	}
 	return host, nil
+}
+
+func usesBundledCrosvmHelper(helperPath, installDir string) bool {
+	if helperPath == "" || installDir == "" {
+		return false
+	}
+	norm := func(p string) string {
+		// Normalize both slash styles so tests on Unix and live runs on Windows agree.
+		p = strings.ReplaceAll(strings.TrimSpace(p), `\`, `/`)
+		p = strings.TrimRight(p, "/")
+		return strings.ToLower(p)
+	}
+	return norm(helperPath) == norm(installDir)+"/bivouac-linux-amd64"
 }
 
 func (e env) updateSource() (selfupdate.Source, error) {
@@ -196,7 +233,7 @@ func (e env) updateStatus(out io.Writer) error {
 		}
 	}
 	if st.PendingTx != nil {
-		_, _ = fmt.Fprintf(out, "pending recovery: interrupted swap to %s (run `bivouac update rollback`)\n", st.PendingTx.TargetVersion)
+		_, _ = fmt.Fprintf(out, "pending recovery: interrupted %s to %s (run `bivouac update rollback`)\n", st.PendingTx.Operation, st.PendingTx.TargetVersion)
 	}
 	if st.Backup != nil {
 		_, _ = fmt.Fprintf(out, "rollback backup:  %s (saved %s in %s)\n", st.Backup.Version, st.Backup.SavedAt.UTC().Format(time.RFC3339), st.Backup.InstallDir)
@@ -215,7 +252,7 @@ func (e env) updateCheck(ctx context.Context, targetVer string, out io.Writer) e
 }
 
 func (e env) runUpdateCheck(ctx context.Context, src selfupdate.Source, targetVer string, out io.Writer) error {
-	host, err := e.buildHostEnv()
+	host, err := e.buildHostEnv("")
 	if err != nil {
 		return err
 	}
@@ -257,7 +294,10 @@ func (e env) updateApply(ctx context.Context, targetVer string, allowBreaking, f
 }
 
 func (e env) runUpdateApply(ctx context.Context, src selfupdate.Source, installDir, targetVer string, allowBreaking, force, noRestart bool, out io.Writer) error {
-	host, err := e.buildHostEnv()
+	if err := e.checkNoPendingUpdate(); err != nil {
+		return err
+	}
+	host, err := e.buildHostEnv(installDir)
 	if err != nil {
 		return err
 	}
@@ -303,13 +343,16 @@ func (e env) runUpdateApply(ctx context.Context, src selfupdate.Source, installD
 	if err != nil {
 		return err
 	}
-	if err := verifyStagedBundle(ctx, staged); err != nil {
+	if err := verifyStagedBundle(ctx, staged, manifest.Version); err != nil {
 		return err
 	}
 
 	files := bundleInstallFiles(host.Platform)
 	store := e.selfUpdateStore()
-	return e.withStoppedDaemon(ctx, !noRestart, e.updateLaunch(installDir), func() (bool, error) {
+	// Breaking contract cutovers leave the daemon stopped (ModeOff) so
+	// admissions stay paused until vmhost/images are updated and `bivouac on` runs.
+	restartAfter := !noRestart && compat.Compatible
+	return e.withStoppedDaemon(ctx, restartAfter, e.updateLaunch(installDir), func() (bool, error) {
 		backup, err := store.SwapFiles(host.Version, manifest.Version, staged.Dir, installDir, files)
 		if err != nil {
 			// If no transaction remains pending, originals are intact so restore prior daemon state.
@@ -317,7 +360,7 @@ func (e env) runUpdateApply(ctx context.Context, src selfupdate.Source, installD
 			return st.PendingTx == nil, err
 		}
 		installedBin := filepath.Join(installDir, files[0])
-		if err := checkBinaryRuns(ctx, installedBin); err != nil {
+		if err := checkBinaryRuns(ctx, installedBin, manifest.Version); err != nil {
 			_, _ = fmt.Fprintf(out, "New binary failed verification (%v); rolling back to %s...\n", err, backup.Version)
 			if _, rbErr := store.Rollback(); rbErr != nil {
 				return false, fmt.Errorf("installed binary failed (%w) and rollback failed (%w)", err, rbErr)
@@ -336,6 +379,9 @@ func (e env) runUpdateApply(ctx context.Context, src selfupdate.Source, installD
 		}
 		if host.VMHostInstalled {
 			_, _ = fmt.Fprintln(out, "Windows VM host service requires an elevated swap of bivouac-vmhost.exe while stopped; see docs/operations.md.")
+		}
+		if !compat.Compatible && !noRestart {
+			_, _ = fmt.Fprintln(out, "Breaking contract update installed; daemon left stopped so you can complete vmhost/image cutover before running `bivouac on`.")
 		}
 		return false, nil
 	})
@@ -365,13 +411,27 @@ func bundleInstallFiles(platform string) []string {
 	return []string{"bivouac", "bivouac-linux-arm64"}
 }
 
-func checkBinaryRuns(ctx context.Context, bin string) error {
+func checkBinaryRuns(ctx context.Context, bin, wantVersion string) error {
 	checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(checkCtx, bin, "version")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return verifyBinaryVersionOutput(string(out), wantVersion)
+}
+
+func verifyBinaryVersionOutput(output, wantVersion string) error {
+	fields := strings.Fields(strings.TrimSpace(output))
+	if len(fields) < 2 || fields[0] != "bivouac" {
+		return fmt.Errorf("unexpected `bivouac version` output %q", strings.TrimSpace(output))
+	}
+	if wantVersion == "" {
+		return nil
+	}
+	if selfupdate.Tag(fields[1]) != selfupdate.Tag(wantVersion) {
+		return fmt.Errorf("binary reports version %s, expected %s", fields[1], selfupdate.Tag(wantVersion))
 	}
 	return nil
 }
