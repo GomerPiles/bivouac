@@ -46,6 +46,13 @@ func fakeUpdater(opts fakeFeedOpts) updater {
 					{Name: "PowerShell-7.7.1-win-x64.zip", State: "uploaded", Digest: "sha256:" + testHex('9'), Size: 100000000, URL: "https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-x64.zip"},
 				},
 			},
+			// Older 7.4 LTS listed BEFORE 7.6.11: selector must pick highest numeric version (7.6.11), not first match.
+			{
+				Tag: "v7.4.17",
+				Assets: []githubAsset{
+					{Name: "PowerShell-7.4.17-win-x64.msi", State: "uploaded", Digest: "sha256:" + testHex('8'), Size: 105000000, URL: "https://github.com/PowerShell/PowerShell/releases/download/v7.4.17/PowerShell-7.4.17-win-x64.msi"},
+				},
+			},
 			{
 				Tag: "v7.6.11",
 				Assets: []githubAsset{
@@ -226,5 +233,43 @@ func TestRunRejectsOversizedStreamAndMissingDigest(t *testing.T) {
 	uOver.streamsLimit = 1024
 	if _, err := run(context.Background(), uOver, path, false, &bytes.Buffer{}); err == nil {
 		t.Fatal("expected failure when Ubuntu stream exceeds configured limit")
+	}
+}
+
+func TestRunNeverDowngradesPowerShellAndReportsSizeChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pins.json")
+	initial, _ := pins.Current().Marshal()
+	if err := os.WriteFile(path, initial, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Only an older 7.4.17 MSI exists: must retain current 7.6.10 instead of downgrading.
+	u := fakeUpdater(fakeFeedOpts{
+		pwshReleases: []githubRelease{
+			{Tag: "v7.4.17", Assets: []githubAsset{{Name: "PowerShell-7.4.17-win-x64.msi", State: "uploaded", Digest: "sha256:" + testHex('8'), Size: 105000000, URL: "https://github.com/PowerShell/PowerShell/releases/download/v7.4.17/PowerShell-7.4.17-win-x64.msi"}}},
+		},
+	})
+	var out bytes.Buffer
+	if _, err := run(context.Background(), u, path, true, &out); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !strings.Contains(out.String(), "is older") {
+		t.Fatalf("expected downgrade-prevention warning, got:\n%s", out.String())
+	}
+	raw, _ := os.ReadFile(path)
+	got, err := pins.Decode(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.WindowsTools.PowerShell != pins.Current().WindowsTools.PowerShell {
+		t.Fatalf("PowerShell downgraded to %+v", got.WindowsTools.PowerShell)
+	}
+
+	// Same-version size change prints explicit size diff instead of "2.339.1 -> 2.339.1".
+	c := runnerChange("actions_runner.linux_x64",
+		pins.RunnerPin{Version: "2.339.1", SHA256: testHex('1'), Size: 100},
+		pins.RunnerPin{Version: "2.339.1", SHA256: testHex('1'), Size: 200},
+	)
+	if !strings.Contains(c.after, "size 100 -> 200") {
+		t.Fatalf("expected size detail in change summary, got %+v", c)
 	}
 }

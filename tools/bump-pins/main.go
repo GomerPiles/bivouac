@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -136,15 +137,15 @@ func (u updater) refresh(ctx context.Context, cur pins.Manifest) (pins.Manifest,
 		return pins.Manifest{}, nil, nil, fmt.Errorf("actions/runner: %w", err)
 	} else {
 		if runners.LinuxARM64 != cur.ActionsRunner.LinuxARM64 {
-			changes = append(changes, change{"actions_runner.linux_arm64", cur.ActionsRunner.LinuxARM64.Version, runners.LinuxARM64.Version})
+			changes = append(changes, runnerChange("actions_runner.linux_arm64", cur.ActionsRunner.LinuxARM64, runners.LinuxARM64))
 			next.ActionsRunner.LinuxARM64 = runners.LinuxARM64
 		}
 		if runners.LinuxX64 != cur.ActionsRunner.LinuxX64 {
-			changes = append(changes, change{"actions_runner.linux_x64", cur.ActionsRunner.LinuxX64.Version, runners.LinuxX64.Version})
+			changes = append(changes, runnerChange("actions_runner.linux_x64", cur.ActionsRunner.LinuxX64, runners.LinuxX64))
 			next.ActionsRunner.LinuxX64 = runners.LinuxX64
 		}
 		if runners.WinX64 != cur.ActionsRunner.WinX64 {
-			changes = append(changes, change{"actions_runner.win_x64", cur.ActionsRunner.WinX64.Version, runners.WinX64.Version})
+			changes = append(changes, runnerChange("actions_runner.win_x64", cur.ActionsRunner.WinX64, runners.WinX64))
 			next.ActionsRunner.WinX64 = runners.WinX64
 		}
 	}
@@ -152,14 +153,14 @@ func (u updater) refresh(ctx context.Context, cur pins.Manifest) (pins.Manifest,
 	if zstd, err := u.latestZstd(ctx); err != nil {
 		return pins.Manifest{}, nil, nil, fmt.Errorf("zstd: %w", err)
 	} else if zstd != cur.WindowsTools.Zstd {
-		changes = append(changes, change{"windows_tools.zstd", cur.WindowsTools.Zstd.Version, zstd.Version})
+		changes = append(changes, toolChange("windows_tools.zstd", cur.WindowsTools.Zstd, zstd))
 		next.WindowsTools.Zstd = zstd
 	}
 
 	if gitTool, err := u.latestGitForWindows(ctx); err != nil {
 		return pins.Manifest{}, nil, nil, fmt.Errorf("git-for-windows: %w", err)
 	} else if gitTool != cur.WindowsTools.Git {
-		changes = append(changes, change{"windows_tools.git", cur.WindowsTools.Git.Version, gitTool.Version})
+		changes = append(changes, toolChange("windows_tools.git", cur.WindowsTools.Git, gitTool))
 		next.WindowsTools.Git = gitTool
 	}
 
@@ -170,7 +171,7 @@ func (u updater) refresh(ctx context.Context, cur pins.Manifest) (pins.Manifest,
 			warnings = append(warnings, warn)
 		}
 		if pwsh != cur.WindowsTools.PowerShell {
-			changes = append(changes, change{"windows_tools.powershell", cur.WindowsTools.PowerShell.Version, pwsh.Version})
+			changes = append(changes, toolChange("windows_tools.powershell", cur.WindowsTools.PowerShell, pwsh))
 			next.WindowsTools.PowerShell = pwsh
 		}
 	}
@@ -324,21 +325,33 @@ func (u updater) latestGitForWindows(ctx context.Context) (pins.ToolPin, error) 
 	return pins.ToolPin{Version: ver, URL: expected, SHA256: digest}, nil
 }
 
-// latestPowerShell scans recent stable releases for the newest one publishing
-// a win-x64 MSI installer (some newer PowerShell lines omit MSI packages). If
-// none matches, it retains current with a warning instead of failing the run.
+// latestPowerShell scans recent stable releases and selects the highest
+// numeric PowerShell 7.x release publishing a verified win-x64 MSI installer.
+// It never downgrades below current; if only older or non-MSI releases exist,
+// current is retained with a warning.
 func (u updater) latestPowerShell(ctx context.Context, current pins.ToolPin) (pins.ToolPin, string, error) {
 	rels, err := u.fetchGitHubReleases(ctx, "PowerShell/PowerShell")
 	if err != nil {
 		return pins.ToolPin{}, "", err
 	}
-	var skipped []string
+	curVer, curOK := parseSemver3(current.Version)
+	var (
+		best    pins.ToolPin
+		bestVer [3]int
+		bestOK  bool
+		skipped []string
+	)
 	for _, rel := range rels {
 		if rel.Draft || rel.Prerelease || rel.Tag == "" {
 			continue
 		}
 		ver, ok := strings.CutPrefix(rel.Tag, "v")
 		if !ok || ver == "" {
+			continue
+		}
+		parsed, ok := parseSemver3(ver)
+		if !ok || parsed[0] != 7 {
+			skipped = append(skipped, rel.Tag)
 			continue
 		}
 		name := "PowerShell-" + ver + "-win-x64.msi"
@@ -348,13 +361,89 @@ func (u updater) latestPowerShell(ctx context.Context, current pins.ToolPin) (pi
 			skipped = append(skipped, rel.Tag)
 			continue
 		}
-		var warn string
-		if len(skipped) > 0 {
-			warn = fmt.Sprintf("PowerShell skipped %s (no verified win-x64.msi); selected %s", strings.Join(skipped, ", "), rel.Tag)
+		if !bestOK || compareSemver3(parsed, bestVer) > 0 {
+			best = pins.ToolPin{Version: ver, URL: expected, SHA256: digest}
+			bestVer = parsed
+			bestOK = true
 		}
-		return pins.ToolPin{Version: ver, URL: expected, SHA256: digest}, warn, nil
 	}
-	return current, fmt.Sprintf("PowerShell retained %s (no recent stable release published a verified win-x64.msi)", current.Version), nil
+	if !bestOK {
+		return current, fmt.Sprintf("PowerShell retained %s (no recent stable 7.x release published a verified win-x64.msi)", current.Version), nil
+	}
+	if curOK && compareSemver3(bestVer, curVer) < 0 {
+		return current, fmt.Sprintf("PowerShell retained %s (highest MSI candidate v%s is older)", current.Version, best.Version), nil
+	}
+	var warn string
+	if len(skipped) > 0 {
+		warn = fmt.Sprintf("PowerShell skipped %s (incompatible or no verified win-x64.msi); selected v%s", strings.Join(skipped, ", "), best.Version)
+	}
+	return best, warn, nil
+}
+
+func runnerChange(name string, cur, next pins.RunnerPin) change {
+	if cur.Version != next.Version {
+		return change{name, cur.Version, next.Version}
+	}
+	var parts []string
+	if cur.Size != next.Size {
+		parts = append(parts, fmt.Sprintf("size %d -> %d", cur.Size, next.Size))
+	}
+	if cur.SHA256 != next.SHA256 {
+		parts = append(parts, fmt.Sprintf("sha256 %s -> %s", shortHash(cur.SHA256), shortHash(next.SHA256)))
+	}
+	return change{name, cur.Version, fmt.Sprintf("%s (%s)", next.Version, strings.Join(parts, ", "))}
+}
+
+func toolChange(name string, cur, next pins.ToolPin) change {
+	if cur.Version != next.Version {
+		return change{name, cur.Version, next.Version}
+	}
+	var parts []string
+	if cur.URL != next.URL {
+		parts = append(parts, "url updated")
+	}
+	if cur.SHA256 != next.SHA256 {
+		parts = append(parts, fmt.Sprintf("sha256 %s -> %s", shortHash(cur.SHA256), shortHash(next.SHA256)))
+	}
+	return change{name, cur.Version, fmt.Sprintf("%s (%s)", next.Version, strings.Join(parts, ", "))}
+}
+
+func shortHash(h string) string {
+	if len(h) > 12 {
+		return h[:12]
+	}
+	return h
+}
+
+func parseSemver3(v string) ([3]int, bool) {
+	var out [3]int
+	parts := strings.Split(v, ".")
+	if len(parts) != 3 {
+		return out, false
+	}
+	for i, p := range parts {
+		if p == "" || (len(p) > 1 && p[0] == '0') || strings.Trim(p, "0123456789") != "" {
+			return out, false
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			return out, false
+		}
+		out[i] = n
+	}
+	return out, true
+}
+
+func compareSemver3(a, b [3]int) int {
+	for i := range 3 {
+		if a[i] != b[i] {
+			if a[i] < b[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
 }
 
 type simpleStreams struct {

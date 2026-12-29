@@ -6,13 +6,15 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
-  bump-pins:
+  bump:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      changed: ${{ steps.bump.outputs.changed }}
+      summary: ${{ steps.bump.outputs.summary }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -36,16 +38,51 @@ jobs:
             printf '%s\n' "$summary"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
-      - name: Verify tests
+      - name: Verify Linux tests
         if: steps.bump.outputs.changed == 'true'
-        run: |
-          go test ./...
-          GOOS=windows GOARCH=amd64 go test -c -o /dev/null ./cmd/bivouac
+        run: go test ./...
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.bump.outputs.changed == 'true'
+        with:
+          name: updated-pins
+          path: internal/pins/pins.json
+
+  verify-windows:
+    needs: bump
+    if: needs.bump.outputs.changed == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: updated-pins
+          path: internal/pins
+      - name: Verify Windows consumers against updated pins
+        shell: bash
+        run: go test ./internal/pins ./internal/imagefactory ./internal/setup ./cmd/bivouac
+
+  open-pr:
+    needs: [bump, verify-windows]
+    if: needs.bump.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: updated-pins
+          path: internal/pins
       - name: Open or update pull request
-        if: steps.bump.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SUMMARY: ${{ steps.bump.outputs.summary }}
+          SUMMARY: ${{ needs.bump.outputs.summary }}
         run: |
           set -euo pipefail
           branch="chore/bump-upstream-pins"
