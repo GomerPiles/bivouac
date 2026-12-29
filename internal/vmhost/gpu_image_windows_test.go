@@ -59,3 +59,39 @@ func TestGPUCacheFailureCreatesNoGuest(t *testing.T) {
 		t.Fatal("failed preparation left a guest journal", err)
 	}
 }
+
+func TestGPUSelectionBeforeGuestOrImageMutation(t *testing.T) {
+	h, n := fixture(t)
+	s := NewServer(h, Config{Accounts: []string{alice}, Images: map[string]string{"win": validSpec().Image}, MaxCPU: 4, MaxMemoryMB: 8192, MaxInstances: 1, GPUInterface: "operator-selection"})
+	cache := &fakeImageCache{}
+	s.host.images = cache
+	n.gpuErr = errors.New("missing adapter")
+	req := createReq("bivouac-gpu")
+	resp := call(t, s, alice, req)
+	if resp.Code != CodeGPU || n.gpuPin != "operator-selection" || cache.calls != 0 || len(n.created) != 0 || len(entries(t, s.host)) != 0 || s.info().Running != 0 {
+		t.Fatal("failed selection allocated resources or lost error classification", resp)
+	}
+	n.gpuPin = ""
+	req.Create.GPU = false
+	if r := call(t, s, alice, req); r.Code != "" || n.gpuPin != "" || n.modified {
+		t.Fatal("CPU guest used GPU", r)
+	}
+	if err := s.DestroyAll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGPUAssignmentAfterStart(t *testing.T) {
+	h, n := fixture(t)
+	h.gpuInterface = "operator-selection"
+	g, err := h.Create(t.Context(), validSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.gpuPin != h.gpuInterface || !n.modified {
+		t.Error("GPU selection was not applied")
+	}
+	if err = h.Destroy(t.Context(), g); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -31,6 +31,7 @@ var ErrForeign = errors.New("guest is not provably owned by this VM host; retain
 var errRetained = errors.New("failed guest cleanup incomplete; record retained")
 
 type native interface {
+	GPUAssignment(context.Context, string) (hcs.ModifyRequest, error)
 	Open(ctx context.Context, name string) (system, error)
 	Create(ctx context.Context, name string, doc hcs.ComputeSystem) (system, error)
 	GrantVMAccess(name, path string) error
@@ -48,6 +49,10 @@ type system interface {
 }
 
 type hcsNative struct{ api *hcs.API }
+
+func (hcsNative) GPUAssignment(ctx context.Context, pin string) (hcs.ModifyRequest, error) {
+	return hcs.GPUAssignment(ctx, pin)
+}
 
 func (n hcsNative) Open(ctx context.Context, name string) (system, error) {
 	s, err := n.api.Open(ctx, name)
@@ -84,14 +89,15 @@ type network interface {
 // Host owns one administrator-protected journal directory and the handles of
 // every guest it creates. One Host at a time holds the directory's lock.
 type Host struct {
-	native native
-	net    network // nil when this host cannot attach networks; see netErr
-	netErr error
-	dir    string
-	root   *os.Root
-	owner  string
-	lock   *control.Lock
-	images interface {
+	gpuInterface string
+	native       native
+	net          network // nil when this host cannot attach networks; see netErr
+	netErr       error
+	dir          string
+	root         *os.Root
+	owner        string
+	lock         *control.Lock
+	images       interface {
 		Ensure(context.Context, string) (string, bool, error)
 		Close() error
 	}
@@ -274,6 +280,13 @@ func (h *Host) Create(ctx context.Context, spec Spec) (_ *Guest, err error) {
 	} else if !errors.Is(openErr, hcs.ErrNotFound) {
 		return nil, openErr
 	}
+	var gpu hcs.ModifyRequest
+	if spec.GPU {
+		gpu, err = h.native.GPUAssignment(ctx, h.gpuInterface)
+		if err != nil {
+			return nil, &gpuFailure{err}
+		}
+	}
 	if spec.GPU && h.images != nil {
 		image, _, prepareErr := h.images.Ensure(ctx, spec.Image)
 		if prepareErr != nil {
@@ -421,8 +434,8 @@ func (h *Host) Create(ctx context.Context, spec Spec) (_ *Guest, err error) {
 	}
 	if spec.GPU {
 		started = time.Now()
-		if err = held.Modify(ctx, hcs.AssignDefaultGPU()); err != nil {
-			return nil, fmt.Errorf("GPU assignment failed: %w", err)
+		if err = held.Modify(ctx, gpu); err != nil {
+			return nil, &gpuFailure{err}
 		}
 		g.Timings.GPU = time.Since(started)
 	}

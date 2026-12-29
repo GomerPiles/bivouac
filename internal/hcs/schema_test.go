@@ -68,12 +68,12 @@ func TestDocumentMatchesLiveValidatedShape(t *testing.T) {
 	}
 }
 
-func TestDefaultGPURequestMatchesLiveValidatedShape(t *testing.T) {
-	got, err := json.Marshal(AssignDefaultGPU())
+func TestGPURequest(t *testing.T) {
+	got, err := json.Marshal(gpuRequest("gpu-a"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertSameJSON(t, got, `{"ResourcePath":"VirtualMachine/ComputeTopology/Gpu","RequestType":"Update","Settings":{"AssignmentMode":"Default","AllowVendorExtension":true}}`)
+	assertSameJSON(t, got, `{"ResourcePath":"VirtualMachine/ComputeTopology/Gpu","RequestType":"Update","Settings":{"AssignmentMode":"List","AssignmentRequest":{"gpu-a":65535},"AllowVendorExtension":true}}`)
 }
 
 func TestOnlyGracefulSuccessIsAGracefulExit(t *testing.T) {

@@ -85,6 +85,7 @@ func TestLabTiming(t *testing.T) {
 		t.Fatal("open timing VM host failed")
 	}
 	defer func() { _ = host.Close() }()
+	host.gpuInterface = os.Getenv("BIVOUAC_LAB_GPU_INTERFACE")
 	for i := 1; i <= *timingRuns; i++ {
 		r := timingRun{Run: i, CPU: 4, MemoryMB: 8192}
 		if err := waitForReserves(t, r.MemoryMB, out); err != nil {

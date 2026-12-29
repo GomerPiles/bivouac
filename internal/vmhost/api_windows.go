@@ -50,6 +50,7 @@ const (
 	CodeNotFound = "not_found"       // no such guest for this caller
 	CodeForeign  = "foreign"         // ownership unproven; nothing touched
 	CodeUnknown  = "outcome_unknown" // a mutation may still complete
+	CodeGPU      = "gpu_unavailable"
 	CodeFailed   = "failed"
 )
 
@@ -118,6 +119,7 @@ type Config struct {
 	// GPUDriverCache derives immutable image parents from the current host GPU
 	// packages before new GPU guests. It never changes an existing guest.
 	GPUDriverCache bool              `json:"gpu_driver_cache,omitempty"`
+	GPUInterface   string            `json:"gpu_interface,omitempty"`
 	Root           string            `json:"root"`
 	Controller     string            `json:"controller"`
 	Accounts       []string          `json:"accounts"`

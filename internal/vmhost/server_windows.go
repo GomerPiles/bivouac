@@ -60,6 +60,7 @@ type owned struct {
 }
 
 func NewServer(host *Host, cfg Config) *Server {
+	host.gpuInterface = cfg.GPUInterface
 	return &Server{host: host, cfg: cfg, identify: pipeCaller, guardTimeout: 30 * time.Second, guests: map[string]*owned{}}
 }
 
@@ -134,12 +135,20 @@ func (s *Server) handle(conn net.Conn) {
 
 func refused(text string) Response { return Response{Code: CodeRefused, Error: text} }
 
+type gpuFailure struct{ err error }
+
+func (e *gpuFailure) Error() string { return "GPU assignment failed: " + e.err.Error() }
+func (e *gpuFailure) Unwrap() error { return e.err }
+
 func failure(err error) Response {
+	var gpu *gpuFailure
 	switch {
 	case errors.Is(err, ErrForeign):
 		return Response{Code: CodeForeign, Error: err.Error()}
 	case hcs.OutcomeUnknown(err):
 		return Response{Code: CodeUnknown, Error: err.Error()}
+	case errors.As(err, &gpu):
+		return Response{Code: CodeGPU, Error: err.Error()}
 	default:
 		return Response{Code: CodeFailed, Error: err.Error()}
 	}

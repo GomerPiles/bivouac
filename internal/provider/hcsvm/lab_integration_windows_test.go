@@ -253,7 +253,8 @@ func TestLabNetworkBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := vmhost.Config{Root: *lab.root, Controller: labController, Accounts: []string{user.User.Sid.String()},
-		Images: map[string]string{labImage: *lab.image}, MaxInstances: 1, MaxCPU: labCPU, MaxMemoryMB: labMemoryMB}
+		GPUInterface: os.Getenv("BIVOUAC_LAB_GPU_INTERFACE"),
+		Images:       map[string]string{labImage: *lab.image}, MaxInstances: 1, MaxCPU: labCPU, MaxMemoryMB: labMemoryMB}
 	serveCtx, stopHost := context.WithCancel(context.Background())
 	var runErr error
 	exited := make(chan struct{})

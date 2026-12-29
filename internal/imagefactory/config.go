@@ -39,6 +39,7 @@ type Config struct {
 	SetupAssets    []Asset    `json:"setup_assets"`
 	RenderProbe    PinnedFile `json:"render_probe"`
 	Drivers        []string   `json:"drivers"`
+	GPUInterface   string     `json:"gpu_interface,omitempty"`
 	Tools          []string   `json:"tools,omitempty"`
 	ImageRoot      string     `json:"image_root"`
 	Defender       string     `json:"defender"`
