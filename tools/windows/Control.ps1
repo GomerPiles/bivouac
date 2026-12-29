@@ -14,13 +14,18 @@ function Assert-ManagerLaunchContext {
 using System;
 using System.Runtime.InteropServices;
 public static class BivouacManagerContext {
+    [DllImport("kernel32.dll")]
+    public static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
 }
 '@
     }
     $inJob=$false
-    $self=[Diagnostics.Process]::GetCurrentProcess().Handle
+    # Use the kernel32 pseudo-handle rather than Process.GetCurrentProcess().Handle,
+    # whose temporary Process wrapper can be finalized and close its SafeProcessHandle
+    # before IsProcessInJob runs.
+    $self=[BivouacManagerContext]::GetCurrentProcess()
     if (![BivouacManagerContext]::IsProcessInJob($self,[IntPtr]::Zero,[ref]$inJob)) {
         throw 'Cannot verify an independent manager launch context; run CI On from its desktop shortcut'
     }
