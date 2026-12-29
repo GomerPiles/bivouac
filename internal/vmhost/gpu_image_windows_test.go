@@ -85,7 +85,7 @@ func TestIncompleteJournalBlocksGPUCachePruning(t *testing.T) {
 	if err := os.WriteFile(badJournal, []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RetainedImages(h.dir); err == nil {
+	if _, err := RetainedImages(h.dir, "test"); err == nil {
 		t.Fatal("RetainedImages accepted incomplete guest journal")
 	}
 	if err := h.Recover(t.Context()); err == nil {
@@ -97,5 +97,32 @@ func TestIncompleteJournalBlocksGPUCachePruning(t *testing.T) {
 	h.pruneGPUCache()
 	if cache.pruneCalls != 0 {
 		t.Fatalf("pruneGPUCache ran despite incomplete journal (calls=%d)", cache.pruneCalls)
+	}
+}
+
+func TestGPUJournalValidationAgreesOffline(t *testing.T) {
+	h, _ := fixture(t)
+	r := record{Owner: h.owner, Spec: validSpec(), Phase: phaseCreated}
+	name := recordName(r.Spec.Name)
+	if err := h.write(name, r, true); err != nil {
+		t.Fatal(err)
+	}
+	if refs, err := RetainedImages(h.dir, "test"); err != nil || !refs[r.Spec.Image] {
+		t.Fatal("valid parent missing", err)
+	}
+	if _, err := RetainedImages(h.dir, "other"); err == nil {
+		t.Fatal("foreign controller accepted")
+	}
+	for _, path := range []string{" ", "relative.vhdx", `C:\Images\wrong.raw`} {
+		r.Spec.Image = path
+		if err := h.write(name, r, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := RetainedImages(h.dir, "test"); err == nil {
+			t.Fatal("offline prune accepted invalid parent")
+		}
+		if _, err := h.retainedGPUImages(); err == nil {
+			t.Fatal("automatic prune accepted invalid parent")
+		}
 	}
 }

@@ -129,7 +129,7 @@ func vmhostGPUCache(configPath string, prune, includeFailed bool, keep int, out 
 		}
 		return e.Encode(st)
 	}
-	inUse, err := vmhost.RetainedImages(cfg.Root)
+	inUse, err := vmhost.RetainedImages(cfg.Root, cfg.Controller)
 	if err != nil {
 		return err
 	}

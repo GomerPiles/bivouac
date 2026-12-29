@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -92,6 +93,7 @@ type Host struct {
 	root   *os.Root
 	owner  string
 	lock   *control.Lock
+	log    *slog.Logger
 	images interface {
 		Ensure(context.Context, string) (string, bool, error)
 		Prune(map[string]bool, int) (driverimage.PruneResult, error)
@@ -471,49 +473,33 @@ func (h *Host) retainedNetworks() ([]hostnet.Plan, error) {
 	return plans, nil
 }
 
-// retainedGPUImages returns every journalled guest's parent disk path.
-// Any corrupt, foreign, or incomplete journal entry fails closed so pruning
-// never removes a parent disk needed by an unrecovered differencing VHDX.
-func (h *Host) retainedGPUImages() (map[string]bool, error) {
-	return retainedGPUImagesFS(h.root.FS(), h.read, h.owner)
-}
-
-// RetainedImages inspects a VM host root directory and returns the parent disk
-// paths referenced by every retained guest journal entry. Any unreadable or
-// incomplete journal fails closed.
-func RetainedImages(dir string) (map[string]bool, error) {
-	root, err := os.OpenRoot(dir)
+// RetainedImages applies the service's journal checks to an offline cache.
+func RetainedImages(dir, controller string) (map[string]bool, error) {
+	h, err := newHost(dir, nil, "bivouac-vmhost:"+controller)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = root.Close() }()
-	read := func(name string, dst any) error {
-		b, err := fs.ReadFile(root.FS(), name)
-		if err != nil {
-			return err
-		}
-		return json.Unmarshal(b, dst)
-	}
-	return retainedGPUImagesFS(root.FS(), read, "")
+	defer func() { _ = h.Close() }()
+	return h.retainedGPUImages()
 }
 
-func retainedGPUImagesFS(rootFS fs.FS, read func(string, any) error, expectedOwner string) (map[string]bool, error) {
-	entries, err := fs.ReadDir(rootFS, ".")
+func (h *Host) retainedGPUImages() (map[string]bool, error) {
+	entries, err := fs.ReadDir(h.root.FS(), ".")
 	if err != nil {
 		return nil, err
 	}
 	inUse := map[string]bool{}
 	for _, entry := range entries {
 		name, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || entry.IsDir() || !strings.HasPrefix(name, NamePrefix) {
+		if !ok || !strings.HasPrefix(name, NamePrefix) {
 			continue
 		}
 		var r record
-		if err := read(entry.Name(), &r); err != nil {
+		if err := h.read(entry.Name(), &r); err != nil {
 			return nil, fmt.Errorf("incomplete or unreadable guest journal %s: %w", entry.Name(), err)
 		}
-		if r.Owner == "" || (expectedOwner != "" && r.Owner != expectedOwner) || r.Spec.Name != name || r.Spec.Image == "" {
-			return nil, fmt.Errorf("incomplete guest journal %s: refusing to prune GPU image cache", entry.Name())
+		if r.Owner != h.owner || r.Spec.Name != name || r.Spec.Validate() != nil {
+			return nil, fmt.Errorf("invalid guest journal %s: refusing to prune GPU image cache", entry.Name())
 		}
 		inUse[r.Spec.Image] = true
 	}
@@ -525,10 +511,12 @@ func (h *Host) pruneGPUCache() {
 		return
 	}
 	inUse, err := h.retainedGPUImages()
-	if err != nil {
-		return
+	if err == nil {
+		_, err = h.images.Prune(inUse, driverimage.DefaultKeep)
 	}
-	_, _ = h.images.Prune(inUse, driverimage.DefaultKeep)
+	if err != nil && h.log != nil {
+		h.log.Warn("GPU cache pruning incomplete", "error", err)
+	}
 }
 
 // VerifyNetwork reproves a networked guest's endpoint, port policy and the

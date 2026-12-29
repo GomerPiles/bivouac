@@ -51,6 +51,7 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 		return err
 	}
 	defer func() { _ = host.Close() }()
+	host.log = log
 	if cfg.GPUDriverCache {
 		host.images, err = driverimage.Open(filepath.Join(cfg.Root, "gpu-images"))
 		if err != nil {
