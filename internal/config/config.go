@@ -390,6 +390,14 @@ func Parse(data []byte) (*Config, error) {
 		}
 		return nil, fmt.Errorf("config: unknown keys: %s", strings.Join(keys, ", "))
 	}
+	// The TOML decoder matches struct fields case-insensitively while
+	// md.IsDefined is case-sensitive, so non-lowercase keys would silently
+	// lose explicit settings or compete in an unspecified order.
+	for _, k := range md.Keys() {
+		if s := k.String(); s != strings.ToLower(s) {
+			return nil, fmt.Errorf("config: keys must be lowercase: %s", s)
+		}
+	}
 	c.applyDefaults()
 	c.applyCacheDefaults(md)
 	c.applyPresenceDefaults(md)

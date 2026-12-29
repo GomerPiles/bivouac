@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -28,6 +29,16 @@ type fakePresence struct {
 	err    error
 }
 
+func knownSample(locked bool, idle time.Duration) presence.Sample {
+	return presence.Sample{
+		Locked:      locked,
+		LockedKnown: true,
+		Idle:        idle,
+		IdleKnown:   true,
+		BusyKnown:   true,
+	}
+}
+
 func (f *fakePresence) set(s presence.Sample) {
 	f.mu.Lock()
 	f.sample, f.err = s, nil
@@ -41,6 +52,10 @@ func (f *fakePresence) Sample(context.Context) (presence.Sample, error) {
 }
 
 func newPresenceHarness(t *testing.T, mutate func(*config.Config), sampler presence.Sampler) *harness {
+	return newPresenceHarnessOpts(t, mutate, sampler, false)
+}
+
+func newPresenceHarnessOpts(t *testing.T, mutate func(*config.Config), sampler presence.Sampler, sweep bool) *harness {
 	t.Helper()
 	cfg, err := config.Parse([]byte(config.Example + "\n[presence]\nenabled = true\nidle_after = \"10m\"\nlock_grace = \"0s\"\n"))
 	if err != nil {
@@ -77,7 +92,7 @@ func newPresenceHarness(t *testing.T, mutate func(*config.Config), sampler prese
 		Log:    slog.New(slog.NewTextHandler(os.Stderr, nil)),
 		LogDir: dir, DiagDir: filepath.Join(dir, "diag"), Wake: wake,
 		NewID:        func() string { return fmt.Sprintf("i%d", n.Add(1)) },
-		PollInterval: 20 * time.Millisecond, Tick: 20 * time.Millisecond, SurplusGrace: 100 * time.Millisecond, CleanupRetry: 20 * time.Millisecond, NoSweep: true,
+		PollInterval: 20 * time.Millisecond, Tick: 20 * time.Millisecond, SurplusGrace: 100 * time.Millisecond, CleanupRetry: 20 * time.Millisecond, NoSweep: !sweep,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +123,7 @@ func TestNewRequiresPresenceSamplerWhenEnabled(t *testing.T) {
 }
 
 func TestPresenceDrainAutoPauseAndResume(t *testing.T) {
-	ps := &fakePresence{sample: presence.Sample{Locked: false, Idle: time.Second, IdleKnown: true}}
+	ps := &fakePresence{sample: knownSample(false, time.Second)}
 	h := newPresenceHarness(t, nil, ps)
 	h.setMode(control.ModeOn)
 
@@ -141,7 +156,7 @@ func TestPresenceDrainAutoPauseAndResume(t *testing.T) {
 	}
 
 	// User locks screen -> resumes polling and launches guest for the assigned job.
-	ps.set(presence.Sample{Locked: true, Idle: 0, IdleKnown: true})
+	ps.set(knownSample(true, 0))
 	h.eventually("polling and booting", func() bool {
 		return h.m.Phase() == "polling" && h.instanceNamed(state.PhaseBooting) != nil
 	})
@@ -157,7 +172,7 @@ func TestPresenceDrainAutoPauseAndResume(t *testing.T) {
 	h.eventually("running", func() bool { return h.instanceNamed(state.PhaseRunning) != nil })
 
 	// User returns while job is running: on_active=drain lets job finish, then pauses.
-	ps.set(presence.Sample{Locked: false, Idle: 0, IdleKnown: true})
+	ps.set(knownSample(false, 0))
 	h.eventually("draining on return", func() bool { return h.m.Phase() == "draining" })
 	time.Sleep(80 * time.Millisecond)
 	if h.instanceNamed(state.PhaseRunning) == nil {
@@ -189,7 +204,7 @@ func TestPresenceDrainAutoPauseAndResume(t *testing.T) {
 }
 
 func TestPresenceStopCancelsActiveJobImmediately(t *testing.T) {
-	ps := &fakePresence{sample: presence.Sample{Locked: true, Idle: 0, IdleKnown: true}}
+	ps := &fakePresence{sample: knownSample(true, 0)}
 	h := newPresenceHarness(t, func(cfg *config.Config) {
 		cfg.Presence.OnActive = config.PresenceStop
 	}, ps)
@@ -216,7 +231,7 @@ func TestPresenceStopCancelsActiveJobImmediately(t *testing.T) {
 	h.eventually("running", func() bool { return h.instanceNamed(state.PhaseRunning) != nil })
 
 	// User unlocks -> on_active=stop immediately tears down the running guest.
-	ps.set(presence.Sample{Locked: false, Idle: 0, IdleKnown: true})
+	ps.set(knownSample(false, 0))
 	h.eventually("torn down and paused", func() bool {
 		return h.m.Phase() == "paused" && len(h.store.List()) == 0
 	})
@@ -232,8 +247,304 @@ func TestPresenceStopCancelsActiveJobImmediately(t *testing.T) {
 	}
 }
 
+// Regression test: with on_active="stop" and nonzero lock_grace, restarting the
+// controller while the screen remains locked must adopt and preserve the
+// running guest during lock grace rather than cancelling it.
+func TestPresenceRecoveryPreservesAdoptedJobDuringLockGrace(t *testing.T) {
+	ps := &fakePresence{sample: knownSample(true, 0)}
+	h := newPresenceHarness(t, func(cfg *config.Config) {
+		cfg.Presence.OnActive = config.PresenceStop
+		cfg.Presence.LockGrace.Duration = 0
+	}, ps)
+	h.setMode(control.ModeOn)
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	done1 := h.run(ctx1)
+
+	h.gh.Push(&github.Message{
+		MessageID:  1,
+		Statistics: &github.Statistics{TotalAssignedJobs: 1},
+	})
+	h.eventually("booting", func() bool { return h.instanceNamed(state.PhaseBooting) != nil })
+	inst := h.instanceNamed(state.PhaseBooting)
+	h.fp.MarkReady(inst.Name)
+	h.eventually("listening", func() bool { return h.instanceNamed(state.PhaseListening) != nil })
+	h.gh.Push(&github.Message{
+		MessageID:          2,
+		JobStartedMessages: []*scalesetJobStarted{github.JobStarted(503, inst.Name)},
+		Statistics:         &github.Statistics{TotalAssignedJobs: 1, TotalRunningJobs: 1},
+	})
+	h.fp.MarkJobRunning(inst.Name)
+	h.eventually("running", func() bool { return h.instanceNamed(state.PhaseRunning) != nil })
+
+	// Stop the first manager via context cancellation, preserving the guest.
+	cancel1()
+	if err := <-done1; err != nil {
+		t.Fatal(err)
+	}
+	if len(h.fp.Names()) != 1 {
+		t.Fatalf("guest did not survive controller shutdown: %v", h.fp.Names())
+	}
+
+	// Start a fresh manager on the same state dir with a nonzero lock_grace.
+	store2, err := state.Open(h.dir, func() string { return "ctl-test" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg2, err := config.Parse([]byte(config.Example + "\n[presence]\nenabled = true\nidle_after = \"10m\"\nlock_grace = \"300ms\"\non_active = \"stop\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cfg2.Providers["macos"]
+	p.MaxInstances = 2
+	p.VZ.ForeignSlots = 0
+	p.VZ.CPU, p.VZ.MemoryGB = 0, 0
+	cfg2.Providers["macos"] = p
+
+	m2, err := New(Options{
+		Config: cfg2, Store: store2, Files: h.files,
+		Providers: map[string]provider.Provider{"macos": h.fp},
+		GitHub:    h.gh, JIT: h.gh,
+		Host: hostinfo.Info{CPUs: 10, MemoryBytes: 32 << 30}, Presence: ps,
+		Log:    slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		LogDir: h.dir, DiagDir: filepath.Join(h.dir, "diag"),
+		NewID:        func() string { return "i2" },
+		PollInterval: 20 * time.Millisecond, Tick: 20 * time.Millisecond, CleanupRetry: 20 * time.Millisecond, NoSweep: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	done2 := make(chan error, 1)
+	go func() { done2 <- m2.Run(ctx2) }()
+
+	// During lock_grace, status must be pending/draining and the adopted guest
+	// must keep running (never cancelled by on_active="stop").
+	h.eventually("lock grace draining", func() bool {
+		s, _ := h.files.ReadStatus()
+		return s != nil && s.Presence != nil && s.Presence.State == string(presence.StatePending) && s.Presence.Reason == "lock grace" && s.Phase == "draining"
+	})
+	time.Sleep(100 * time.Millisecond)
+	if len(h.fp.Names()) != 1 {
+		t.Fatalf("lock grace cancelled adopted running guest: %v", h.fp.Names())
+	}
+
+	// Once lock_grace completes, manager resumes polling with the guest still intact.
+	h.eventually("polling after lock grace", func() bool { return m2.Phase() == "polling" })
+	if len(h.fp.Names()) != 1 {
+		t.Fatalf("adopted guest lost after lock grace: %v", h.fp.Names())
+	}
+
+	// Finish the adopted job cleanly.
+	h.fp.ExitRunner(inst.Name, 0)
+	h.eventually("adopted guest finished", func() bool { return len(store2.List()) == 0 })
+
+	h.setMode(control.ModeOff)
+	select {
+	case err := <-done2:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second manager did not exit")
+	}
+}
+
+// Regression test: a booting or idle scale-set sweep must not register or keep
+// listening once automatic drain begins, while a sweep whose runner already
+// became busy concurrently is preserved.
+func TestPresenceDrainAbortsBootingAndIdleSweeps(t *testing.T) {
+	ps := &fakePresence{sample: knownSample(true, 0)}
+	h := newPresenceHarnessOpts(t, nil, ps, true)
+	h.setMode(control.ModeOn)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := h.run(ctx)
+
+	// Opening session starts a sweep with zero assigned jobs.
+	h.eventually("booting sweep", func() bool {
+		i := h.instanceNamed(state.PhaseBooting)
+		return i != nil && i.Sweep
+	})
+	first := h.instanceNamed(state.PhaseBooting)
+
+	// User returns while sweep is still booting -> automatic drain begins.
+	ps.set(knownSample(false, 0))
+	h.eventually("draining", func() bool { return h.m.Phase() == "draining" })
+	h.fp.MarkReady(first.Name)
+
+	// Booting sweep must tear down before registering/starting a runner.
+	h.eventually("booting sweep withdrawn", func() bool {
+		return h.m.Phase() == "paused" && len(h.store.List()) == 0
+	})
+	for _, call := range h.fp.CallLog() {
+		if strings.Contains(call, "start-runner") {
+			t.Fatalf("booting sweep started runner after drain began: %s", call)
+		}
+	}
+	if h.gh.Registered(first.Name) {
+		t.Fatal("booting sweep left registered runner")
+	}
+
+	// User goes away again -> restored sweep launches and reaches listening.
+	ps.set(knownSample(true, 0))
+	h.eventually("second sweep booting", func() bool {
+		i := h.instanceNamed(state.PhaseBooting)
+		return i != nil && i.Sweep && i.ID != first.ID
+	})
+	second := h.instanceNamed(state.PhaseBooting)
+	h.fp.MarkReady(second.Name)
+	h.eventually("second sweep listening", func() bool {
+		i := h.instanceNamed(state.PhaseListening)
+		return i != nil && i.ID == second.ID
+	})
+
+	// Simulate busy-runner rejection when user returns: must keep the runner
+	// alive until GitHub accepts withdrawal.
+	h.gh.SetRemoveError(errors.New("runner busy"))
+	ps.set(knownSample(false, 0))
+	h.eventually("draining busy sweep", func() bool { return h.m.Phase() == "draining" })
+	time.Sleep(80 * time.Millisecond)
+	if len(h.fp.Names()) != 1 {
+		t.Fatal("withdrew sweep runner despite busy-runner rejection")
+	}
+
+	// Clear rejection -> idle sweep is withdrawn and guest disposed.
+	h.gh.SetRemoveError(nil)
+	h.eventually("idle sweep withdrawn", func() bool {
+		return h.m.Phase() == "paused" && len(h.store.List()) == 0 && !h.gh.Registered(second.Name)
+	})
+
+	h.setMode(control.ModeOff)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("daemon did not exit")
+	}
+}
+
+type blockingPresence struct {
+	started chan struct{}
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (b *blockingPresence) Sample(context.Context) (presence.Sample, error) {
+	if b.calls.Add(1) == 1 {
+		close(b.started)
+	}
+	<-b.release
+	return knownSample(false, 0), nil
+}
+
+// Regression test: a hung OS presence probe must not stall manual stop/off or
+// accumulate probe goroutines across timeouts.
+func TestPresenceHungProbeDoesNotStallManualControlsOrAccumulateWorkers(t *testing.T) {
+	bp := &blockingPresence{started: make(chan struct{}), release: make(chan struct{})}
+	defer close(bp.release)
+
+	cfg, err := config.Parse([]byte(config.Example + "\n[presence]\nenabled = true\nidle_after = \"10m\"\nlock_grace = \"0s\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cfg.Providers["macos"]
+	p.VZ.ForeignSlots = 0
+	p.VZ.CPU, p.VZ.MemoryGB = 0, 0
+	cfg.Providers["macos"] = p
+
+	dir := t.TempDir()
+	store, err := state.Open(dir, func() string { return "ctl-test" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := control.Files{Dir: dir}
+	if err := files.WriteMode(control.ModeOn); err != nil {
+		t.Fatal(err)
+	}
+	wake := make(chan struct{}, 1)
+	m, err := New(Options{
+		Config: cfg, Store: store, Files: files,
+		Providers:          map[string]provider.Provider{"macos": fake.New("macos", "ctl-test")},
+		GitHub:             github.NewFake(),
+		Host:               hostinfo.Info{CPUs: 10, MemoryBytes: 32 << 30},
+		Presence:           bp,
+		PresenceTimeout:    40 * time.Millisecond,
+		PresenceErrorGrace: 40 * time.Millisecond,
+		Log:                slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		LogDir:             dir, DiagDir: filepath.Join(dir, "diag"), Wake: wake,
+		NewID: func() string { return "i1" },
+		Tick:  15 * time.Millisecond, NoSweep: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- m.Run(ctx) }()
+
+	select {
+	case <-bp.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("probe never started")
+	}
+
+	// Wait past multiple timeout intervals: must fail safe to pending without
+	// spawning additional probe workers.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if s, _ := files.ReadStatus(); s != nil && s.Presence != nil && s.Presence.Reason == "presence unavailable" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if calls := bp.calls.Load(); calls != 1 {
+		t.Fatalf("expected single bounded probe worker, got %d concurrent/accumulated calls", calls)
+	}
+
+	// Manual stop and off must apply immediately despite the still-blocked probe.
+	if err := files.WriteMode(control.ModeStop); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && m.Phase() != "idle" {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if m.Phase() != "idle" {
+		t.Fatalf("manual stop stalled behind hung probe: phase=%q", m.Phase())
+	}
+
+	if err := files.WriteMode(control.ModeOff); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("manual off stalled behind hung probe")
+	}
+}
+
 func TestPresenceDoesNotOverrideManualDrainOrOff(t *testing.T) {
-	ps := &fakePresence{sample: presence.Sample{Locked: true, Idle: 0, IdleKnown: true}}
+	ps := &fakePresence{sample: knownSample(true, 0)}
 	h := newPresenceHarness(t, nil, ps)
 	h.setMode(control.ModeDrain)
 
@@ -266,7 +577,7 @@ func TestPresenceDoesNotOverrideManualDrainOrOff(t *testing.T) {
 }
 
 func TestPresenceJITWithdrawsAndRefillsIdlePool(t *testing.T) {
-	ps := &fakePresence{sample: presence.Sample{Locked: false, Idle: 0, IdleKnown: true}}
+	ps := &fakePresence{sample: knownSample(false, 0)}
 	h := newPresenceHarness(t, func(cfg *config.Config) {
 		cfg.GitHub.Demand = config.DemandJIT
 		p := cfg.Providers["macos"]
@@ -288,7 +599,7 @@ func TestPresenceJITWithdrawsAndRefillsIdlePool(t *testing.T) {
 	}
 
 	// User goes idle -> idle pool fills.
-	ps.set(presence.Sample{Locked: false, Idle: 15 * time.Minute, IdleKnown: true})
+	ps.set(knownSample(false, 15*time.Minute))
 	h.eventually("jit idle runner booting", func() bool {
 		return h.m.Phase() == "maintaining idle pool" && h.instanceNamed(state.PhaseBooting) != nil
 	})
@@ -299,7 +610,7 @@ func TestPresenceJITWithdrawsAndRefillsIdlePool(t *testing.T) {
 	})
 
 	// User becomes active again -> idle runner withdrawn and guest disposed.
-	ps.set(presence.Sample{Locked: false, Idle: time.Second, IdleKnown: true})
+	ps.set(knownSample(false, time.Second))
 	h.eventually("jit idle runner retired and paused", func() bool {
 		return h.m.Phase() == "paused" && len(h.store.List()) == 0
 	})
@@ -328,7 +639,7 @@ func (p *presenceActivatorProvider) Activate(context.Context) error {
 func (p *presenceActivatorProvider) Deactivate(context.Context) error { return nil }
 
 func TestPresenceDefersRuntimeActivationUntilAway(t *testing.T) {
-	ps := &fakePresence{sample: presence.Sample{Locked: false, Idle: time.Second, IdleKnown: true}}
+	ps := &fakePresence{sample: knownSample(false, time.Second)}
 	cfg, err := config.Parse([]byte(config.Example + "\n[presence]\nenabled = true\nidle_after = \"10m\"\nlock_grace = \"0s\"\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -381,7 +692,7 @@ func TestPresenceDefersRuntimeActivationUntilAway(t *testing.T) {
 	}
 
 	// Lock screen -> away -> host runtime activates and enters polling.
-	ps.set(presence.Sample{Locked: true, Idle: 0, IdleKnown: true})
+	ps.set(knownSample(true, 0))
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) && (m.Phase() != "polling" || act.activations.Load() == 0) {
 		time.Sleep(10 * time.Millisecond)

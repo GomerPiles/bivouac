@@ -69,16 +69,18 @@ The session stays open in drain and stop to preserve pending assignments
 and receive job-completion messages.
 
 - **Optional host-presence auto-pause (`[presence]`).** Disabled by default.
-  When enabled and the durable operator mode is `on`, the manager samples
-  interactive host use each tick (macOS: CoreGraphics session lock + HID idle
-  + IOKit display-sleep assertions via purego; Windows: `GetLastInputInfo` +
-  `WTSQuerySessionInformationW` + `SHQueryUserNotificationState`). While the
-  host is active (or unlocked with a fullscreen app, presentation mode, or
-  display-sleep assertion, or after sustained probe failure), effective mode
-  becomes `drain` or `stop` (`on_active`), reporting phase `paused` once no
-  guests remain; when locked (after `lock_grace`, if `resume_on_lock`) or
-  idle for `idle_after`, admission resumes. Explicit manual `drain`, `stop`,
-  and `off` always take precedence. See `internal/presence`.
+  When enabled and the durable operator mode is `on`, the manager runs at most
+  one asynchronous host-use probe at a time (macOS: CoreGraphics console
+  ownership, session lock, and HID idle + IOKit display-sleep assertions via
+  purego; Windows: `WTSGetActiveConsoleSessionId`, `GetLastInputInfo`,
+  `WTSQuerySessionInformationW`, and `SHQueryUserNotificationState`). Positive
+  interactive use (or another user owning the console) applies `on_active`
+  (`drain` or `stop`); initialization, `lock_grace`, and sustained probe
+  failures hold new admissions (`pending` → `drain`) without cancelling adopted
+  jobs. Admission resumes when locked (after `lock_grace`, if `resume_on_lock`)
+  or idle for `idle_after` with a known non-busy state. Explicit manual
+  `drain`, `stop`, and `off` never block on sampling and always take
+  precedence. See `internal/presence`.
 
 The daemon and `vz cleanup` take the same exclusive state-directory lock.
 

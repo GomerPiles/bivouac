@@ -45,13 +45,16 @@ func TestPresenceDefaultsAndModes(t *testing.T) {
 
 func TestPresenceValidationRejects(t *testing.T) {
 	cases := map[string]string{
-		"neither idle nor lock":  "\n[presence]\nenabled = true\nidle_after = \"0s\"\nresume_on_lock = false\n",
-		"bad on_active":          "\n[presence]\nenabled = true\non_active = \"off\"\n",
-		"negative idle_after":    "\n[presence]\nenabled = true\nidle_after = \"-1m\"\n",
-		"excessive idle_after":   "\n[presence]\nenabled = true\nidle_after = \"25h\"\n",
-		"negative lock_grace":    "\n[presence]\nenabled = true\nlock_grace = \"-1s\"\n",
-		"excessive lock_grace":   "\n[presence]\nenabled = true\nlock_grace = \"2h\"\n",
-		"bad on_active disabled": "\n[presence]\nenabled = false\non_active = \"bogus\"\n",
+		"neither idle nor lock":    "\n[presence]\nenabled = true\nidle_after = \"0s\"\nresume_on_lock = false\n",
+		"bad on_active":            "\n[presence]\nenabled = true\non_active = \"off\"\n",
+		"negative idle_after":      "\n[presence]\nenabled = true\nidle_after = \"-1m\"\n",
+		"excessive idle_after":     "\n[presence]\nenabled = true\nidle_after = \"25h\"\n",
+		"negative lock_grace":      "\n[presence]\nenabled = true\nlock_grace = \"-1s\"\n",
+		"excessive lock_grace":     "\n[presence]\nenabled = true\nlock_grace = \"2h\"\n",
+		"bad on_active disabled":   "\n[presence]\nenabled = false\non_active = \"bogus\"\n",
+		"uppercase presence table": "\n[Presence]\nenabled = true\nresume_on_lock = false\nidle_after = \"2h\"\nlock_grace = \"10m\"\n",
+		"uppercase presence key":   "\n[presence]\nEnabled = true\n",
+		"uppercase cache table":    "\n[Cache]\nenabled = false\n",
 	}
 	for name, extra := range cases {
 		if _, err := Parse([]byte(Example + extra)); err == nil {
