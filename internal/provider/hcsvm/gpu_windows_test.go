@@ -4,10 +4,13 @@ package hcsvm
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/GomerPiles/bivouac/internal/provider"
 	"github.com/GomerPiles/bivouac/internal/vmhost"
 )
 
@@ -72,7 +75,7 @@ func TestGPUAdmissionRecovery(t *testing.T) {
 		}
 		now = now.Add(time.Duration(minutes)*time.Minute - time.Second)
 		a := p.Admission()
-		if !a.Blocked || !strings.Contains(a.Reason, "retry after") || strings.Contains(a.Reason, "private details") || other.Admission().Blocked {
+		if !a.Blocked || !strings.Contains(a.Reason, "Retry after") || strings.Contains(a.Reason, "private details") || other.Admission().Blocked {
 			t.Fatal("incorrect admission during GPU outage", a)
 		}
 		now = now.Add(time.Second)
@@ -84,14 +87,79 @@ func TestGPUAdmissionRecovery(t *testing.T) {
 	if err := p.Create(t.Context(), spec()); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.verifyGPU([]byte(`{"hardware_d3d12":true}`)); err != nil {
+	if err := p.verifyGPU(p.gpuAttempt(), []byte(`{"hardware_d3d12":true}`)); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.verifyGPU([]byte(`{"software_only":true}`)); err == nil {
+	if err := p.verifyGPU(p.gpuAttempt(), []byte(`{"software_only":true}`)); err == nil {
 		t.Fatal("software admitted")
 	}
 	now = now.Add(time.Minute)
 	if p.Admission().Blocked {
 		t.Fatal("successful GPU proof did not reset retry delay")
+	}
+}
+
+func TestConcurrentGPUResults(t *testing.T) {
+	p, _, _ := fixture(t, true)
+	defer p.Close()
+	now := hostNow
+	p.now = func() time.Time { return now }
+	if err := p.Create(t.Context(), spec()); err != nil {
+		t.Fatal(err)
+	}
+	epoch := p.gpuAttempt()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() { p.gpuResult(epoch, "failed") })
+	}
+	wg.Wait()
+	if err := p.WaitReady(t.Context(), spec().Name); err != nil {
+		t.Fatal(err)
+	}
+	if !p.Admission().Blocked {
+		t.Fatal("late proof cleared sibling failure")
+	}
+	now = now.Add(time.Minute)
+	p.gpuResult(epoch, "late failure")
+	if p.Admission().Blocked {
+		t.Fatal("siblings extended retry delay")
+	}
+}
+
+func TestActivationResetsGPUFailure(t *testing.T) {
+	p, h := runtimeFixture(t)
+	defer p.Close()
+	p.gpuResult(p.gpuAttempt(), "failed")
+	h.err = errors.New("disconnected")
+	if p.Activate(t.Context()) == nil || !p.Admission().Blocked {
+		t.Fatal("failed activation cleared backoff")
+	}
+	h.err = nil
+	stale := p.gpuAttempt()
+	if err := p.Activate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p.gpuResult(stale, "stale")
+	if p.Admission().Blocked {
+		t.Fatal("stale failure after reactivation")
+	}
+}
+
+func TestGPUProofTransport(t *testing.T) {
+	for _, failure := range []error{provider.GuestAgentUnavailable, errors.Join(provider.GuestAgentTimeout, context.DeadlineExceeded), agentVersionRefusal{}} {
+		p, _, f := fixture(t, true)
+		if err := p.Create(t.Context(), spec()); err != nil {
+			t.Fatal(err)
+		}
+		f.runHook = func(command string, _ []byte) error {
+			if strings.HasSuffix(command, " gpu") {
+				return failure
+			}
+			return nil
+		}
+		if err := p.WaitReady(t.Context(), spec().Name); !errors.Is(err, failure) || p.Admission().Blocked {
+			t.Fatal("transport blamed on GPU", err)
+		}
+		p.Close()
 	}
 }

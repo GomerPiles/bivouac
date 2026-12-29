@@ -98,6 +98,7 @@ type Provider struct {
 	logger    *slog.Logger
 
 	mu        sync.Mutex
+	gpuEpoch  uint64
 	gpuRetry  time.Time
 	gpuDelay  time.Duration
 	gpuReason string
@@ -176,18 +177,19 @@ func (p *Provider) Create(ctx context.Context, spec provider.Spec) error {
 	if spec.Meta.CreatedAt != "" {
 		labels["created_at"] = spec.Meta.CreatedAt
 	}
+	epoch := p.gpuAttempt()
 	started := time.Now()
 	_, err := p.host.Create(ctx, vmhost.CreateRequest{
 		Name: spec.Name, Image: p.opts.Image, CPU: p.opts.CPU, MemoryMB: p.opts.MemoryMB, LazyMemory: p.opts.LazyMemory, GPU: p.opts.GPU, Network: true,
 		Services: []string{guestagent.ServiceID}, Labels: labels,
 	})
-	if vmhost.IsCode(err, vmhost.CodeGPU) {
-		p.gpuResult("GPU assignment failed; check the VM host GPU inventory and gpu_interface")
+	if ctx.Err() == nil && vmhost.IsCode(err, vmhost.CodeGPU) {
+		p.gpuResult(epoch, "GPU assignment failed. Run bivouac doctor and check available GPU partitions")
 	}
 	if err == nil {
 		returned := time.Now()
 		p.mu.Lock()
-		p.timings[spec.Name] = instanceTiming{createStarted: started, createReturned: returned}
+		p.timings[spec.Name] = instanceTiming{gpuEpoch: epoch, createStarted: started, createReturned: returned}
 		p.mu.Unlock()
 	}
 	return err
@@ -322,11 +324,11 @@ func (p *Provider) waitReady(ctx context.Context, name string) (report timingRep
 		report = t.finish("wait_ready_total", err)
 		p.emitTiming(ctx, "hcs readiness timings", report)
 	}()
-	err = p.ready(ctx, name, t)
+	err = p.ready(ctx, name, t, created.gpuEpoch)
 	return report, err
 }
 
-func (p *Provider) ready(ctx context.Context, name string, t *timing) error {
+func (p *Provider) ready(ctx context.Context, name string, t *timing, epoch uint64) error {
 	t.begin(stepSession)
 	s, g, err := p.session(ctx, name)
 	if err != nil {
@@ -406,12 +408,13 @@ func (p *Provider) ready(ctx context.Context, name string, t *timing) error {
 		out, err = s.Run(gpuCtx, guestCommand("gpu"), nil, 4096)
 		cancel()
 		if err != nil {
-			if ctx.Err() == nil {
-				p.gpuResult("guest GPU probe failed; check the guest display driver")
+			var transport provider.TransportFailure
+			if ctx.Err() == nil && !errors.As(err, &transport) && !errors.Is(err, provider.GuestAgentUnavailable) {
+				p.gpuResult(epoch, "guest GPU probe failed. Check the guest display driver")
 			}
 			return err
 		}
-		if err = p.verifyGPU(out); err != nil {
+		if err = p.verifyGPU(epoch, out); err != nil {
 			return err
 		}
 	}

@@ -916,8 +916,9 @@ random synthetic item.
 
 The VM host is the elevated half of the `hcs` provider: an optional service,
 installed once by an administrator, or an elevated foreground process with one
-UAC prompt per start. Hyper-V's compute and network services must already be
-running. Keep everything elevated in administrator-protected folders:
+UAC prompt per start. Start the compute and network services (`vmcompute`
+and `hns`). GPU guests also need Hyper-V Virtual Machine Management (`vmms`)
+and Windows PowerShell for WMI. Use administrator-protected directories under
 `%ProgramFiles%\bivouac\vmhost` (binary, configuration, journal root, images)
 and `%ProgramFiles%\bivouac\image-factory`.
 
@@ -983,21 +984,28 @@ runner_dir = 'C:\actions-runner'
 caching, `listen` and `guest_host` must stay literal loopback (the Windows
 defaults).
 
-For GPU guests, one partitionable GPU is selected automatically. With several,
-set `gpu_interface` in the administrator-protected `vmhost.json` and image
-factory JSON. Run this in elevated PowerShell to get each `Name` as a JSON string.
+GPU guests automatically use the highest-ranked partitionable adapter in
+Windows' high-performance order. If Windows cannot rank any of them, the
+first interface in sorted order wins. Guests can share one GPU while HCS
+can allocate partitions. Bivouac does not balance load across GPUs.
+
+To pin a GPU, set `gpu_interface` in the protected `vmhost.json` and image
+factory JSON. Run this in elevated PowerShell to list the eligible interfaces.
 
 ```powershell
-Get-VMHostPartitionableGpu | ForEach-Object { ConvertTo-Json -InputObject $_.Name }
+Get-CimInstance -Namespace root\virtualization\v2 -ClassName Msvm_PartitionableGpu |
+    ForEach-Object { ConvertTo-Json -InputObject $_.Name }
 ```
 
-Use the entire quoted value. A missing or ambiguous selection blocks GPU
-creation. After editing `vmhost.json`, use `bivouac off --wait`, confirm the
-service has stopped, then `bivouac on`.
+Use the entire quoted value. An unavailable pin blocks GPU creation.
+Remove the setting to restore automatic selection. After editing `vmhost.json`,
+use `bivouac off --wait`, confirm the service has stopped, then `bivouac on`.
+Run `bivouac doctor` to check selection through the running service.
 
 If `bivouac status` reports only software adapters, check the selected GPU
 and the image's display driver. Retry delays double from 1 minute to 15 minutes
-and reset on successful hardware proof. Status shows the next eligible time.
+and reset on successful hardware proof or provider reactivation. Status
+shows the next eligible time.
 For a read-only inventory check, set `BIVOUAC_GPU_INVENTORY_TEST=1` and run
 `go test -count=1 -run '^TestNativeGPUInventory$' ./internal/hcs`. Use
 `BIVOUAC_LAB_GPU_INTERFACE` for the raw name in this check and the HCS labs.
