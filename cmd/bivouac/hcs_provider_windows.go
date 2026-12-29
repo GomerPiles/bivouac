@@ -41,7 +41,11 @@ func checkVMHost(ctx context.Context, cfg config.HCS) error {
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	check := hcsvm.Options{Image: cfg.Image, CPU: uint32(cfg.CPU), MemoryMB: uint64(cfg.MemoryGB) * 1024} // #nosec G115 -- config bounds CPU and memory.
-	serving, err := check.CheckVMHost(callCtx, vmhost.NewClient())
+	client := vmhost.NewClient()
+	serving, err := check.CheckVMHost(callCtx, client)
+	if err == nil && cfg.GPU {
+		return client.CheckGPU(ctx)
+	}
 	if !serving {
 		if installed, state, stateErr := vmhost.ServiceState(); stateErr == nil && installed && state == svc.Stopped {
 			return errVMHostStopped

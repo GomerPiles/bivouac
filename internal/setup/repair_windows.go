@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -23,7 +24,11 @@ func Repair(ctx context.Context, sandbox bool) (bool, error) {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return false, errors.New("administrator privileges required to repair Windows prerequisites")
 	}
-	return repair(ctx, Preflight, systemCommand, sandbox)
+	inspect := HCSPreflight
+	if sandbox {
+		inspect = Preflight
+	}
+	return repair(ctx, inspect, systemCommand, sandbox)
 }
 
 type commandRunner func(ctx context.Context, exe string, args ...string) (int, error)
@@ -59,11 +64,8 @@ func repair(ctx context.Context, inspect func() []Check, run commandRunner, sand
 				continue
 			}
 			code, err = run(ctx, "dism.exe", "/Online", "/Quiet", "/NoRestart", "/Enable-Feature", "/All", "/FeatureName:Containers-DisposableClientVM")
-		case "Start hns", "Start vmcompute":
-			name := "hns"
-			if step == "Start vmcompute" {
-				name = "vmcompute"
-			}
+		case "Start hns", "Start vmcompute", "Start vmms":
+			name := strings.TrimPrefix(step, "Start ")
 			code, err = run(ctx, "sc.exe", "start", name)
 			if err == nil && (code == 0 || code == int(windows.ERROR_SERVICE_ALREADY_RUNNING)) {
 				if err := waitRunning(ctx, name, inspect); err != nil {

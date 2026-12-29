@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/GomerPiles/bivouac/internal/hcs"
 	"github.com/GomerPiles/bivouac/internal/hostinfo"
 	"github.com/GomerPiles/bivouac/internal/imagefactory"
 	"github.com/GomerPiles/bivouac/internal/setup"
@@ -98,6 +99,9 @@ func installSetupHost(ctx context.Context, account, source string) error {
 	if err != nil {
 		return err
 	}
+	if _, err = hcs.GPUAssignment(ctx, ""); err != nil {
+		return err
+	}
 	image, err := installHCSImage(ctx, dir, source)
 	if err != nil {
 		return err
@@ -150,7 +154,7 @@ func (w wizard) ensureHost(ctx context.Context) (vmhost.Info, error) {
 		if source != "" {
 			return vmhost.Info{}, errors.New(existingHCSHelp)
 		}
-		return info, nil
+		return info, vmhost.NewClient().CheckGPU(ctx)
 	}
 	installed, state, err := vmhost.ServiceState()
 	if err != nil {
@@ -199,5 +203,9 @@ func (w wizard) ensureHost(ctx context.Context) (vmhost.Info, error) {
 	if err = vmhost.StartService(start); err != nil {
 		return vmhost.Info{}, err
 	}
-	return hcsSnapshot(ctx)
+	info, err := hcsSnapshot(ctx)
+	if err != nil {
+		return vmhost.Info{}, err
+	}
+	return info, vmhost.NewClient().CheckGPU(ctx)
 }

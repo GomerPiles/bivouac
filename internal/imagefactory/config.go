@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/GomerPiles/bivouac/internal/guestagent"
+	"github.com/GomerPiles/bivouac/internal/hcs"
 	"github.com/GomerPiles/bivouac/internal/windesktop"
 )
 
@@ -39,6 +40,7 @@ type Config struct {
 	SetupAssets    []Asset    `json:"setup_assets"`
 	RenderProbe    PinnedFile `json:"render_probe"`
 	Drivers        []string   `json:"drivers"`
+	GPUInterface   string     `json:"gpu_interface,omitempty"`
 	Tools          []string   `json:"tools,omitempty"`
 	ImageRoot      string     `json:"image_root"`
 	Defender       string     `json:"defender"`
@@ -114,6 +116,9 @@ func within(root, path string) bool {
 	return p == r || strings.HasPrefix(p, r+`\`)
 }
 func (c Config) Validate() error {
+	if err := hcs.ValidateGPUInterface(c.GPUInterface); err != nil {
+		return err
+	}
 	// Configured paths are Windows paths whatever the build's OS, so split
 	// on backslashes rather than with filepath.
 	sourceDir := c.ISO[:max(strings.LastIndex(c.ISO, `\`), 0)]

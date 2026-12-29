@@ -57,7 +57,7 @@ func createReq(name string) Request {
 
 func TestUnlistedAccountsAreRefusedBeforeAnyWork(t *testing.T) {
 	s, n := serverFixture(t)
-	for _, req := range []Request{createReq("bivouac-a"), {Op: "info"}, {Op: "list"}} {
+	for _, req := range []Request{createReq("bivouac-a"), {Op: "info"}, {Op: "check-gpu"}, {Op: "list"}} {
 		if resp := call(t, s, eve, req); resp.Code != CodeRefused {
 			t.Fatal("unlisted account served", req.Op, resp)
 		}
@@ -569,5 +569,23 @@ func TestGuardLoopCancellationLeavesAdmissionAndGuestUnchanged(t *testing.T) {
 	<-done
 	if o := s.guests[g.Name]; o.busy || o.guardChecking || o.quarantined || o.guardDestroyed || s.admission != nil || f.block.calls != 0 || n.terminateCalls != 0 {
 		t.Fatal("canceling Guard changed admission or guest")
+	}
+}
+
+func TestCheckGPU(t *testing.T) {
+	s, n := serverFixture(t)
+	cfg := s.cfg
+	cfg.GPUInterface = "invalid\tname"
+	if cfg.Validate() == nil {
+		t.Fatal("invalid GPU pin accepted")
+	}
+	cfg.GPUInterface = "selected"
+	s = NewServer(s.host, cfg)
+	if r := call(t, s, alice, Request{Op: "check-gpu"}); r.Code != "" || n.gpuPin != "selected" {
+		t.Fatal("configured GPU was not checked")
+	}
+	n.gpuErr = errors.New("missing")
+	if r := call(t, s, alice, Request{Op: "check-gpu"}); r.Code != CodeGPU || s.info().Running != 0 || len(n.created) != 0 {
+		t.Fatal("failed GPU check allocated a guest or lost the error")
 	}
 }

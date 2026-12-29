@@ -42,6 +42,9 @@ func hcsPlan(ctx context.Context, out io.Writer, source string) error {
 		if err != nil {
 			return err
 		}
+		if err := vmhost.NewClient().CheckGPU(ctx); err != nil {
+			return err
+		}
 		return describeHCSHost(out, info, size)
 	}
 	if err := ctx.Err(); err != nil {

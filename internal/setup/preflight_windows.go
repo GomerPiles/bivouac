@@ -25,6 +25,11 @@ func Preflight() []Check {
 	}
 }
 
+// HCSPreflight adds the management service that publishes GPU-PV inventory.
+func HCSPreflight() []Check {
+	return append(Preflight(), serviceCheck("vmms"))
+}
+
 type whpStatus uint8
 
 const (

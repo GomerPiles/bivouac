@@ -76,6 +76,10 @@ func runFactory(ctx context.Context, c Config, log *slog.Logger) (result Manifes
 	if err = checkFinalInputs(c); err != nil {
 		return Manifest{}, err
 	}
+	gpu, err := hcs.GPUAssignment(ctx, c.GPUInterface)
+	if err != nil {
+		return Manifest{}, err
+	}
 	if len(c.Drivers) == 0 {
 		c.Drivers, err = driverimage.Discover()
 		if err != nil {
@@ -332,7 +336,7 @@ func runFactory(ctx context.Context, c Config, log *slog.Logger) (result Manifes
 		if e = system.Start(startCtx); e != nil {
 			return e
 		}
-		if e = system.Modify(startCtx, hcs.AssignDefaultGPU()); e != nil {
+		if e = system.Modify(startCtx, gpu); e != nil {
 			return e
 		}
 		p, e = system.Properties(startCtx)

@@ -82,7 +82,11 @@ func SandboxReady(ctx context.Context, expected string) error {
 
 // SandboxGPU checks the same desktop and hardware device as the listener.
 func SandboxGPU() bool {
-	return sandboxDesktop() == nil && hardwareD3D12() == nil
+	if sandboxDesktop() != nil {
+		return false
+	}
+	proof, err := hardwareD3D12()
+	return err == nil && proof.HardwareD3D12
 }
 
 func RunSandbox(ctx context.Context, jit []byte) error {
