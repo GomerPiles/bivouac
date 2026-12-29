@@ -8,13 +8,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"golang.org/x/sys/windows"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func fixture(t *testing.T) (*Cache, string, string, *int) {
@@ -42,7 +43,7 @@ func fixture(t *testing.T) (*Cache, string, string, *int) {
 		t.Fatal(err)
 	}
 	prepared := new(int)
-	c := &Cache{root: cacheDir, bases: map[string]base{}, recent: map[string]string{}, discover: func() ([]string, error) { return []string{driverDir}, nil }, check: noCheck, grant: noCheck, canRemove: noCheck,
+	c := &Cache{root: cacheDir, bases: map[string]base{}, recent: map[string]string{}, discover: func() ([]string, error) { return []string{driverDir}, nil }, check: noCheck, grant: noCheck,
 		createDisk: func(child, _ string) error { return os.WriteFile(child, []byte("differencing-parent"), 0600) },
 		prepare: func(_ context.Context, _ string, disk string, _ []string, packages []Package) error {
 			*prepared++
@@ -305,17 +306,101 @@ func TestCachePruneSkipsLockedDisk(t *testing.T) {
 		gens = append(gens, path)
 		time.Sleep(15 * time.Millisecond)
 	}
-	c.canRemove = func(path string) error {
-		if path == gens[0] {
-			return errors.New("in use")
-		}
-		return nil
+	held, err := os.Open(gens[0])
+	if err != nil {
+		t.Fatal(err)
 	}
 	res, err := c.Prune(nil, 2)
+	if closeErr := held.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(res.Removed) != 0 || res.SkippedInUse != 1 {
 		t.Fatalf("locked generation should have been skipped: %+v", res)
+	}
+	dir := filepath.Dir(gens[0])
+	extra := filepath.Join(dir, "unrelated")
+	if err := os.WriteFile(extra, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Prune(nil, 2); err == nil {
+		t.Fatal("unexpected file accepted")
+	}
+	for _, path := range []string{extra, gens[0], filepath.Join(dir, "receipt.json")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(extra); err != nil {
+		t.Fatal(err)
+	}
+	// A sharing violation during metadata cleanup must leave a retryable receipt.
+	held, err = os.Open(filepath.Join(dir, "receipt.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = c.Prune(nil, 2)
+	if closeErr := held.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil || res.SkippedInUse != 1 {
+		t.Fatal("locked receipt", res, err)
+	}
+	if _, err := os.Stat(gens[0]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("disk should be removed before receipt", err)
+	}
+	res, err = c.Prune(nil, 2)
+	if err != nil || len(res.Removed) != 1 || res.Removed[0] != filepath.Base(dir) {
+		t.Fatal("retry failed", res, err)
+	}
+}
+
+func TestPruneFailedRetainsLockedDiskAndUnknownPayload(t *testing.T) {
+	c, source, _, _ := fixture(t)
+	var dir string
+	c.prepare = func(_ context.Context, workspace, _ string, _ []string, packages []Package) error {
+		dir = workspace
+		target := filepath.Join(dir, "payload", payloadNames(packages)[0])
+		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte("partial"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return errors.New("interrupted")
+	}
+	if _, _, err := c.Ensure(t.Context(), source); err == nil || dir == "" {
+		t.Fatal("expected retained preparation")
+	}
+	disk := filepath.Join(dir, "disk.vhdx")
+	held, err := os.Open(disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.PruneFailed(nil)
+	if closeErr := held.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil || res.SkippedInUse != 1 {
+		t.Fatal("locked workspace", res, err)
+	}
+	extra := filepath.Join(dir, "payload", "unrelated")
+	if err := os.WriteFile(extra, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.PruneFailed(nil); err == nil {
+		t.Fatal("unexpected staged file accepted")
+	}
+	if _, err := os.Stat(disk); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(extra); err != nil {
+		t.Fatal(err)
+	}
+	res, err = c.PruneFailed(nil)
+	if err != nil || len(res.Removed) != 1 || res.Removed[0] != filepath.Base(dir) {
+		t.Fatal("retry failed", res, err)
 	}
 }

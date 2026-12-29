@@ -46,7 +46,6 @@ type Cache struct {
 	createDisk func(string, string) error
 	grant      func(string) error
 	space      func(string, int64) error
-	canRemove  func(string) error
 	closed     bool
 }
 
@@ -81,7 +80,7 @@ func Open(root string) (*Cache, error) {
 	if err != nil {
 		return nil, errors.New("GPU cache is already in use")
 	}
-	return &Cache{root: root, lock: lock, bases: map[string]base{}, recent: map[string]string{}, discover: Discover, check: winhost.CheckProtected, prepare: prepare, createDisk: func(child, parent string) error { return vhd.CreateDiffVhd(child, parent, 0) }, grant: grantRead, space: requireSpace, canRemove: checkExclusiveOpen}, nil
+	return &Cache{root: root, lock: lock, bases: map[string]base{}, recent: map[string]string{}, discover: Discover, check: winhost.CheckProtected, prepare: prepare, createDisk: func(child, parent string) error { return vhd.CreateDiffVhd(child, parent, 0) }, grant: grantRead, space: requireSpace}, nil
 }
 
 func (c *Cache) Close() error {
@@ -163,10 +162,7 @@ func (c *Cache) Ensure(ctx context.Context, source string) (string, bool, error)
 	}
 	// Failure deliberately retains this exact private workspace. An interrupted
 	// mount is never recursively deleted or treated as a reusable cache hit.
-	marker := struct {
-		Workspace string `json:"workspace"`
-		Key       string `json:"key"`
-	}{workspace, key}
+	marker := workspaceMarker{Workspace: workspace, Key: key, Payload: payloadNames(packages)}
 	if err = writeJSON(filepath.Join(workspace, "owner.json"), marker); err != nil {
 		return "", false, err
 	}
@@ -212,7 +208,9 @@ func (c *Cache) Ensure(ctx context.Context, source string) (string, bool, error)
 	}
 	// Remove staged host copies after confirmed VHDX detach and hashing so
 	// published generations do not retain duplicate driver payloads.
-	removePlainDir(filepath.Join(workspace, "payload"))
+	if err = removePayload(workspace, marker.Payload); err != nil {
+		return "", false, err
+	}
 	r := receipt{Key: key, Base: source, BaseSHA256: b.hash, Packages: packages, Size: info.Size(), SHA256: hash, CreatedAt: time.Now().UTC()}
 	if err = writeJSON(filepath.Join(workspace, "receipt.json"), r); err != nil {
 		return "", false, err
@@ -440,7 +438,5 @@ func prepare(ctx context.Context, workspace, disk string, paths []string, packag
 	if err != nil {
 		return fmt.Errorf("GPU offline preparation failed; private workspace retained: %w", err)
 	}
-	// Staged source files and the fixed script are retained with the receipt:
-	// no recursive cleanup can cross a potentially still-attached volume.
 	return nil
 }

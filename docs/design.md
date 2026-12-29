@@ -673,8 +673,10 @@ driver files. See `internal/driverimage`.
 - A hit verifies its receipt and disk checksum. The VM host automatically
   prunes older unused published generations beyond the newest two per base,
   preserving any parent referenced by a retained guest journal, the latest
-  generation per base, and any VHDX that cannot be opened exclusively. Failed
-  workspaces are never auto-deleted; operators clean them explicitly with
+  generation per base, and any VHDX that cannot be opened exclusively.
+  Cleanup preserves unknown files and keeps ownership metadata until the
+  disk and recorded payload have been removed. Only operators clean failed
+  workspaces with
   `vmhost gpu-cache --prune --include-failed`. Running jobs are not protected
   from a driver update.
 

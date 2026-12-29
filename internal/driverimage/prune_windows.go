@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -52,8 +53,9 @@ type PruneResult struct {
 }
 
 type workspaceMarker struct {
-	Workspace string `json:"workspace"`
-	Key       string `json:"key"`
+	Workspace string   `json:"workspace"`
+	Key       string   `json:"key"`
+	Payload   []string `json:"payload,omitempty"`
 }
 
 func (c *Cache) recordRecent(source, key string) {
@@ -63,32 +65,143 @@ func (c *Cache) recordRecent(source, key string) {
 	c.recent[strings.ToLower(source)] = key
 }
 
-func (c *Cache) removeCheck(path string) error {
-	if c.canRemove != nil {
-		return c.canRemove(path)
+func payloadNames(packages []Package) []string {
+	var names []string
+	for _, pkg := range packages {
+		for _, file := range pkg.Files {
+			names = append(names, filepath.Join(pkg.Name, file.Path))
+		}
 	}
-	return checkExclusiveOpen(path)
+	return names
 }
 
-// checkExclusiveOpen proves no live VM or VHD mount holds disk.vhdx open.
-func checkExclusiveOpen(path string) error {
-	p, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return errors.New("invalid GPU image path")
+// Only remove staged paths recorded before preparation. A failed copy may
+// have left any subset of the inventory, including empty directories.
+func removePayload(dir string, names []string) error {
+	root := filepath.Join(dir, "payload")
+	if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
-	if err != nil {
-		return errors.New("GPU image is in use")
+	allowed := map[string]bool{root: true}
+	for _, name := range names {
+		if !filepath.IsLocal(name) || filepath.Clean(name) != name || name == "." {
+			return errors.New("invalid GPU payload path")
+		}
+		path := filepath.Join(root, name)
+		allowed[path] = false
+		for parent := filepath.Dir(name); parent != "."; parent = filepath.Dir(parent) {
+			allowed[filepath.Join(root, parent)] = true
+		}
 	}
-	return windows.CloseHandle(h)
+	var paths []string
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		isDir, ok := allowed[path]
+		if !ok || isDir != entry.IsDir() || (!isDir && !entry.Type().IsRegular()) {
+			return errors.New("unexpected GPU payload entry")
+		}
+		paths = append(paths, path)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for i := len(paths) - 1; i >= 0; i-- {
+		if err := os.Remove(paths[i]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func removePlainDir(path string) {
-	info, err := os.Lstat(path)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return
+func checkContents(dir string, failed bool) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
 	}
-	_ = os.RemoveAll(path)
+	for _, e := range entries {
+		switch e.Name() {
+		case "owner.json", "receipt.json", "prepare.ps1", "disk.vhdx":
+			if e.Type().IsRegular() {
+				continue
+			}
+		case "failure.json":
+			if failed && e.Type().IsRegular() {
+				continue
+			}
+		case "payload":
+			if e.IsDir() {
+				continue
+			}
+		case "mount":
+			if failed && e.IsDir() {
+				children, err := os.ReadDir(filepath.Join(dir, "mount"))
+				if err == nil && len(children) == 0 {
+					continue
+				}
+			}
+		}
+		return errors.New("unexpected GPU workspace entry")
+	}
+	return nil
+}
+
+// Hold the exclusive VHDX handle through deletion. Closing it after a probe
+// lets another opener strand a disk without its ownership record.
+func removeDiskAndPayload(dir string, size int64, payload []string) (err error) {
+	path := filepath.Join(dir, "disk.vhdx")
+	p, err := windows.UTF16PtrFromString(`\\?\` + path)
+	if err != nil {
+		return err
+	}
+	disk, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE|windows.DELETE, 0, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err == nil {
+		defer func() { err = errors.Join(err, windows.CloseHandle(disk)) }()
+		var info windows.ByHandleFileInformation
+		if err := windows.GetFileInformationByHandle(disk, &info); err != nil {
+			return err
+		}
+		actual := int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow)
+		if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || (size > 0 && actual != size) {
+			return errors.New("GPU disk identity differs")
+		}
+	} else if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		return err
+	}
+	if err := removePayload(dir, payload); err != nil {
+		return err
+	}
+	if disk != windows.InvalidHandle {
+		dispose := byte(1)
+		if err := windows.SetFileInformationByHandle(disk, windows.FileDispositionInfo, &dispose, 1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Remove the ownership record last so interrupted cleanup can resume.
+// Only failed preparations lack a disk size.
+func removeGeneration(dir string, size int64, payload []string) error {
+	failed := size == 0
+	if err := checkContents(dir, failed); err != nil {
+		return err
+	}
+	if err := removeDiskAndPayload(dir, size, payload); err != nil {
+		return err
+	}
+	first, last := "owner.json", "receipt.json"
+	if failed {
+		first, last = last, first
+	}
+	for _, file := range []string{"mount", "failure.json", "prepare.ps1", first, last} {
+		if err := os.Remove(filepath.Join(dir, file)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return os.Remove(dir)
 }
 
 func isPublishedKey(name string) bool {
@@ -220,7 +333,7 @@ func (c *Cache) Prune(inUse map[string]bool, keep int) (PruneResult, error) {
 
 	type gen struct {
 		key       string
-		baseKey   string
+		payload   []string
 		dir       string
 		size      int64
 		createdAt time.Time
@@ -251,7 +364,11 @@ func (c *Cache) Prune(inUse map[string]bool, keep int) (PruneResult, error) {
 			}
 		}
 		bk := strings.ToLower(r.Base)
-		byBase[bk] = append(byBase[bk], gen{key: name, baseKey: bk, dir: dir, size: r.Size, createdAt: ts})
+		g := gen{key: name, dir: dir, size: r.Size, createdAt: ts}
+		if _, err := os.Lstat(filepath.Join(dir, "payload")); err == nil {
+			g.payload = payloadNames(r.Packages)
+		}
+		byBase[bk] = append(byBase[bk], g)
 	}
 
 	var errs []error
@@ -272,18 +389,12 @@ func (c *Cache) Prune(inUse map[string]bool, keep int) (PruneResult, error) {
 				res.SkippedInUse++
 				continue
 			}
-			disk := filepath.Join(g.dir, "disk.vhdx")
-			if fi, err := os.Lstat(disk); err != nil || !fi.Mode().IsRegular() || fi.Mode()&os.ModeSymlink != 0 || fi.Size() != g.size {
+			if err := removeGeneration(g.dir, g.size, g.payload); err != nil {
 				res.Kept++
-				continue
-			}
-			if err := c.removeCheck(disk); err != nil {
-				res.Kept++
-				res.SkippedInUse++
-				continue
-			}
-			if err := os.RemoveAll(g.dir); err != nil {
-				res.Kept++
+				if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+					res.SkippedInUse++
+					continue
+				}
 				errs = append(errs, err)
 				continue
 			}
@@ -322,27 +433,17 @@ func (c *Cache) PruneFailed(inUse map[string]bool) (PruneResult, error) {
 			continue
 		}
 		dir := filepath.Join(c.root, name)
-		if !c.validFailedWorkspace(dir, name) {
+		marker, ok := c.failedWorkspace(dir, name)
+		if !ok {
 			res.FailedWorkspaces++
 			continue
 		}
-		disk := filepath.Join(dir, "disk.vhdx")
-		if fi, err := os.Lstat(disk); err == nil {
-			if !fi.Mode().IsRegular() || fi.Mode()&os.ModeSymlink != 0 {
-				res.FailedWorkspaces++
-				continue
-			}
-			if err := c.removeCheck(disk); err != nil {
+		if err := removeGeneration(dir, 0, marker.Payload); err != nil {
+			res.FailedWorkspaces++
+			if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 				res.SkippedInUse++
-				res.FailedWorkspaces++
 				continue
 			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			res.FailedWorkspaces++
-			continue
-		}
-		if err := os.RemoveAll(dir); err != nil {
-			res.FailedWorkspaces++
 			errs = append(errs, err)
 			continue
 		}
@@ -352,24 +453,24 @@ func (c *Cache) PruneFailed(inUse map[string]bool) (PruneResult, error) {
 	return res, errors.Join(errs...)
 }
 
-func (c *Cache) validFailedWorkspace(dir, name string) bool {
+func (c *Cache) failedWorkspace(dir, name string) (workspaceMarker, bool) {
 	if !isFailedWorkspaceName(name) || c.check(dir) != nil {
-		return false
+		return workspaceMarker{}, false
 	}
-	raw, err := readRegularBounded(filepath.Join(dir, "owner.json"), 64<<10)
+	raw, err := readRegularBounded(filepath.Join(dir, "owner.json"), 4<<20)
 	if err != nil {
-		return false
+		return workspaceMarker{}, false
 	}
 	var m workspaceMarker
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&m) != nil || !errors.Is(dec.Decode(new(any)), io.EOF) {
-		return false
+		return workspaceMarker{}, false
 	}
 	if !isPublishedKey(m.Key) || !strings.EqualFold(filepath.Clean(m.Workspace), filepath.Clean(dir)) {
-		return false
+		return workspaceMarker{}, false
 	}
-	return true
+	return m, true
 }
 
 func (c *Cache) readOwnedPublished(dir, name string) (receipt, bool) {
