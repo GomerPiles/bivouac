@@ -983,6 +983,25 @@ runner_dir = 'C:\actions-runner'
 caching, `listen` and `guest_host` must stay literal loopback (the Windows
 defaults).
 
+For GPU guests, one partitionable GPU is selected automatically. With several,
+set `gpu_interface` in the administrator-protected `vmhost.json` and image
+factory JSON. Run this in elevated PowerShell to get each `Name` as a JSON string.
+
+```powershell
+Get-VMHostPartitionableGpu | ForEach-Object { ConvertTo-Json -InputObject $_.Name }
+```
+
+Use the entire quoted value. A missing or ambiguous selection blocks GPU
+creation. After editing `vmhost.json`, use `bivouac off --wait`, confirm the
+service has stopped, then `bivouac on`.
+
+If `bivouac status` reports only software adapters, check the selected GPU
+and the image's display driver. Retry delays double from 1 minute to 15 minutes
+and reset on successful hardware proof. Status shows the next eligible time.
+For a read-only inventory check, set `BIVOUAC_GPU_INVENTORY_TEST=1` and run
+`go test -count=1 -run '^TestNativeGPUInventory$' ./internal/hcs`. Use
+`BIVOUAC_LAB_GPU_INTERFACE` for the raw name in this check and the HCS labs.
+
 For an end-to-end check, use a separate home with REST JIT demand, one
 isolated label, `idle_pool = 1` and `max_instances = 1`. Run
 `bivouac on --wait`, push a throwaway workflow on an orphan branch twice and
