@@ -168,11 +168,11 @@ func TestWithStoppedDaemonDoesNotRestartFailedUnrestoredSwap(t *testing.T) {
 	}
 	release := fakeManager(t, e, 10)
 	launched := 0
-	prepare := func(context.Context) (backgroundLaunch, error) {
-		return func(context.Context) error {
+	prepare := func(ctx context.Context) (backgroundLaunch, error) {
+		return func(ctx context.Context) error {
 			launched++
-			return nil
-		}, nil
+			return ctx.Err()
+		}, ctx.Err()
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
