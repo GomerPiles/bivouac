@@ -309,7 +309,7 @@ func (e env) runUpdateApply(ctx context.Context, src selfupdate.Source, installD
 
 	files := bundleInstallFiles(host.Platform)
 	store := e.selfUpdateStore()
-	return e.withStoppedDaemon(ctx, !noRestart, e.prepareLaunch, func() (bool, error) {
+	return e.withStoppedDaemon(ctx, !noRestart, e.updateLaunch(installDir), func() (bool, error) {
 		backup, err := store.SwapFiles(host.Version, manifest.Version, staged.Dir, installDir, files)
 		if err != nil {
 			// If no transaction remains pending, originals are intact so restore prior daemon state.
@@ -344,10 +344,11 @@ func (e env) runUpdateApply(ctx context.Context, src selfupdate.Source, installD
 func (e env) updateRollback(ctx context.Context, noRestart bool, out io.Writer) error {
 	store := e.selfUpdateStore()
 	// Verify backup integrity BEFORE stopping a working daemon.
-	if _, err := store.VerifyBackup(); err != nil {
+	backup, err := store.VerifyBackup()
+	if err != nil {
 		return err
 	}
-	return e.withStoppedDaemon(ctx, !noRestart, e.prepareLaunch, func() (bool, error) {
+	return e.withStoppedDaemon(ctx, !noRestart, e.updateLaunch(backup.InstallDir), func() (bool, error) {
 		rec, err := store.Rollback()
 		if err != nil {
 			return false, err
