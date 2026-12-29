@@ -20,6 +20,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/hostinfo"
 	"github.com/GomerPiles/bivouac/internal/install"
 	"github.com/GomerPiles/bivouac/internal/macnetwork"
+	"github.com/GomerPiles/bivouac/internal/presence"
 	"github.com/GomerPiles/bivouac/internal/provider/vz"
 	"github.com/GomerPiles/bivouac/internal/provider/winsandbox"
 	"github.com/GomerPiles/bivouac/internal/secret"
@@ -150,6 +151,10 @@ func (e env) doctorTo(ctx context.Context, args []string, out io.Writer) error {
 
 	if cfg.Budget.ReserveCPU >= host.CPUs {
 		add("FAIL", "budget", "reserve_cpu leaves no CPUs for guests")
+	}
+
+	if cfg.Presence.Enabled {
+		doctorPresence(ctx, cfg.Presence, add)
 	}
 
 	plist, loaded, err := install.Installed(ctx)
@@ -325,6 +330,59 @@ func doctorDNS(ctx context.Context, name string, servers []string, allow func(ne
 	} else {
 		add("PASS", "DNS lookup "+name, "live lookup through the guest resolver path")
 	}
+}
+
+func doctorPresence(ctx context.Context, cfg config.Presence, add func(string, string, string)) {
+	sampler, err := presence.NewSampler()
+	if err != nil {
+		add("FAIL", "presence", err.Error())
+		return
+	}
+	if closer, ok := sampler.(io.Closer); ok {
+		defer func() { _ = closer.Close() }()
+	}
+	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	sample, err := sampler.Sample(pctx)
+	if err != nil {
+		add("FAIL", "presence", err.Error())
+		return
+	}
+	policy := presence.Policy{
+		IdleAfter:    cfg.IdleAfter.Duration,
+		ResumeOnLock: cfg.ResumeOnLock,
+		LockGrace:    cfg.LockGrace.Duration,
+	}
+	locked := "unknown"
+	if sample.LockedKnown {
+		locked = fmt.Sprintf("%v", sample.Locked)
+	}
+	idle := "unknown"
+	if sample.IdleKnown {
+		idle = sample.Idle.Round(time.Second).String()
+	}
+	busy := "unknown"
+	if sample.BusyKnown {
+		busy = fmt.Sprintf("%v", sample.Busy)
+		if sample.Busy && sample.BusyReason != "" {
+			busy += " (" + sample.BusyReason + ")"
+		}
+	}
+	detail := fmt.Sprintf("locked=%s, idle=%s, busy=%s; on_active=%s, idle_after=%s, resume_on_lock=%v, lock_grace=%s",
+		locked, idle, busy, cfg.OnActive, cfg.IdleAfter, cfg.ResumeOnLock, cfg.LockGrace)
+	if missing := policy.MissingSignals(sample); len(missing) > 0 {
+		msg := fmt.Sprintf("missing required signal(s): %s (%s)", strings.Join(missing, ", "), detail)
+		if len(sample.ProbeErrors) > 0 {
+			msg += "; errors: " + strings.Join(sample.ProbeErrors, "; ")
+		}
+		add("FAIL", "presence", msg)
+		return
+	}
+	if len(sample.ProbeErrors) > 0 {
+		add("WARN", "presence", fmt.Sprintf("%s; degraded optional probe(s): %s", detail, strings.Join(sample.ProbeErrors, "; ")))
+		return
+	}
+	add("PASS", "presence", detail)
 }
 
 func doctorVZBaseline(store, name string, p config.Provider, guest vz.GuestRuntime, add func(string, string, string)) {

@@ -55,6 +55,17 @@ func CheckInfo(info vmhost.Info, image string, cpu uint32, memoryMB uint64) erro
 }
 
 func (p *Provider) Activate(ctx context.Context) error {
+	if err := p.activate(ctx); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.gpuEpoch++
+	p.clearGPUFailure()
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *Provider) activate(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

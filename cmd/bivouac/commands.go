@@ -87,7 +87,7 @@ func (e env) publishMode(ctx context.Context, mode control.Mode, wait bool) erro
 	if wait {
 		switch mode {
 		case control.ModeOn:
-			return e.waitForPhase(ctx, 5*time.Minute, "polling", "maintaining idle pool")
+			return e.waitForPhase(ctx, 5*time.Minute, "polling", "maintaining idle pool", "paused")
 		case control.ModeOff:
 			return e.waitForPhase(ctx, 3*time.Hour, "exiting")
 		default:

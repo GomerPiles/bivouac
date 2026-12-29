@@ -206,7 +206,7 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		return w.probeSandbox(ctx, layout, win, size.MemoryGB)
 	}
 	sizeErr := previewSetup(host, out, sandbox)
-	inspect := setup.Preflight
+	inspect := setup.HCSPreflight
 	if sandbox {
 		inspect = func() []setup.Check { return sandboxPreflight(ctx) }
 	}

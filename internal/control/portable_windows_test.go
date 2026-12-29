@@ -142,11 +142,20 @@ if ($errors.Count) { throw 'Portable control script did not parse' }
 $guard=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Assert-ManagerLaunchContext'},$true)
 if (!$guard) { throw 'Manager context guard missing' }
 . ([scriptblock]::Create($guard.Extent.Text))
-try { Assert-ManagerLaunchContext } catch {
-    if ($_.Exception.Message -like 'Cannot start a persistent manager inside a Windows process job*') { exit 0 }
-    throw
+for ($i=0; $i -lt 5; $i++) {
+    [GC]::Collect()
+    [GC]::WaitForPendingFinalizers()
+    $blocked=$false
+    try { Assert-ManagerLaunchContext } catch {
+        if ($_.Exception.Message -like 'Cannot start a persistent manager inside a Windows process job*') {
+            $blocked=$true
+        } else {
+            throw
+        }
+    }
+    if (!$blocked) { throw 'Manager launch accepted an inherited Windows job' }
 }
-throw 'Manager launch accepted an inherited Windows job'
+exit 0
 `
 	path := filepath.Join(dir, "fixture.ps1")
 	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {

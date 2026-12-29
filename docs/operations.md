@@ -29,6 +29,25 @@ caching is set up; diagnostics keep `guest/performance.json`. Controller cache
 counters reset at manager restart. Updating the binary needs the normal drain;
 existing clones keep their bootstrap.
 
+### Auto-pause while using the host
+
+Add `[presence]` to `config.toml` (macOS or Windows) and restart bivouac so
+jobs run only while the machine is idle or locked:
+
+```toml
+[presence]
+enabled = true
+idle_after = "10m"     # "0s" for lock-only
+resume_on_lock = true
+lock_grace = "30s"
+on_active = "drain"    # "drain" (finish active job) or "stop" (cancel now)
+```
+
+`bivouac doctor` verifies the host presence probe; `bivouac status` reports
+`presence:` and phase `paused` while held. Keep system sleep disabled while
+allowing the display to sleep so CI can run while locked or idle. Explicit
+`drain`, `stop`, and `off` override auto-resume.
+
 ## Actions runner updates
 
 Each GitHub.com host checks at startup in On mode and roughly every six
@@ -917,8 +936,9 @@ random synthetic item.
 
 The VM host is the elevated half of the `hcs` provider: an optional service,
 installed once by an administrator, or an elevated foreground process with one
-UAC prompt per start. Hyper-V's compute and network services must already be
-running. Keep everything elevated in administrator-protected folders:
+UAC prompt per start. Start the compute and network services (`vmcompute`
+and `hns`). GPU guests also need Hyper-V Virtual Machine Management (`vmms`)
+and Windows PowerShell for WMI. Use administrator-protected directories under
 `%ProgramFiles%\bivouac\vmhost` (binary, configuration, journal root, images)
 and `%ProgramFiles%\bivouac\image-factory`.
 
@@ -983,6 +1003,32 @@ runner_dir = 'C:\actions-runner'
 `bivouac doctor` checks the VM host serves this image within its limits. With
 caching, `listen` and `guest_host` must stay literal loopback (the Windows
 defaults).
+
+GPU guests automatically use the highest-ranked partitionable adapter in
+Windows' high-performance order. If Windows cannot rank any of them, the
+first interface in sorted order wins. Guests can share one GPU while HCS
+can allocate partitions. Bivouac does not balance load across GPUs.
+
+To pin a GPU, set `gpu_interface` in the protected `vmhost.json` and image
+factory JSON. Run this in elevated PowerShell to list the eligible interfaces.
+
+```powershell
+Get-CimInstance -Namespace root\virtualization\v2 -ClassName Msvm_PartitionableGpu |
+    ForEach-Object { ConvertTo-Json -InputObject $_.Name }
+```
+
+Use the entire quoted value. An unavailable pin blocks GPU creation.
+Remove the setting to restore automatic selection. After editing `vmhost.json`,
+use `bivouac off --wait`, confirm the service has stopped, then `bivouac on`.
+Run `bivouac doctor` to check selection through the running service.
+
+If `bivouac status` reports only software adapters, check the selected GPU
+and the image's display driver. Retry delays double from 1 minute to 15 minutes
+and reset on successful hardware proof or provider reactivation. Status
+shows the next eligible time.
+For a read-only inventory check, set `BIVOUAC_GPU_INVENTORY_TEST=1` and run
+`go test -count=1 -run '^TestNativeGPUInventory$' ./internal/hcs`. Use
+`BIVOUAC_LAB_GPU_INTERFACE` for the raw name in this check and the HCS labs.
 
 For an end-to-end check, use a separate home with REST JIT demand, one
 isolated label, `idle_pool = 1` and `max_instances = 1`. Run

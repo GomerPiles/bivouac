@@ -86,6 +86,7 @@ func TestHypervisorOverridesMissingFirmwareSignal(t *testing.T) {
 func TestRepairServicesAndRepeat(t *testing.T) {
 	checks := []Check{
 		describeService("vmcompute", windows.SERVICE_STOPPED, nil),
+		describeService("vmms", windows.SERVICE_STOPPED, nil),
 		describeService("hns", windows.SERVICE_STOPPED, nil),
 	}
 	var started []string
@@ -110,7 +111,7 @@ func TestRepairServicesAndRepeat(t *testing.T) {
 			t.Fatalf("reboot=%t err=%v", reboot, err)
 		}
 	}
-	if !slices.Equal(started, []string{"hns", "vmcompute"}) {
+	if !slices.Equal(started, []string{"hns", "vmcompute", "vmms"}) {
 		t.Fatalf("started %v", started)
 	}
 }

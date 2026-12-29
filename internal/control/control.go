@@ -133,17 +133,26 @@ type Budgets struct {
 	Foreign           int            `json:"foreign_running"`
 }
 
+// PresenceStatus reports the daemon's interactive-use auto-pause state when
+// [presence] is enabled.
+type PresenceStatus struct {
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
+	Paused bool   `json:"paused"`
+}
+
 // Status is the daemon's snapshot.
 type Status struct {
-	PID            int           `json:"pid"`
-	Mode           Mode          `json:"mode"`
-	Phase          string        `json:"phase"` // polling, draining, stopping, idle, exiting
-	UpdatedAt      time.Time     `json:"updated_at"`
-	Guests         []Guest       `json:"guests"`
-	PendingCleanup []Guest       `json:"pending_cleanup,omitempty"`
-	Budgets        Budgets       `json:"budgets"`
-	LastErrors     []state.Error `json:"last_errors,omitempty"`
-	Unmanaged      []string      `json:"unmanaged_prefixed,omitempty"`
+	PID            int             `json:"pid"`
+	Mode           Mode            `json:"mode"`
+	Phase          string          `json:"phase"` // polling, paused, draining, stopping, idle, exiting
+	Presence       *PresenceStatus `json:"presence,omitempty"`
+	UpdatedAt      time.Time       `json:"updated_at"`
+	Guests         []Guest         `json:"guests"`
+	PendingCleanup []Guest         `json:"pending_cleanup,omitempty"`
+	Budgets        Budgets         `json:"budgets"`
+	LastErrors     []state.Error   `json:"last_errors,omitempty"`
+	Unmanaged      []string        `json:"unmanaged_prefixed,omitempty"`
 }
 
 // WriteStatus replaces the snapshot. Free-form error text (the phase can

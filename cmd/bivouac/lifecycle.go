@@ -338,8 +338,12 @@ func (e env) awaitMode(ctx context.Context, mode control.Mode, requested time.Ti
 				if pid == 0 || pid != s.PID {
 					return errors.New("manager identity changed. Check bivouac status")
 				}
-				if mode == control.ModeOn && (s.Phase == "polling" || s.Phase == "maintaining idle pool") {
-					fmt.Println("Bivouac is on.")
+				if mode == control.ModeOn && (s.Phase == "polling" || s.Phase == "maintaining idle pool" || s.Phase == "paused" || (s.Presence != nil && s.Presence.Paused && (s.Phase == "draining" || s.Phase == "stopping"))) {
+					if s.Phase == "paused" || (s.Presence != nil && s.Presence.Paused) {
+						fmt.Println("Bivouac is on (paused while host is in use).")
+					} else {
+						fmt.Println("Bivouac is on.")
+					}
 					return nil
 				}
 				if (mode == control.ModeDrain || mode == control.ModeStop) && s.Phase == "idle" {
