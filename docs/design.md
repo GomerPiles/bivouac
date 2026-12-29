@@ -634,8 +634,9 @@ dot-sources hooks and steps. Group Policy still wins. See
 #### Provider (`hcs`)
 
 The VM host and image factory select one GPU-PV interface from Hyper-V's
-current inventory. Only administrator configuration can disambiguate devices.
-The manager requests a GPU by boolean and never supplies an interface.
+current inventory, preferring Windows' high-performance order unless an
+administrator pins a device. HCS allocates a free partition. The manager
+requests a GPU by boolean and never supplies an interface.
 
 The provider checks controller and instance IDs for status and inventory. Stop
 and Delete both destroy the guest. Adoption repeats ownership and live

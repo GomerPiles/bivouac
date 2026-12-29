@@ -5,14 +5,9 @@ package winrunner
 import (
 	"os"
 	"testing"
-	"unsafe"
-)
 
-func TestGPUDescriptionABI(t *testing.T) {
-	if unsafe.Sizeof(uintptr(0)) == 8 && (unsafe.Sizeof(gpuDescription{}) != 312 || unsafe.Offsetof(gpuDescription{}.Flags) != 304) {
-		t.Fatal("DXGI adapter description ABI differs")
-	}
-}
+	"github.com/GomerPiles/bivouac/internal/dxgi"
+)
 
 func TestSoftwareAdapter(t *testing.T) {
 	for _, tc := range []struct {
@@ -27,9 +22,9 @@ func TestSoftwareAdapter(t *testing.T) {
 		{"other vendor", 0x1002, 0x008c, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := gpuDescription{VendorID: tc.vendor, DeviceID: tc.device, Flags: tc.flags}
-			if d.software() != tc.software {
-				t.Errorf("software = %t, want %t", d.software(), tc.software)
+			d := dxgi.Description{VendorID: tc.vendor, DeviceID: tc.device, Flags: tc.flags}
+			if software(&d) != tc.software {
+				t.Errorf("software = %t, want %t", software(&d), tc.software)
 			}
 		})
 	}

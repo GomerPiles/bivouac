@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/GomerPiles/bivouac/internal/hcs"
 )
 
 // PipeName is the VM host's only endpoint. Its DACL admits SYSTEM,
@@ -25,7 +27,7 @@ const (
 
 // Request is one operation; each pipe connection carries exactly one.
 type Request struct {
-	Op     string         `json:"op"` // info, create, status, destroy or list
+	Op     string         `json:"op"` // info, check-gpu, create, status, destroy or list
 	Name   string         `json:"name,omitempty"`
 	Create *CreateRequest `json:"create,omitempty"`
 }
@@ -132,6 +134,9 @@ type Config struct {
 var imageName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
 func (c Config) Validate() error {
+	if err := hcs.ValidateGPUInterface(c.GPUInterface); err != nil {
+		return err
+	}
 	if !localAbsolute(c.Root) || !controllerPattern.MatchString(c.Controller) {
 		return errors.New("VM host config needs a local absolute root and a controller identity")
 	}
