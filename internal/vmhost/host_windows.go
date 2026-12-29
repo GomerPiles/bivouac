@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GomerPiles/bivouac/internal/control"
@@ -99,6 +100,7 @@ type Host struct {
 	owner        string
 	lock         *control.Lock
 	log          *slog.Logger
+	gpuPruneMu   sync.RWMutex
 	images       interface {
 		Ensure(context.Context, string) (string, bool, error)
 		Prune(map[string]bool, int) (driverimage.PruneResult, error)
@@ -293,8 +295,19 @@ func (h *Host) Create(ctx context.Context, spec Spec) (_ *Guest, err error) {
 			return nil, &gpuFailure{err}
 		}
 	}
+	holdingGPUPrune := false
+	defer func() {
+		if holdingGPUPrune {
+			h.gpuPruneMu.RUnlock()
+		}
+	}()
 	if spec.GPU && h.images != nil {
 		h.pruneGPUCache()
+		// Hold a shared lock across Ensure through durable intent journaling
+		// so concurrent Destroy/Create pruning cannot race ahead of h.write
+		// and remove the freshly selected parent generation.
+		h.gpuPruneMu.RLock()
+		holdingGPUPrune = true
 		image, _, prepareErr := h.images.Ensure(ctx, spec.Image)
 		if prepareErr != nil {
 			return nil, fmt.Errorf("GPU image preparation failed: %w", prepareErr)
@@ -318,6 +331,10 @@ func (h *Host) Create(ctx context.Context, spec Spec) (_ *Guest, err error) {
 	}
 	if err = h.write(recordName(spec.Name), r, true); err != nil {
 		return nil, fmt.Errorf("cannot journal guest intent: %w", err)
+	}
+	if holdingGPUPrune {
+		h.gpuPruneMu.RUnlock()
+		holdingGPUPrune = false
 	}
 	var held system
 	heldProven := false // held was proven this host's exact new instance
@@ -525,6 +542,8 @@ func (h *Host) pruneGPUCache() {
 	if h.images == nil {
 		return
 	}
+	h.gpuPruneMu.Lock()
+	defer h.gpuPruneMu.Unlock()
 	inUse, err := h.retainedGPUImages()
 	if err == nil {
 		_, err = h.images.Prune(inUse, driverimage.DefaultKeep)

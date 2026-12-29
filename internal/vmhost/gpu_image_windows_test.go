@@ -5,33 +5,47 @@ package vmhost
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/GomerPiles/bivouac/internal/driverimage"
 	"github.com/GomerPiles/bivouac/internal/hcs"
+	"github.com/GomerPiles/bivouac/internal/hostnet"
 	"golang.org/x/sys/windows"
 )
 
 type fakeImageCache struct {
+	mu         sync.Mutex
 	source     string
 	calls      int
 	pruneCalls int
 	lastInUse  map[string]bool
 	lastKeep   int
 	failure    error
+	onPrune    func(map[string]bool)
 }
 
 func (c *fakeImageCache) Ensure(_ context.Context, source string) (string, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.calls++
 	c.source = source
 	return `C:\Images\derived\disk.vhdx`, false, c.failure
 }
 func (c *fakeImageCache) Prune(inUse map[string]bool, keep int) (driverimage.PruneResult, error) {
+	c.mu.Lock()
 	c.pruneCalls++
-	c.lastInUse = inUse
+	c.lastInUse = maps.Clone(inUse)
 	c.lastKeep = keep
+	hook := c.onPrune
+	c.mu.Unlock()
+	if hook != nil {
+		hook(inUse)
+	}
 	return driverimage.PruneResult{}, nil
 }
 func (*fakeImageCache) Close() error { return nil }
@@ -188,5 +202,75 @@ func TestGPUReservationOnFailure(t *testing.T) {
 				t.Fatal("unexpected reservation", r.Code, s.info().Running)
 			}
 		})
+	}
+}
+
+type blockingPlanNetwork struct {
+	*fakeNetwork
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingPlanNetwork) Plan(ctx context.Context, guest string, retained []hostnet.Plan) (hostnet.Plan, error) {
+	close(b.entered)
+	<-b.release
+	return b.fakeNetwork.Plan(ctx, guest, retained)
+}
+
+func TestConcurrentGPUPruneWaitsForCreateIntentJournal(t *testing.T) {
+	h, n, baseNet := networkFixture(t)
+	_ = n
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	h.net = &blockingPlanNetwork{fakeNetwork: baseNet, entered: entered, release: release}
+
+	var pruneHit chan map[string]bool
+	cache := &fakeImageCache{}
+	h.images = cache
+
+	spec := networkSpec()
+	spec.GPU = true
+	createDone := make(chan error, 1)
+	go func() {
+		g, err := h.Create(t.Context(), spec)
+		if err == nil {
+			_ = h.Destroy(t.Context(), g)
+		}
+		createDone <- err
+	}()
+
+	// Wait until Create has returned from Ensure and is paused before h.write.
+	<-entered
+
+	pruneHit = make(chan map[string]bool, 1)
+	cache.mu.Lock()
+	cache.onPrune = func(inUse map[string]bool) {
+		select {
+		case pruneHit <- maps.Clone(inUse):
+		default:
+		}
+	}
+	cache.mu.Unlock()
+
+	pruneDone := make(chan struct{})
+	go func() {
+		defer close(pruneDone)
+		h.pruneGPUCache()
+	}()
+
+	select {
+	case inUse := <-pruneHit:
+		t.Fatalf("pruneGPUCache ran before Create journaled intent (inUse=%v)", inUse)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(release)
+	inUse := <-pruneHit
+	<-pruneDone
+	if !inUse[`C:\Images\derived\disk.vhdx`] {
+		t.Fatalf("pruneGPUCache did not observe newly journaled GPU parent: %v", inUse)
+	}
+	if err := <-createDone; err != nil {
+		t.Fatal(err)
 	}
 }

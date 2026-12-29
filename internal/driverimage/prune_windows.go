@@ -5,6 +5,7 @@ package driverimage
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -37,11 +38,13 @@ type FailedWorkspaceInfo struct {
 	HasFailureJSON bool      `json:"has_failure_json"`
 }
 
-// Status summarizes published generations and retained failed workspaces.
+// Status summarizes published generations, retained failed workspaces, and any
+// unrecognized entries in the cache root (which are never deleted automatically).
 type Status struct {
 	Root      string                `json:"root"`
 	Published []GenerationInfo      `json:"published"`
 	Failed    []FailedWorkspaceInfo `json:"failed"`
+	Unknown   []string              `json:"unknown,omitempty"`
 }
 
 // PruneResult reports the outcome of pruning unused cache directories.
@@ -259,14 +262,18 @@ func (c *Cache) Status() (Status, error) {
 	}
 	st := Status{Root: c.root}
 	for _, e := range entries {
+		name := e.Name()
 		if !e.IsDir() {
+			if !strings.EqualFold(name, "daemon.lock") {
+				st.Unknown = append(st.Unknown, name)
+			}
 			continue
 		}
-		name := e.Name()
 		dir := filepath.Join(c.root, name)
 		if isPublishedKey(name) {
 			r, ok := c.readOwnedPublished(dir, name)
 			if !ok {
+				st.Unknown = append(st.Unknown, name)
 				continue
 			}
 			ts := r.CreatedAt
@@ -294,7 +301,9 @@ func (c *Cache) Status() (Status, error) {
 				ModTime:        mt,
 				HasFailureJSON: failErr == nil,
 			})
+			continue
 		}
+		st.Unknown = append(st.Unknown, name)
 	}
 	sort.Slice(st.Published, func(i, j int) bool {
 		if !st.Published[i].CreatedAt.Equal(st.Published[j].CreatedAt) {
@@ -303,6 +312,7 @@ func (c *Cache) Status() (Status, error) {
 		return st.Published[i].Key < st.Published[j].Key
 	})
 	sort.Slice(st.Failed, func(i, j int) bool { return st.Failed[i].Name < st.Failed[j].Name })
+	sort.Strings(st.Unknown)
 	return st, nil
 }
 
@@ -490,7 +500,22 @@ func (c *Cache) readOwnedPublished(dir, name string) (receipt, bool) {
 	if r.Key != name || r.Base == "" || !isPublishedKey(r.BaseSHA256) || !isPublishedKey(r.SHA256) || r.Size <= 0 || len(r.Packages) == 0 {
 		return receipt{}, false
 	}
-	if imageKey(r.BaseSHA256+"|"+strings.ToLower(r.Base), r.Packages) != r.Key {
+	// Ownership for pruning accepts both the current prepareScript hash and a
+	// generation's recorded script_sha256, so upgrading prepare.ps1 does not
+	// strand older published generations forever. Reuse in Ensure still
+	// requires the current prepareScript hash via imageKey.
+	scriptHash := prepareScriptHash()
+	if r.ScriptSHA256 != "" {
+		if !isPublishedKey(r.ScriptSHA256) {
+			return receipt{}, false
+		}
+		decoded, err := hex.DecodeString(r.ScriptSHA256)
+		if err != nil || len(decoded) != len(scriptHash) {
+			return receipt{}, false
+		}
+		copy(scriptHash[:], decoded)
+	}
+	if imageKeyWithScript(scriptHash, r.BaseSHA256+"|"+strings.ToLower(r.Base), r.Packages) != r.Key {
 		return receipt{}, false
 	}
 	return r, true

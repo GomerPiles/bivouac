@@ -50,13 +50,14 @@ type Cache struct {
 }
 
 type receipt struct {
-	Key        string    `json:"key"`
-	Base       string    `json:"base"`
-	BaseSHA256 string    `json:"base_sha256"`
-	Packages   []Package `json:"packages"`
-	Size       int64     `json:"size"`
-	SHA256     string    `json:"sha256"`
-	CreatedAt  time.Time `json:"created_at,omitzero"`
+	Key          string    `json:"key"`
+	ScriptSHA256 string    `json:"script_sha256,omitempty"`
+	Base         string    `json:"base"`
+	BaseSHA256   string    `json:"base_sha256"`
+	Packages     []Package `json:"packages"`
+	Size         int64     `json:"size"`
+	SHA256       string    `json:"sha256"`
+	CreatedAt    time.Time `json:"created_at,omitzero"`
 }
 
 func Open(root string) (*Cache, error) {
@@ -211,7 +212,8 @@ func (c *Cache) Ensure(ctx context.Context, source string) (string, bool, error)
 	if err = removePayload(workspace, marker.Payload); err != nil {
 		return "", false, err
 	}
-	r := receipt{Key: key, Base: source, BaseSHA256: b.hash, Packages: packages, Size: info.Size(), SHA256: hash, CreatedAt: time.Now().UTC()}
+	sh := prepareScriptHash()
+	r := receipt{Key: key, ScriptSHA256: hex.EncodeToString(sh[:]), Base: source, BaseSHA256: b.hash, Packages: packages, Size: info.Size(), SHA256: hash, CreatedAt: time.Now().UTC()}
 	if err = writeJSON(filepath.Join(workspace, "receipt.json"), r); err != nil {
 		return "", false, err
 	}

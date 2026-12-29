@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -274,7 +275,7 @@ func TestCachePruneRetainsRecentInUseAndFailedWorkspaces(t *testing.T) {
 	}
 
 	st, err := c.Status()
-	if err != nil || len(st.Published) != 3 || len(st.Failed) != 2 {
+	if err != nil || len(st.Published) != 3 || len(st.Failed) != 2 || len(st.Unknown) != 1 || st.Unknown[0] != forgedKey {
 		t.Fatalf("unexpected status: %+v err=%v", st, err)
 	}
 
@@ -402,5 +403,91 @@ func TestPruneFailedRetainsLockedDiskAndUnknownPayload(t *testing.T) {
 	res, err = c.PruneFailed(nil)
 	if err != nil || len(res.Removed) != 1 || res.Removed[0] != filepath.Base(dir) {
 		t.Fatal("retry failed", res, err)
+	}
+}
+
+func TestCachePruneRemovesPriorScriptGenerationAndReportsUnknown(t *testing.T) {
+	c, source, driver, prepared := fixture(t)
+
+	// Synthesize an older published generation created with a previous prepare.ps1 hash.
+	baseData, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseSum := sha256.Sum256(baseData)
+	baseHash := hex.EncodeToString(baseSum[:])
+	pkgs, err := inventory(t.Context(), []string{driver}, noCheck)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldScript := sha256.Sum256([]byte("older-prepare-script"))
+	oldKey := imageKeyWithScript(oldScript, baseHash+"|"+strings.ToLower(source), pkgs)
+	oldDir := filepath.Join(c.root, oldKey)
+	if err := os.Mkdir(oldDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	diskData := []byte("older-script-vhdx")
+	diskSum := sha256.Sum256(diskData)
+	if err := os.WriteFile(filepath.Join(oldDir, "disk.vhdx"), diskData, 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldReceipt := receipt{
+		Key:          oldKey,
+		ScriptSHA256: hex.EncodeToString(oldScript[:]),
+		Base:         source,
+		BaseSHA256:   baseHash,
+		Packages:     pkgs,
+		Size:         int64(len(diskData)),
+		SHA256:       hex.EncodeToString(diskSum[:]),
+		CreatedAt:    time.Now().UTC().Add(-time.Hour),
+	}
+	if err := writeJSON(filepath.Join(oldDir, "receipt.json"), oldReceipt); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add unrecognized entries plus the daemon.lock file that Status must ignore.
+	if err := os.WriteFile(filepath.Join(c.root, "daemon.lock"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(c.root, "stray-note.txt"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(c.root, "stray-dir"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Ensure must not reuse the prior-script generation; it prepares a current one.
+	currentPath, reused, err := c.Ensure(t.Context(), source)
+	if err != nil || reused || *prepared != 1 || filepath.Dir(currentPath) == oldDir {
+		t.Fatalf("expected fresh current generation, got path=%s reused=%v prepared=%d err=%v", currentPath, reused, *prepared, err)
+	}
+
+	// Status reports both published generations and the unknown entries (excluding daemon.lock).
+	st, err := c.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Published) != 2 {
+		t.Fatalf("expected 2 published generations, got %+v", st.Published)
+	}
+	if len(st.Unknown) != 2 || st.Unknown[0] != "stray-dir" || st.Unknown[1] != "stray-note.txt" {
+		t.Fatalf("unexpected unknown entries: %+v", st.Unknown)
+	}
+
+	// Prune with keep=1 removes the older-script generation while preserving unknown entries.
+	res, err := c.Prune(nil, 1)
+	if err != nil {
+		t.Fatalf("prune failed: %v", err)
+	}
+	if len(res.Removed) != 1 || res.Removed[0] != oldKey || res.Kept != 1 {
+		t.Fatalf("unexpected prune result: %+v", res)
+	}
+	if _, err := os.Stat(oldDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("prior-script generation was not pruned")
+	}
+	for _, keepPath := range []string{"daemon.lock", "stray-note.txt", "stray-dir"} {
+		if _, err := os.Stat(filepath.Join(c.root, keepPath)); err != nil {
+			t.Fatalf("unknown/lock entry %s was removed: %v", keepPath, err)
+		}
 	}
 }
