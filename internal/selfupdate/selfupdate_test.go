@@ -270,7 +270,7 @@ func TestSwapFilesCrashRecoveryRetainsJournalAndRecovers(t *testing.T) {
 			if calls == 2 || calls == 3 {
 				return "", errors.New("injected rename failure")
 			}
-			return replaceFile(src, dst)
+			return (Store{Dir: filepath.Join(tmp, "state")}).replaceFile(src, dst)
 		},
 	}
 	if _, err := store.SwapFiles("v0.1.0", "v0.2.0", stagedDir, installDir, []string{"bivouac", "bivouac-linux-arm64"}); err == nil {

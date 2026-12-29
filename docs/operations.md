@@ -122,6 +122,9 @@ built by `.github/workflows/release.yml` and signed with an Ed25519 key
 (`tools/release-manifest keygen`, stored in `BIVOUAC_RELEASE_SIGNING_KEY` and
 `BIVOUAC_RELEASE_PUBLIC_KEY`).
 
+On Windows, replacing the running manager requires hard links. The next
+apply or rollback removes its recorded `.bivouac-prev-*` link after exit.
+
 A missing, changed or invalid baseline or Linux helper blocks only new
 admissions; reconciliation still adopts retained runners and cleans recorded
 clones. An unreadable retained manifest or guest-OS mismatch parks that record

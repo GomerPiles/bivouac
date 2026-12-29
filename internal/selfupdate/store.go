@@ -80,7 +80,7 @@ func (s Store) replace(src, dst string) (string, error) {
 	if s.replaceFn != nil {
 		return s.replaceFn(src, dst)
 	}
-	return replaceFile(src, dst)
+	return s.replaceFile(src, dst)
 }
 
 // Read loads combined check, backup, and pending transaction state.
@@ -462,32 +462,17 @@ func copyFileAtomic(src, dst string, mode os.FileMode) error {
 	return nil
 }
 
-// replaceFile copies src to a sibling temp file in dst's directory and renames
-// it into place. On Windows where renaming over a running binary can fail, it
-// renames dst aside first and returns that temporary path for best-effort cleanup.
-func replaceFile(src, dst string) (string, error) {
+// replaceFile copies src to a sibling temp file and renames it into place.
+func (s Store) replaceFile(src, dst string) (string, error) {
 	dir := filepath.Dir(dst)
 	var token [6]byte
 	if _, err := rand.Read(token[:]); err != nil {
 		return "", err
 	}
-	staged := filepath.Join(dir, ".bivouac-next-"+hex.EncodeToString(token[:]))
+	suffix := hex.EncodeToString(token[:])
+	staged := filepath.Join(dir, ".bivouac-next-"+suffix)
 	if err := copyFileAtomic(src, staged, 0o755); err != nil {
 		return "", err
 	}
-	if err := os.Rename(staged, dst); err == nil {
-		return "", nil
-	}
-	// Fallback for platforms (Windows) that disallow overwriting an active executable.
-	aside := filepath.Join(dir, ".bivouac-prev-"+hex.EncodeToString(token[:]))
-	if err := os.Rename(dst, aside); err != nil {
-		_ = os.Remove(staged)
-		return "", err
-	}
-	if err := os.Rename(staged, dst); err != nil {
-		_ = os.Rename(aside, dst)
-		_ = os.Remove(staged)
-		return "", err
-	}
-	return aside, nil
+	return s.installStaged(staged, dst, suffix)
 }
