@@ -26,9 +26,8 @@ import (
 // be this host's. Nothing is stopped or deleted; the record is retained.
 var ErrForeign = errors.New("guest is not provably owned by this VM host; retained")
 
-// errRetained marks a failed create whose cleanup also failed: its guest may
-// still run, so it keeps its reservation until Recover settles it.
-var errRetained = errors.New("failed guest cleanup incomplete; record retained")
+// Unsettled creates and incomplete cleanup keep their reservation until Recover.
+var errRetained = errors.New("guest record retained for recovery")
 
 type native interface {
 	GPUAssignment(context.Context, string) (hcs.ModifyRequest, error)
@@ -283,6 +282,9 @@ func (h *Host) Create(ctx context.Context, spec Spec) (_ *Guest, err error) {
 	var gpu hcs.ModifyRequest
 	if spec.GPU {
 		gpu, err = h.native.GPUAssignment(ctx, h.gpuInterface)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
 			return nil, &gpuFailure{err}
 		}
@@ -370,7 +372,7 @@ func (h *Host) Create(ctx context.Context, spec Spec) (_ *Guest, err error) {
 			// Never replay a mutation. Recover settles it once the name is
 			// observed, or once this process's handle can no longer exist.
 			retain = true
-			return nil, fmt.Errorf("guest create outcome unknown; record retained: %w", err)
+			return nil, fmt.Errorf("guest create outcome unknown: %w: %w", errRetained, err)
 		}
 		r.Phase = phaseFailed
 		return nil, errors.Join(err, h.write(recordName(spec.Name), r, false))

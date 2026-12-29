@@ -97,6 +97,15 @@ func (c *Client) do(ctx context.Context, req Request) (Response, error) {
 	return resp, nil
 }
 
+// CheckGPU verifies the service account's inventory and configured selection
+// without disclosing the interface or reserving a partition.
+func (c *Client) CheckGPU(ctx context.Context) error {
+	call, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	_, err := c.do(call, Request{Op: "check-gpu"})
+	return err
+}
+
 func (c *Client) Info(ctx context.Context) (Info, error) {
 	resp, err := c.do(ctx, Request{Op: "info"})
 	if err != nil || resp.Info == nil {

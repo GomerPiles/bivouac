@@ -7,6 +7,9 @@ import (
 	"errors"
 	"os"
 	"testing"
+
+	"github.com/GomerPiles/bivouac/internal/hcs"
+	"golang.org/x/sys/windows"
 )
 
 type fakeImageCache struct {
@@ -88,10 +91,36 @@ func TestGPUAssignmentAfterStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n.gpuPin != h.gpuInterface || !n.modified {
+	gpu, ok := n.assigned.Settings.(hcs.GPU)
+	if n.gpuPin != h.gpuInterface || !n.modified || !ok || n.assigned.RequestType != hcs.RequestUpdate || gpu.AssignmentMode != "List" || gpu.AssignmentRequest[h.gpuInterface] != 0xffff {
 		t.Error("GPU selection was not applied")
 	}
 	if err = h.Destroy(t.Context(), g); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGPUReservationOnFailure(t *testing.T) {
+	timeout := &hcs.Error{Op: "HcsModifyComputeSystem", Code: uint32(windows.HCS_E_OPERATION_TIMEOUT)}
+	for _, tc := range []struct {
+		name                      string
+		inventory, create, modify error
+		code                      string
+		retained                  int
+	}{
+		{"cancel inventory", context.Canceled, nil, nil, CodeUnknown, 0},
+		{"unknown create", nil, context.DeadlineExceeded, nil, CodeUnknown, 1},
+		{"assignment refused", nil, nil, errors.New("refused"), CodeGPU, 0},
+		{"assignment timeout settled", nil, nil, timeout, CodeGPU, 0},
+		{"assignment cancelled", nil, nil, context.Canceled, CodeUnknown, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, n := serverFixture(t)
+			n.gpuErr, n.createErr, n.modifyErr = tc.inventory, tc.create, tc.modify
+			r := call(t, s, alice, createReq("bivouac-gpu"))
+			if r.Code != tc.code || s.info().Running != tc.retained || (len(entries(t, s.host)) > 0) != (tc.retained > 0) {
+				t.Fatal("unexpected reservation", r.Code, s.info().Running)
+			}
+		})
 	}
 }

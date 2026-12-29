@@ -34,8 +34,9 @@ type Server struct {
 	// quarantine.
 	guardTimeout time.Duration
 
-	mu      sync.Mutex
-	closing bool
+	gpuCheck sync.Mutex // bound diagnostic PowerShell processes independently of guest reservations
+	mu       sync.Mutex
+	closing  bool
 	// admission is set while a guard pass fails or a guest is quarantined.
 	admission error
 	guests    map[string]*owned
@@ -145,10 +146,10 @@ func failure(err error) Response {
 	switch {
 	case errors.Is(err, ErrForeign):
 		return Response{Code: CodeForeign, Error: err.Error()}
+	case errors.As(err, &gpu) && !errors.Is(err, errRetained) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded):
+		return Response{Code: CodeGPU, Error: err.Error()}
 	case hcs.OutcomeUnknown(err):
 		return Response{Code: CodeUnknown, Error: err.Error()}
-	case errors.As(err, &gpu):
-		return Response{Code: CodeGPU, Error: err.Error()}
 	default:
 		return Response{Code: CodeFailed, Error: err.Error()}
 	}
@@ -156,6 +157,15 @@ func failure(err error) Response {
 
 func (s *Server) dispatch(ctx context.Context, sid string, req Request) Response {
 	switch req.Op {
+	case "check-gpu":
+		if !s.gpuCheck.TryLock() {
+			return refused("GPU inventory check already in progress")
+		}
+		defer s.gpuCheck.Unlock()
+		if _, err := s.host.native.GPUAssignment(ctx, s.host.gpuInterface); err != nil {
+			return failure(&gpuFailure{err})
+		}
+		return Response{}
 	case "info":
 		return Response{Info: s.info()}
 	case "list":
@@ -248,10 +258,9 @@ func (s *Server) create(ctx context.Context, sid string, c CreateRequest) Respon
 	defer s.mu.Unlock()
 	reservation.busy = false
 	if err != nil {
-		// An unknown outcome or a failed cleanup keeps its reservation: the
-		// journal still holds the guest until a later VM host's Recover
-		// settles it.
-		if !hcs.OutcomeUnknown(err) && !errors.Is(err, errRetained) {
+		// A timed-out Modify can be settled by destroying the proven guest.
+		// Only a retained journal still needs a reservation.
+		if !errors.Is(err, errRetained) {
 			delete(s.guests, c.Name)
 		}
 		return failure(err)

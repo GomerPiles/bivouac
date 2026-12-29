@@ -21,6 +21,8 @@ import (
 type fakeNative struct {
 	gpuPin         string
 	gpuErr         error
+	modifyErr      error
+	assigned       hcs.ModifyRequest
 	modified       bool
 	mu             sync.Mutex
 	t              *testing.T
@@ -155,7 +157,7 @@ func (n *fakeNative) GPUAssignment(_ context.Context, pin string) (hcs.ModifyReq
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.gpuPin = pin
-	return hcs.ModifyRequest{ResourcePath: hcs.ResourcePathGPU}, n.gpuErr
+	return hcs.ModifyRequest{ResourcePath: hcs.ResourcePathGPU, RequestType: hcs.RequestUpdate, Settings: hcs.GPU{AssignmentMode: "List", AssignmentRequest: map[string]uint16{pin: 0xffff}}}, n.gpuErr
 }
 func (s *fakeSystem) Modify(_ context.Context, req hcs.ModifyRequest) error {
 	s.n.mu.Lock()
@@ -164,7 +166,8 @@ func (s *fakeSystem) Modify(_ context.Context, req hcs.ModifyRequest) error {
 		return errors.New("expected GPU assignment after start")
 	}
 	s.n.modified = true
-	return nil
+	s.n.assigned = req
+	return s.n.modifyErr
 }
 func (s *fakeSystem) Close() {
 	s.n.mu.Lock()
