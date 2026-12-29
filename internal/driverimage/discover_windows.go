@@ -5,6 +5,7 @@ package driverimage
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unsafe"
@@ -67,11 +68,19 @@ func Discover() ([]string, error) {
 		if !strings.EqualFold(filepath.Dir(path), filepath.Join(system, "DriverStore", "FileRepository")) {
 			return nil, errors.New("GPU package is outside the system store")
 		}
-		paths = append(paths, path)
+		paths = addPackage(paths, path)
 	}
 	if len(paths) == 0 || len(paths) > 8 {
 		return nil, errors.New("no bounded physical GPU inventory")
 	}
 	sort.Strings(paths)
 	return paths, nil
+}
+
+// Several display adapters can use the same DriverStore package.
+func addPackage(paths []string, path string) []string {
+	if slices.ContainsFunc(paths, func(p string) bool { return strings.EqualFold(p, path) }) {
+		return paths
+	}
+	return append(paths, path)
 }

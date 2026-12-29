@@ -158,21 +158,21 @@ type ModifyRequest struct {
 
 // GPU is the settings document for ResourcePathGPU.
 type GPU struct {
-	AssignmentMode       string `json:"AssignmentMode"`
-	AllowVendorExtension bool   `json:"AllowVendorExtension"`
+	AssignmentMode       string            `json:"AssignmentMode"`
+	AssignmentRequest    map[string]uint16 `json:"AssignmentRequest"`
+	AllowVendorExtension bool              `json:"AllowVendorExtension"`
 }
 
 const (
 	ResourcePathGPU = "VirtualMachine/ComputeTopology/Gpu"
 	RequestUpdate   = "Update"
-	// GPUAssignDefault partitions the host's default GPU into the guest.
-	GPUAssignDefault = "Default"
 )
 
-// AssignDefaultGPU requests a GPU-PV partition of the host's default GPU. It is
-// applied after Start: the guest needs its running runtime identity.
-func AssignDefaultGPU() ModifyRequest {
-	return ModifyRequest{ResourcePath: ResourcePathGPU, RequestType: RequestUpdate, Settings: GPU{AssignmentMode: GPUAssignDefault, AllowVendorExtension: true}}
+func gpuRequest(name string) ModifyRequest {
+	// Default can succeed without attaching a GPU. List names the adapter
+	// and 0xffff asks HCS to allocate a free GPU-PV partition.
+	gpu := GPU{AssignmentMode: "List", AssignmentRequest: map[string]uint16{name: 0xffff}, AllowVendorExtension: true}
+	return ModifyRequest{ResourcePath: ResourcePathGPU, RequestType: RequestUpdate, Settings: gpu}
 }
 
 // Properties is the schema's default property response. Owner and RuntimeID

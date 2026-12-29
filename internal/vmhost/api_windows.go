@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/GomerPiles/bivouac/internal/hcs"
 )
 
 // PipeName is the VM host's only endpoint. Its DACL admits SYSTEM,
@@ -25,7 +27,7 @@ const (
 
 // Request is one operation; each pipe connection carries exactly one.
 type Request struct {
-	Op     string         `json:"op"` // info, create, status, destroy or list
+	Op     string         `json:"op"` // info, check-gpu, create, status, destroy or list
 	Name   string         `json:"name,omitempty"`
 	Create *CreateRequest `json:"create,omitempty"`
 }
@@ -50,6 +52,7 @@ const (
 	CodeNotFound = "not_found"       // no such guest for this caller
 	CodeForeign  = "foreign"         // ownership unproven; nothing touched
 	CodeUnknown  = "outcome_unknown" // a mutation may still complete
+	CodeGPU      = "gpu_unavailable"
 	CodeFailed   = "failed"
 )
 
@@ -118,6 +121,7 @@ type Config struct {
 	// GPUDriverCache derives immutable image parents from the current host GPU
 	// packages before new GPU guests. It never changes an existing guest.
 	GPUDriverCache bool              `json:"gpu_driver_cache,omitempty"`
+	GPUInterface   string            `json:"gpu_interface,omitempty"`
 	Root           string            `json:"root"`
 	Controller     string            `json:"controller"`
 	Accounts       []string          `json:"accounts"`
@@ -130,6 +134,9 @@ type Config struct {
 var imageName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
 func (c Config) Validate() error {
+	if err := hcs.ValidateGPUInterface(c.GPUInterface); err != nil {
+		return err
+	}
 	if !localAbsolute(c.Root) || !controllerPattern.MatchString(c.Controller) {
 		return errors.New("VM host config needs a local absolute root and a controller identity")
 	}

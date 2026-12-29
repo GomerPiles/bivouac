@@ -19,6 +19,11 @@ import (
 
 // fakeNative models HCS names, owners and lifetimes without Hyper-V.
 type fakeNative struct {
+	gpuPin         string
+	gpuErr         error
+	modifyErr      error
+	assigned       hcs.ModifyRequest
+	modified       bool
 	mu             sync.Mutex
 	t              *testing.T
 	host           *Host
@@ -148,7 +153,22 @@ func (s *fakeSystem) Terminate(context.Context) error {
 	s.n.systems[s.name].props.State = hcs.StateStopped
 	return nil
 }
-func (s *fakeSystem) Modify(context.Context, hcs.ModifyRequest) error { return nil }
+func (n *fakeNative) GPUAssignment(_ context.Context, pin string) (hcs.ModifyRequest, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.gpuPin = pin
+	return hcs.ModifyRequest{ResourcePath: hcs.ResourcePathGPU, RequestType: hcs.RequestUpdate, Settings: hcs.GPU{AssignmentMode: "List", AssignmentRequest: map[string]uint16{pin: 0xffff}}}, n.gpuErr
+}
+func (s *fakeSystem) Modify(_ context.Context, req hcs.ModifyRequest) error {
+	s.n.mu.Lock()
+	defer s.n.mu.Unlock()
+	if req.ResourcePath != hcs.ResourcePathGPU || s.n.systems[s.name].props.State != hcs.StateRunning {
+		return errors.New("expected GPU assignment after start")
+	}
+	s.n.modified = true
+	s.n.assigned = req
+	return s.n.modifyErr
+}
 func (s *fakeSystem) Close() {
 	s.n.mu.Lock()
 	defer s.n.mu.Unlock()

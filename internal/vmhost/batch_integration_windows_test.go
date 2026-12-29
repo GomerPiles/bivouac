@@ -297,6 +297,7 @@ func TestLabBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = host.Close() }()
+	host.gpuInterface = os.Getenv("BIVOUAC_LAB_GPU_INTERFACE")
 	if os.Getenv("BIVOUAC_LAB_GPU_DRIVER_CACHE") == "1" {
 		host.images, err = driverimage.Open(filepath.Join(*lab.root, "gpu-images"))
 		if err != nil {

@@ -33,7 +33,7 @@ func Repairs(checks []Check) []string {
 		return nil
 	}
 	var steps []string
-	for _, step := range []string{installOpenSSH, enableVirtualization, enableSandbox, "Start hns", "Start vmcompute"} {
+	for _, step := range []string{installOpenSSH, enableVirtualization, enableSandbox, "Start hns", "Start vmcompute", "Start vmms"} {
 		for _, check := range checks {
 			if check.Blocked && check.repair == step {
 				steps = append(steps, step)

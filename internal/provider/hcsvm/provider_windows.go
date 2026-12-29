@@ -97,9 +97,13 @@ type Provider struct {
 	now       func() time.Time // the host clock guests are set from
 	logger    *slog.Logger
 
-	mu       sync.Mutex
-	sessions map[string]Session
-	timings  map[string]instanceTiming // monotonic observations, never durable
+	mu        sync.Mutex
+	gpuEpoch  uint64
+	gpuRetry  time.Time
+	gpuDelay  time.Duration
+	gpuReason string
+	sessions  map[string]Session
+	timings   map[string]instanceTiming // monotonic observations, never durable
 
 	// cacheMu serializes attachment and revocation with provider shutdown.
 	// The service owns cache streams; this provider owns their per-guest grants.
@@ -111,6 +115,7 @@ type Provider struct {
 
 var _ provider.Provider = (*Provider)(nil)
 var _ provider.Activator = (*Provider)(nil)
+var _ provider.Admitter = (*Provider)(nil)
 
 func New(opts Options, host Host, transport Transport) (*Provider, error) {
 	if opts.Name == "" || opts.ControllerID == "" || opts.Image == "" || opts.GuestName == "" || opts.GuestUser == "" || host == nil || transport == nil {
@@ -172,15 +177,19 @@ func (p *Provider) Create(ctx context.Context, spec provider.Spec) error {
 	if spec.Meta.CreatedAt != "" {
 		labels["created_at"] = spec.Meta.CreatedAt
 	}
+	epoch := p.gpuAttempt()
 	started := time.Now()
 	_, err := p.host.Create(ctx, vmhost.CreateRequest{
 		Name: spec.Name, Image: p.opts.Image, CPU: p.opts.CPU, MemoryMB: p.opts.MemoryMB, LazyMemory: p.opts.LazyMemory, GPU: p.opts.GPU, Network: true,
 		Services: []string{guestagent.ServiceID}, Labels: labels,
 	})
+	if ctx.Err() == nil && vmhost.IsCode(err, vmhost.CodeGPU) {
+		p.gpuResult(epoch, "GPU assignment failed. Run bivouac doctor and check available GPU partitions")
+	}
 	if err == nil {
 		returned := time.Now()
 		p.mu.Lock()
-		p.timings[spec.Name] = instanceTiming{createStarted: started, createReturned: returned}
+		p.timings[spec.Name] = instanceTiming{gpuEpoch: epoch, createStarted: started, createReturned: returned}
 		p.mu.Unlock()
 	}
 	return err
@@ -315,11 +324,11 @@ func (p *Provider) waitReady(ctx context.Context, name string) (report timingRep
 		report = t.finish("wait_ready_total", err)
 		p.emitTiming(ctx, "hcs readiness timings", report)
 	}()
-	err = p.ready(ctx, name, t)
+	err = p.ready(ctx, name, t, created.gpuEpoch)
 	return report, err
 }
 
-func (p *Provider) ready(ctx context.Context, name string, t *timing) error {
+func (p *Provider) ready(ctx context.Context, name string, t *timing, epoch uint64) error {
 	t.begin(stepSession)
 	s, g, err := p.session(ctx, name)
 	if err != nil {
@@ -399,13 +408,14 @@ func (p *Provider) ready(ctx context.Context, name string, t *timing) error {
 		out, err = s.Run(gpuCtx, guestCommand("gpu"), nil, 4096)
 		cancel()
 		if err != nil {
+			var transport provider.TransportFailure
+			if ctx.Err() == nil && !errors.As(err, &transport) && !errors.Is(err, provider.GuestAgentUnavailable) {
+				p.gpuResult(epoch, "guest GPU probe failed. Check the guest display driver")
+			}
 			return err
 		}
-		var proof struct {
-			HardwareD3D12 bool `json:"hardware_d3d12"`
-		}
-		if json.Unmarshal(out, &proof) != nil || !proof.HardwareD3D12 {
-			return errors.New("guest hardware D3D12 readiness was not proven")
+		if err = p.verifyGPU(epoch, out); err != nil {
+			return err
 		}
 	}
 	t.begin(stepClockSync)

@@ -268,3 +268,18 @@ func TestExitTypeNameAllowList(t *testing.T) {
 		}
 	}
 }
+
+func TestGPUInterface(t *testing.T) {
+	for _, pin := range []string{"", "opaque", "  ", "padded ", "a\nb", "a\u0081b", strings.Repeat("x", 1025)} {
+		c := testConfig()
+		c.GPUInterface = pin
+		b, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := DecodeConfig(strings.NewReader(string(b)))
+		if (err == nil) != (pin == "" || pin == "opaque") || err == nil && got.GPUInterface != pin {
+			t.Fatal("unexpected GPU selection validation", err)
+		}
+	}
+}

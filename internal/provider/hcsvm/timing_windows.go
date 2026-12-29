@@ -33,6 +33,7 @@ const (
 )
 
 type instanceTiming struct {
+	gpuEpoch                      uint64
 	createStarted, createReturned time.Time
 	jitStarted                    time.Time
 }
