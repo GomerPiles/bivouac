@@ -11,11 +11,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/GomerPiles/bivouac/internal/pins"
 )
 
 func TestUbuntuImage(t *testing.T) {
 	src := UbuntuImage()
-	base := "https://cloud-images.ubuntu.com/releases/noble/release-20261213/"
+	base := pins.Current().UbuntuNobleAMD64.BaseURL()
 	if src.Disk != base+"ubuntu-24.04-server-cloudimg-amd64.img" ||
 		src.Kernel != base+"unpacked/ubuntu-24.04-server-cloudimg-amd64-vmlinuz-generic" ||
 		src.Initrd != base+"unpacked/ubuntu-24.04-server-cloudimg-amd64-initrd-generic" {

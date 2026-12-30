@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GomerPiles/bivouac/internal/pins"
 	"github.com/GomerPiles/bivouac/internal/vzrecipe"
 )
 
@@ -155,12 +156,13 @@ func TestDownloadIdleTimeoutAllowsProgressAndCancelsStall(t *testing.T) {
 }
 
 func TestRecipePinsBootableQCOWSource(t *testing.T) {
+	u := pins.Current().UbuntuNobleARM64
 	r := vzrecipe.Registry()[0]
-	if r.Source.Size != 616522752 || r.Source.SHA256 != "50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e" {
+	if r.Source.Size != u.Size || r.Source.SHA256 != u.SHA256 {
 		t.Fatal("qcow2 source pins changed")
 	}
 	for _, url := range r.Source.URLs {
-		if !strings.HasSuffix(url, "/release-20261017/ubuntu-24.04-server-cloudimg-arm64.img") {
+		if !strings.HasSuffix(url, "/"+u.Release+"/ubuntu-24.04-server-cloudimg-arm64.img") {
 			t.Fatal("source is not the bootable qcow2 disk")
 		}
 	}
