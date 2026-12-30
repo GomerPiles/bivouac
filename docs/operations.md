@@ -768,11 +768,11 @@ until the owner approves a cutover.
 Choose `--runners windows`, `--runners linux` or `--runners both` (default).
 Setup creates one scale set per selected OS with one job at a time per PC.
 A shared profile can include labels for additional operating systems.
-Windows-only skips Linux tools and OpenSSH. Linux-only skips Windows guest
+Windows-only skips the Windows Hypervisor Platform API, Linux tools and OpenSSH. Linux-only skips Windows guest
 services, images and Sandbox. The default Windows
 Sandbox needs no Windows image or VM host service. **Only accept trusted
 jobs.** Sandbox permits access to the host and LAN. Exclude untrusted pull
-requests before enrollment. Sandbox disables shared caching for both guests.
+requests before enrollment. Selecting Sandbox disables shared caching on this host.
 
 1. Use an existing trusted `pool.toml` or create one with
    `bivouac setup --export-pool pool.toml` on a configured member.

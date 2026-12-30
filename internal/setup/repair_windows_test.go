@@ -13,12 +13,12 @@ import (
 func TestRepairPlan(t *testing.T) {
 	checks := []Check{
 		hypervisorCheck(whpInactive, false, true),
-		describeService("vmcompute", 0, windows.ERROR_SERVICE_DOES_NOT_EXIST),
-		describeService("hns", 0, windows.ERROR_ACCESS_DENIED),
+		WindowsGuests{Windows: "hcs"}.describeService("vmcompute", 0, windows.ERROR_SERVICE_DOES_NOT_EXIST),
+		WindowsGuests{Windows: "hcs"}.describeService("hns", 0, windows.ERROR_ACCESS_DENIED),
 		sshCheck(false),
 		gpuCheck(0, errors.New("unavailable")),
 	}
-	if got := Repairs(checks); !slices.Equal(got, []string{installOpenSSH, enableVirtualization}) {
+	if got := Repairs(checks); !slices.Equal(got, []string{installOpenSSH, enableWHP, enableHyperV}) {
 		t.Fatalf("repairs = %v", got)
 	}
 	var commands [][]string
@@ -50,7 +50,7 @@ func TestFirmwareBlockPrecedesAllRepairs(t *testing.T) {
 		checks := []Check{
 			sshCheck(false),
 			hypervisorCheck(platform, false, false),
-			describeService("vmcompute", 0, windows.ERROR_SERVICE_DOES_NOT_EXIST),
+			WindowsGuests{Windows: "hcs"}.describeService("vmcompute", 0, windows.ERROR_SERVICE_DOES_NOT_EXIST),
 			SandboxCheck(false),
 		}
 		err := ManualPrerequisite(checks)
@@ -77,7 +77,7 @@ func TestHypervisorOverridesMissingFirmwareSignal(t *testing.T) {
 		if ManualPrerequisite(checks) != nil || strings.Contains(check.Detail, "BIOS") {
 			t.Fatalf("misdiagnosed firmware: %v", check)
 		}
-		if wantRepair := platform != whpActive; wantRepair != slices.Contains(Repairs(checks), enableVirtualization) {
+		if wantRepair := platform != whpActive; wantRepair != slices.Contains(Repairs(checks), enableWHP) {
 			t.Fatalf("unexpected platform repair plan: %v", check)
 		}
 	}
@@ -85,9 +85,9 @@ func TestHypervisorOverridesMissingFirmwareSignal(t *testing.T) {
 
 func TestRepairServicesAndRepeat(t *testing.T) {
 	checks := []Check{
-		describeService("vmcompute", windows.SERVICE_STOPPED, nil),
-		describeService("vmms", windows.SERVICE_STOPPED, nil),
-		describeService("hns", windows.SERVICE_STOPPED, nil),
+		WindowsGuests{Windows: "hcs"}.describeService("vmcompute", windows.SERVICE_STOPPED, nil),
+		WindowsGuests{Windows: "hcs"}.describeService("vmms", windows.SERVICE_STOPPED, nil),
+		WindowsGuests{Windows: "hcs"}.describeService("hns", windows.SERVICE_STOPPED, nil),
 	}
 	var started []string
 	run := func(_ context.Context, exe string, args ...string) (int, error) {
@@ -98,7 +98,7 @@ func TestRepairServicesAndRepeat(t *testing.T) {
 		started = append(started, name)
 		for i, check := range checks {
 			if check.Name == name {
-				checks[i] = describeService(name, windows.SERVICE_RUNNING, nil)
+				checks[i] = WindowsGuests{Windows: "hcs"}.describeService(name, windows.SERVICE_RUNNING, nil)
 			}
 		}
 		if name == "vmcompute" {
@@ -173,5 +173,48 @@ func TestLinuxOnlyFeatureRepair(t *testing.T) {
 	}
 	if reboot, err := repair(t.Context(), inspect, run, false); err != nil || !reboot {
 		t.Fatal(err)
+	}
+}
+func TestSelectedFeatureRepairs(t *testing.T) {
+	const sandbox = "/FeatureName:Containers-DisposableClientVM"
+	const whp = "/FeatureName:HypervisorPlatform"
+	const hyperV = "/FeatureName:Microsoft-Hyper-V"
+	for _, tc := range []struct {
+		g    WindowsGuests
+		want []string
+	}{
+		{WindowsGuests{Windows: "sandbox"}, []string{sandbox}},
+		{WindowsGuests{Windows: "hcs"}, []string{hyperV}},
+		{WindowsGuests{Linux: true}, []string{whp}},
+		{WindowsGuests{Windows: "sandbox", Linux: true}, []string{whp, sandbox}},
+		{WindowsGuests{Windows: "hcs", Linux: true}, []string{whp, hyperV}},
+	} {
+		g := tc.g
+		status := func() whpStatus {
+			if !g.Linux {
+				t.Fatal("queried WHP for Windows-only setup")
+			}
+			return whpUnavailable
+		}
+		signature := func() uint32 { return 0x31237648 }
+		if c := g.platformCheck(status, true, false, signature); c.Blocked != g.Linux {
+			t.Fatal(g, c)
+		}
+		inspect := func() []Check {
+			checks := []Check{g.platformCheck(status, false, true, signature)}
+			if g.Windows != "" {
+				checks = append(checks, g.describeService("vmcompute", 0, windows.ERROR_SERVICE_DOES_NOT_EXIST))
+			}
+			return checks
+		}
+		run := func(_ context.Context, exe string, args ...string) (int, error) {
+			if exe != "dism.exe" || !slices.Equal(args[5:], tc.want) {
+				t.Fatal(g, args)
+			}
+			return int(windows.ERROR_SUCCESS_REBOOT_REQUIRED), nil
+		}
+		if reboot, err := repair(t.Context(), inspect, run, false); err != nil || !reboot {
+			t.Fatal(g, err)
+		}
 	}
 }

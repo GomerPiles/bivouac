@@ -243,8 +243,6 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 			switch {
 			case saved != nil:
 				_, _ = fmt.Fprintln(out, "Linux setup    Uses the saved guest configuration.")
-			case w.flags["linux-runtime"] != "":
-				_, _ = fmt.Fprintln(out, "Stock Ubuntu   Setup checks the supplied runtime against --runtime-sha256.")
 			case linuxZIP(w.flags["linux"]):
 				_, _ = fmt.Fprintln(out, "Linux setup    Bring the matching guest SSH key for the prepared ZIP.")
 			case bundledCrosvmSHA256 == "":

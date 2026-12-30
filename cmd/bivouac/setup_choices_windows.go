@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -157,7 +158,7 @@ func (w wizard) guests(saved *config.Config) (setup.WindowsGuests, error) {
 		}
 		saved = &config.Config{Providers: providers}
 	}
-	choice := w.flags["runners"]
+	choice := strings.ToLower(w.flags["runners"])
 	switch {
 	case w.on("check-linux"):
 		choice = "linux"
@@ -198,7 +199,7 @@ func (w wizard) guests(saved *config.Config) (setup.WindowsGuests, error) {
 		return g, errors.New("--runners must be windows, linux or both")
 	}
 	g.Linux = choice != "windows"
-	for name := range w.flags {
+	for _, name := range slices.Sorted(maps.Keys(w.flags)) {
 		switch name {
 		case "windows", "windows-image", "hcs-image-dir", "start-vmhost", "trust-sandbox", "sandbox-window", "download-runner":
 			if choice == "linux" {

@@ -53,7 +53,7 @@ func TestSelectedWindowsGuests(t *testing.T) {
 		{"linux", setup.WindowsGuests{Linux: true}, []string{"--linux=image.zip", "--linux-sha256=digest", "--ssh-key=key"}},
 		{"both", setup.WindowsGuests{Windows: "hcs", Linux: true}, []string{"--windows=hcs", "--linux=image.zip", "--linux-sha256=digest", "--ssh-key=key"}},
 	} {
-		args := []string{"--non-interactive", "--pool=pool.toml", "--app-key-file=app.pem", "--save", "--runners=" + tc.choice}
+		args := []string{"--non-interactive", "--pool=pool.toml", "--app-key-file=app.pem", "--save", "--runners=" + strings.ToUpper(tc.choice)}
 		w, err := parseWizard(append(args, tc.args...), noSetupInput{}, io.Discard)
 		if err != nil {
 			t.Fatal(err)
