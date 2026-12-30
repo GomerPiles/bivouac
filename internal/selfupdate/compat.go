@@ -84,7 +84,7 @@ func CheckCompatibility(target Manifest, env HostEnv) Compatibility {
 	}
 
 	if env.VMHostInstalled {
-		c.Notices = append(c.Notices, "Windows VM host service is installed and requires an elevated stop-and-replace step")
+		c.Notices = append(c.Notices, "Update the separate Windows VM host service with administrator privileges. Follow the coordinated HCS cutover in docs/operations.md.")
 	}
 
 	return c

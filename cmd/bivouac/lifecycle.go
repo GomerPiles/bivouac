@@ -51,6 +51,11 @@ func (e env) recordMode(ctx context.Context, mode control.Mode) error {
 		return err
 	}
 	defer func() { _ = lock.Release() }()
+	if mode == control.ModeOn {
+		if err := e.checkNoPendingUpdate(); err != nil {
+			return err
+		}
+	}
 	if mode != control.ModeOff {
 		if err := e.waitForExit(ctx); err != nil {
 			return err
@@ -158,10 +163,9 @@ func (e env) manage(ctx context.Context, cmd string, force bool, prepare func(co
 	return e.requestMode(ctx, control.ModeOn, launch)
 }
 
-// withStoppedDaemon serializes a binary swap or rollback under the lifecycle
-// lock, drains the running manager if active, holds the exclusive daemon lock
-// while fn runs so no other command can launch an old binary, and restores the
-// exact prior durable mode (on, drain, or stop) instead of reopening admissions.
+// withStoppedDaemon serializes swaps under the lifecycle lock and excludes
+// manager startup during fn. On failure, fn reports whether the old bundle
+// is intact and its prior mode can be restored.
 func (e env) withStoppedDaemon(ctx context.Context, restart bool, prepare func(context.Context) (backgroundLaunch, error), fn func() (restoreDaemon bool, err error)) error {
 	if err := e.layout.Ensure(); err != nil {
 		return err
@@ -201,7 +205,19 @@ func (e env) withStoppedDaemon(ctx context.Context, restart bool, prepare func(c
 	if err != nil {
 		return fmt.Errorf("acquire daemon lock for binary swap: %w", err)
 	}
+	// A login task can resume a saved "on" even when no manager was
+	// running to drain. Persist the cutover before changing any binary.
+	pause := !wasRunning && !restart && prevMode != control.ModeOff
+	if pause {
+		if err := e.files.WriteMode(control.ModeOff); err != nil {
+			_ = daemonLock.Release()
+			return fmt.Errorf("disable startup before binary swap: %w", err)
+		}
+	}
 	restoreDaemon, fnErr := fn()
+	if pause && fnErr != nil && restoreDaemon {
+		fnErr = errors.Join(fnErr, e.files.WriteMode(prevMode))
+	}
 	_ = daemonLock.Release()
 
 	shouldRestart := wasRunning && prevMode != control.ModeOff && ((fnErr == nil && restart) || (fnErr != nil && restoreDaemon))

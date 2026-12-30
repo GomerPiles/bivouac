@@ -134,15 +134,19 @@ For signed GitHub Releases, use `bivouac update`:
 | `bivouac update rollback` | Drain active jobs and restore the backed-up previous binaries offline. |
 
 `update apply` refuses releases that change `guest_agent_version` or
-`windows_contract` unless `--allow-breaking` is passed. On Windows, the
-unprivileged manager never overwrites `%ProgramFiles%\bivouac\vmhost\bivouac.exe`
-silently; stop the VM host service and swap it elevated. Release bundles are
-built by `.github/workflows/release.yml` and signed with an Ed25519 key
+`windows_contract` unless `--allow-breaking` is passed. Breaking updates and
+`--no-restart` leave the saved mode off. Run `bivouac on` after cutover.
+If recovery is pending, run `bivouac update rollback` before enabling jobs.
+
+On Windows, update the separate VM host service using the
+[coordinated HCS cutover](#coordinated-hcs-cutover-and-rollback).
+Replacing the running manager requires hard links. The next apply or
+rollback removes its recorded `.bivouac-prev-*` link after exit.
+
+`.github/workflows/release.yml` builds release bundles and signs the
+manifest with an Ed25519 key
 (`tools/release-manifest keygen`, stored in `BIVOUAC_RELEASE_SIGNING_KEY` and
 `BIVOUAC_RELEASE_PUBLIC_KEY`).
-
-On Windows, replacing the running manager requires hard links. The next
-apply or rollback removes its recorded `.bivouac-prev-*` link after exit.
 
 A missing, changed or invalid baseline or Linux helper blocks only new
 admissions; reconciliation still adopts retained runners and cleans recorded

@@ -149,7 +149,8 @@ func TestUpdateRejectsInvalidConfig(t *testing.T) {
 	}
 }
 
-func TestWithStoppedDaemonDoesNotRestartFailedUnrestoredSwap(t *testing.T) {
+func newUpdateTestEnv(t *testing.T) env {
+	t.Helper()
 	t.Setenv("BIVOUAC_HOME", t.TempDir())
 	layout, err := paths.Resolve()
 	if err != nil {
@@ -158,11 +159,15 @@ func TestWithStoppedDaemonDoesNotRestartFailedUnrestoredSwap(t *testing.T) {
 	if err := layout.Ensure(); err != nil {
 		t.Fatal(err)
 	}
-	e := env{
+	return env{
 		layout: layout,
 		files:  control.Files{Dir: layout.State},
 		wake:   func() (bool, error) { return true, nil },
 	}
+}
+
+func TestWithStoppedDaemonDoesNotRestartFailedUnrestoredSwap(t *testing.T) {
+	e := newUpdateTestEnv(t)
 	if err := e.files.WriteMode(control.ModeOn); err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +194,7 @@ func TestWithStoppedDaemonDoesNotRestartFailedUnrestoredSwap(t *testing.T) {
 	}
 	release()
 
-	err = <-done
+	err := <-done
 	if err == nil || !strings.Contains(err.Error(), "partial rollback failure") {
 		t.Fatalf("expected partial rollback failure, got %v", err)
 	}
@@ -201,8 +206,44 @@ func TestWithStoppedDaemonDoesNotRestartFailedUnrestoredSwap(t *testing.T) {
 	}
 }
 
-func TestManageStartRefusesPendingUpdateRecovery(t *testing.T) {
-	stateDir := t.TempDir()
+func TestUpdateWithIdleManager(t *testing.T) {
+	swapErr := errors.New("swap aborted")
+	for _, tc := range []struct {
+		name          string
+		restart       bool
+		err           error
+		restored      bool
+		during, after control.Mode
+	}{
+		{"breaking cutover", false, nil, false, control.ModeOff, control.ModeOff},
+		{"compatible update", true, nil, false, control.ModeOn, control.ModeOn},
+		{"originals restored", false, swapErr, true, control.ModeOff, control.ModeOn},
+		{"partial restore", false, swapErr, false, control.ModeOff, control.ModeOff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUpdateTestEnv(t)
+			if err := e.files.WriteMode(control.ModeOn); err != nil {
+				t.Fatal(err)
+			}
+			err := e.withStoppedDaemon(t.Context(), tc.restart, nil, func() (bool, error) {
+				if mode, err := e.files.ReadMode(); err != nil || mode != tc.during {
+					t.Errorf("mode at swap = %q, %v, want %q", mode, err, tc.during)
+				}
+				return tc.restored, tc.err
+			})
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("unexpected swap result: %v", err)
+			}
+			if mode, err := e.files.ReadMode(); err != nil || mode != tc.after {
+				t.Fatalf("mode after swap = %q, %v, want %q", mode, err, tc.after)
+			}
+		})
+	}
+}
+
+func TestStartAndOnRefusePendingUpdateRecovery(t *testing.T) {
+	e := newUpdateTestEnv(t)
+	stateDir := e.layout.State
 	txDir := filepath.Join(stateDir, "selfupdate")
 	if err := os.MkdirAll(txDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -215,16 +256,19 @@ func TestManageStartRefusesPendingUpdateRecovery(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(txDir, "transaction.json"), txData, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	e := env{
-		layout: paths.Layout{State: stateDir, Logs: stateDir},
-		files:  control.Files{Dir: stateDir},
-		wake:   func() (bool, error) { return true, nil },
-	}
 	err := e.manage(t.Context(), "start", false, func(context.Context) (backgroundLaunch, error) {
 		return nil, errors.New("should not prepare launch")
 	})
 	if err == nil || !strings.Contains(err.Error(), "pending recovery") {
 		t.Fatalf("expected pending recovery refusal, got %v", err)
+	}
+	for _, args := range [][]string{nil, {"--wait"}} {
+		if err := e.setMode(t.Context(), control.ModeOn, args); err == nil || !strings.Contains(err.Error(), "pending recovery") {
+			t.Errorf("on %v: expected pending recovery refusal, got %v", args, err)
+		}
+		if mode, err := e.files.ReadMode(); err != nil || mode != control.ModeOff {
+			t.Fatalf("on %v changed mode during recovery: %q, %v", args, mode, err)
+		}
 	}
 }
 

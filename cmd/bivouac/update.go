@@ -355,9 +355,8 @@ func (e env) runUpdateApply(ctx context.Context, src selfupdate.Source, installD
 	return e.withStoppedDaemon(ctx, restartAfter, e.updateLaunch(installDir), func() (bool, error) {
 		backup, err := store.SwapFiles(host.Version, manifest.Version, staged.Dir, installDir, files)
 		if err != nil {
-			// If no transaction remains pending, originals are intact so restore prior daemon state.
-			st, _ := store.Read()
-			return st.PendingTx == nil, err
+			tx, readErr := store.PendingTransaction()
+			return readErr == nil && tx == nil, errors.Join(err, readErr)
 		}
 		installedBin := filepath.Join(installDir, files[0])
 		if err := checkBinaryRuns(ctx, installedBin, manifest.Version); err != nil {
@@ -377,11 +376,8 @@ func (e env) runUpdateApply(ctx context.Context, src selfupdate.Source, installD
 		for _, n := range compat.Notices {
 			_, _ = fmt.Fprintf(out, "notice: %s\n", n)
 		}
-		if host.VMHostInstalled {
-			_, _ = fmt.Fprintln(out, "Windows VM host service requires an elevated swap of bivouac-vmhost.exe while stopped; see docs/operations.md.")
-		}
-		if !compat.Compatible && !noRestart {
-			_, _ = fmt.Fprintln(out, "Breaking contract update installed; daemon left stopped so you can complete vmhost/image cutover before running `bivouac on`.")
+		if !compat.Compatible {
+			_, _ = fmt.Fprintln(out, "Breaking update installed. Mode is off. Complete the cutover before running `bivouac on`.")
 		}
 		return false, nil
 	})
