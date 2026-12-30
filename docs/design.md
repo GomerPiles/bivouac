@@ -15,7 +15,6 @@ internal/guestagent  in-guest command agent over vsock, and its host client
 internal/engine      bounded opaque container API streams between disposable guests
 internal/github      scale set client wrapper (actions/scaleset) and test fake
 internal/runner      verified Actions runner releases, retirement and local version selection
-internal/selfupdate  signed bivouac release verification, contract checks, atomic binary swap and rollback
 internal/state       durable instance records and controller ID (atomic JSON)
 internal/control     mode file, pid file, status snapshot (CLI <-> daemon)
 internal/config      one TOML file, validated, no secrets
@@ -38,6 +37,7 @@ internal/presence    opt-in interactive host-use detection (macOS CoreGraphics/I
 internal/cache       bounded objects, authenticated download service, guest client
 internal/redact      credential redaction applied at every sink
 internal/install     optional launchd LaunchAgent (macOS) / limited per-user login task (Windows)
+internal/selfupdate  signed bivouac release verification, contract checks, binary replacement and rollback
 ```
 
 The daemon (`bivouac run`) and CLI share a durable `mode` file, a lock and
