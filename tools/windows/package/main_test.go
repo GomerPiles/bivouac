@@ -167,3 +167,9 @@ func TestPackageRuntime(t *testing.T) {
 		}
 	}
 }
+
+func TestReleaseRequiresRuntime(t *testing.T) {
+	if err := run(t.TempDir(), "", "v1.2.3", ""); err == nil || !strings.Contains(err.Error(), "--runtime-dir") {
+		t.Fatal(err)
+	}
+}

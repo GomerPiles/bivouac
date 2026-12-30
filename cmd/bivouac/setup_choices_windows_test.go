@@ -247,26 +247,18 @@ func TestWizardHelp(t *testing.T) {
 	}
 }
 
-func TestPoolKitScope(t *testing.T) {
-	pool := setup.Pool{WindowsLabels: []string{"Windows"}, LinuxLabels: []string{"Linux"}, RuntimeSHA256: strings.Repeat("a", 64)}
-	w := wizard{flags: map[string]string{}, out: io.Discard}
-	if err := w.usePool(t.Context(), setup.WindowsGuests{Windows: "sandbox"}, "pool.toml", pool); err != nil {
+func TestCheckRuntimeIsStandalone(t *testing.T) {
+	w, err := parseWizard([]string{"--check-runtime"}, noSetupInput{}, io.Discard)
+	if err != nil || !w.on("check-runtime") {
 		t.Fatal(err)
 	}
-	if err := w.usePool(t.Context(), setup.WindowsGuests{Linux: true}, "pool.toml", pool); err == nil {
-		t.Fatal("ignored missing runtime")
-	}
-	w.flags["runtime-sha256"] = strings.Repeat("b", 64)
-	if err := w.usePool(t.Context(), setup.WindowsGuests{Linux: true}, "pool.toml", pool); err == nil || !strings.Contains(err.Error(), "differs") {
-		t.Fatal(err)
-	}
-	if _, err := parseWizard([]string{"--export-kit=kit", "--save"}, noSetupInput{}, io.Discard); err == nil {
-		t.Fatal("accepted mixed kit export")
+	if _, err := parseWizard([]string{"--check-runtime", "--save"}, noSetupInput{}, io.Discard); err == nil {
+		t.Fatal("accepted mixed runtime check")
 	}
 }
 
 func TestComparePoolSelectedLabels(t *testing.T) {
-	p := setup.Pool{URL: "https://github.com/example", AppClientID: "123", AppInstallationID: 42, RunnerGroup: "Default", WindowsLabels: []string{"Windows"}, LinuxLabels: []string{"Linux"}, RuntimeSHA256: strings.Repeat("b", 64)}
+	p := setup.Pool{URL: "https://github.com/example", AppClientID: "123", AppInstallationID: 42, RunnerGroup: "Default", WindowsLabels: []string{"Windows"}, LinuxLabels: []string{"Linux"}}
 	c := &config.Config{Providers: map[string]config.Provider{"windows": {Type: "winsandbox"}}}
 	if err := p.Apply(c, "0123456789abcdef"); err != nil {
 		t.Fatal(err)
@@ -276,11 +268,11 @@ func TestComparePoolSelectedLabels(t *testing.T) {
 	if got, err := preview.guests(custom); err != nil || !got.Linux || got.Windows != "" {
 		t.Fatal(got, err)
 	}
-	if err := comparePool(t.Context(), io.Discard, c, p); err != nil {
+	if err := comparePool(io.Discard, c, p); err != nil {
 		t.Fatal(err)
 	}
 	p.WindowsLabels = []string{"different"}
-	if err := comparePool(t.Context(), io.Discard, c, p); err == nil {
+	if err := comparePool(io.Discard, c, p); err == nil {
 		t.Fatal("missed label drift")
 	}
 }

@@ -46,6 +46,9 @@ func main() {
 }
 
 func run(out, runtimeDir, ver, pubKey string) error {
+	if strings.HasPrefix(ver, "v") && runtimeDir == "" {
+		return errors.New("packaging a Windows release requires --runtime-dir from tools/crosvm/Build.ps1")
+	}
 	license, err := os.ReadFile("LICENSE")
 	if err != nil {
 		return errors.New("run go run ./tools/windows/package from the repository root")
@@ -247,35 +250,20 @@ bivouac-linux-amd64 beside bivouac.exe. In a normal PowerShell window run
 
 The preview checks host prerequisites without making changes. Choose
 --runners windows, --runners linux or --runners both (default) for setup
-and preview. Windows-only needs no Linux runtime. Both share one job slot. The default Windows Sandbox
-can reach the host and LAN. Use it only for trusted jobs. It disables the
-shared cache for both guests.
+and preview. Both share one job slot. The default Windows Sandbox can
+reach the host and LAN. Use it only for trusted jobs. It disables the
+shared cache for all guests.
 
-If present, keep bivouac-runtime beside bivouac.exe. It contains patched
-runtime/crosvm.exe, runtime/gfxstream_backend.dll, qemu/qemu-img.exe and
-their adjacent DLLs. See THIRD-PARTY-NOTICES.txt at the ZIP root.
+Keep the release's bivouac-runtime folder beside bivouac.exe. To verify
+the runtime and companion files without starting a VM, run
 
-To test Windows alone before joining a pool, run
+    .\bivouac.exe setup --check-runtime
 
-    .\bivouac.exe setup --check-sandbox
+For a new pool run .\bivouac.exe setup. To join an existing pool, obtain
+a trusted pool.toml (setup --export-pool pool.toml on a pool member).
+Transfer the App PEM separately. In the extracted folder run
 
-The host offers to download the runner. The test guest stays offline.
-
-For fresh Ubuntu guests, run this CLI on a trusted scale set member with
-Crosvm in its configured home environment
-
-    .\bivouac.exe setup --export-kit .\kit
-
-This copies pool.toml, Crosvm, qemu-img and all adjacent DLLs. Only share
-trusted tools you may copy. Transfer the kit folder privately beside the
-new PC's extracted CLI. Supply the App PEM separately. On the new PC run
-
-    .\bivouac.exe setup --plan --pool .\kit\pool.toml
-    .\bivouac.exe setup --pool .\kit\pool.toml
-
-Repeat the preview later to compare installed tools and routing settings.
-For routing alone, use setup --export-pool pool.toml on a pool member.
-For a new pool, run .\bivouac.exe setup.
+    .\bivouac.exe setup --pool .\pool.toml
 
 Enter accepts the choice in brackets. Review Windows changes and restart
 if prompted, then repeat setup. Check AMD SVM Mode or Intel VT-x in UEFI
@@ -283,7 +271,9 @@ if setup cannot confirm virtualization.
 
 For Linux jobs, choose Ubuntu for a clean install. This downloads a verified Ubuntu
 24.04 LTS cloud image, creates a local key and provisions a disposable VM
-with Git, Docker and a GitHub runner. Stock setup needs the runtime tools.
+with Git, Docker and a GitHub runner. The release ZIP includes the tools.
+Local builds without bivouac-runtime need separate Linux inputs.
+See THIRD-PARTY-NOTICES.txt for the included tools.
 Use setup --check-linux --linux ubuntu to test without joining a pool.
 A custom Ubuntu cloud image or a prepared Linux bundle is also supported.
 

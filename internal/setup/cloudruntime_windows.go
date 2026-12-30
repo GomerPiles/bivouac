@@ -54,18 +54,14 @@ func ImportRuntime(ctx context.Context, src, pin, parent string) (config.Crosvm,
 		}
 		return c, nil
 	}
-	if !publishRuntime(stage, dst) {
+	from, e1 := windows.UTF16PtrFromString(stage)
+	to, e2 := windows.UTF16PtrFromString(dst)
+	if e1 != nil || e2 != nil || windows.MoveFile(from, to) != nil {
 		return zero, errors.New("cannot publish runtime without replacing an existing directory")
 	}
 	c.Binary = filepath.Join(dst, "runtime", "crosvm.exe")
 	c.QemuImg = filepath.Join(dst, "qemu", "qemu-img.exe")
 	return c, nil
-}
-
-func publishRuntime(stage, dst string) bool {
-	from, e1 := windows.UTF16PtrFromString(stage)
-	to, e2 := windows.UTF16PtrFromString(dst)
-	return e1 == nil && e2 == nil && windows.MoveFile(from, to) == nil
 }
 
 // VerifyRuntime checks the entire distribution without creating a home or executing tools.
@@ -75,7 +71,7 @@ func VerifyRuntime(ctx context.Context, src, pin string) error {
 	}
 	got, _, err := copyRuntime(ctx, src, "", false)
 	if err != nil || !strings.EqualFold(got, pin) {
-		return errors.Join(ctx.Err(), errors.New("missing or changed Bivouac runtime. Copy the complete trusted runtime directory and matching pool file"))
+		return errors.Join(ctx.Err(), errors.New("missing or changed Bivouac runtime. Extract a fresh copy of the Windows release or restore the complete trusted runtime directory"))
 	}
 	return nil
 }

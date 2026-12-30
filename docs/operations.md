@@ -774,16 +774,17 @@ Sandbox needs no Windows image or VM host service. **Only accept trusted
 jobs.** Sandbox permits access to the host and LAN. Exclude untrusted pull
 requests before enrollment. Sandbox disables shared caching for both guests.
 
-1. Obtain a trusted `pool.toml` from a [pool kit](#reuse-a-windows-pool-kit)
-   or run `bivouac setup --export-pool pool.toml` on a configured member
-   for routing alone.
+1. Use an existing trusted `pool.toml` or create one with
+   `bivouac setup --export-pool pool.toml` on a configured member.
    Transfer it privately. It shares GitHub App identifiers, runner group and
    routing labels. Each host gets unique set names, so workflows must target
    shared labels. Each host contacts GitHub independently. Supply the App
    PEM separately. Prefer a [distinct key per PC](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps)
    for independent revocation. Never copy controller state.
-2. Extract the [Windows ZIP](../README.md#build) to a private folder such as
-   `%LOCALAPPDATA%\bivouac-bin` on each PC. Keep all companion files beside the CLI.
+2. Extract the [Windows release ZIP](../README.md#windows-x64-setup) to a private folder such as
+   `%LOCALAPPDATA%\bivouac-bin` on each PC. Keep the `bivouac-runtime` folder
+   and companion files beside the CLI. `setup --check-runtime` verifies
+   these files offline without creating a home or starting a guest.
    Setup requires a private local home. If using `BIVOUAC_HOME`, choose a
    dedicated directory inside your profile away from shared folders and links.
    From the extracted folder in a normal PowerShell window run
@@ -816,35 +817,14 @@ window during startup or shutdown. To change the setting later, edit
 `bivouac restart`. Try a mode once with
 `bivouac setup --check-sandbox --sandbox-window visible`.
 
-### Reuse a Windows pool kit
+### Check a Windows pool member
 
-On a trusted scale set host with Crosvm, use the new CLI in the configured
-home environment. Choose a new private destination. The manager can stay up.
-
-```powershell
-.\bivouac.exe setup --export-kit .\kit
-```
-
-This exports `pool.toml` and `bivouac-runtime` with Crosvm, gfxstream,
-qemu-img and **all adjacent DLLs**. Check the source tool folders first.
-Only share tools you trust and may copy. The profile pins their combined
-SHA-256. Transfer the whole folder privately beside the extracted CLI.
-Keep the App PEM separate. Each PC builds its own Ubuntu image and SSH key.
-
-On each new PC, use normal PowerShell in the extracted folder. No host
-developer tools are needed. Add `--windows hcs` to both commands for HCS.
-
-```powershell
-.\bivouac.exe setup --plan --pool .\kit\pool.toml
-.\bivouac.exe setup --pool .\kit\pool.toml
-```
-
-For routine checks, repeat the first command with the same profile. On
-configured PCs it compares local App settings, group, selected labels and
-installed Linux tools with the profile without contacting GitHub or
-stopping jobs. Only the profile is needed after installation.
-Use `status` for jobs, `runner status` for Actions runners and `update status`
-for the host CLI. [Update](#run-with-optional-login-startup) one PC at a
+Run `setup --plan --pool .\pool.toml` on a configured PC to compare the
+App settings, runner group and selected labels without contacting GitHub
+or stopping jobs. Use `status` for jobs, `runner status` for Actions runners
+and `update status` for the host CLI. The host update leaves the installed
+Crosvm runtime in place. Use a freshly extracted ZIP to provision another PC.
+[Update](#run-with-optional-login-startup) one PC at a
 time and check `doctor` before moving to the next.
 
 ### Linux setup inputs
@@ -860,7 +840,7 @@ If setup reports memory pressure, close other applications and retry.
   graphics and an unregistered runner on a disposable clone. Setup creates
   the guest SSH key locally. Allow 24 GiB for the expanded root, space for
   capture and [guest storage](crosvm.md), and public internet access.
-  Run `setup --check-linux --linux ubuntu` with a [runtime-inclusive build](../tools/crosvm/README.md).
+  Run `setup --check-linux --linux ubuntu` from the release ZIP.
   For a separate runtime supply `--linux-runtime DIR --runtime-sha256 HASH`
   with the extracted `bivouac-runtime` directory and digest from its builder.
 - **Custom cloud image** uses `--linux-cloud cloud.json`. Supply a trusted
@@ -912,7 +892,7 @@ installation under the same account running setup.
 
 Use a normal signed-in session on a prepared host. `--non-interactive`
 never reads stdin or requests elevation. Use interactive setup for missing
-Windows features or VM host installation. With a pool kit or runtime-inclusive ZIP,
+Windows features or VM host installation. From the release ZIP,
 this saves a trusted Sandbox configuration locally.
 
 ```powershell

@@ -35,6 +35,9 @@ func TestImportRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := filepath.Join(stage, RuntimeFolder)
+	if err := VerifyRuntime(t.Context(), src, pin); err != nil {
+		t.Fatal(err)
+	}
 	dst := filepath.Join(parent, pin)
 	want := config.Crosvm{
 		Binary: filepath.Join(dst, "runtime", "crosvm.exe"), QemuImg: filepath.Join(dst, "qemu", "qemu-img.exe"),
@@ -88,6 +91,9 @@ func TestRuntimeRejectsChangedBundle(t *testing.T) {
 		}
 		if err != nil {
 			t.Fatal(err)
+		}
+		if err := VerifyRuntime(t.Context(), src, pin); err == nil {
+			t.Fatalf("verified %s", change)
 		}
 		if _, err := ImportRuntime(t.Context(), src, pin, parent); err == nil {
 			t.Fatalf("accepted %s", change)

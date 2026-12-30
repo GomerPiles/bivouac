@@ -63,7 +63,7 @@ func (w wizard) cloudLinux(ctx context.Context, l paths.Layout) (config.Crosvm, 
 	tools, pin := filepath.Join(bin, setup.RuntimeFolder), bundledCrosvmSHA256
 	if pin == "" || w.flags["linux-runtime"] != "" {
 		if w.flags["linux-runtime"] == "" {
-			_, _ = fmt.Fprintln(w.out, "This download omits the patched Crosvm and qemu-img tools. Use a runtime-inclusive Windows package, or supply a separately verified Bivouac runtime directory and its digest.")
+			_, _ = fmt.Fprintln(w.out, "This download omits the patched Crosvm and qemu-img tools. Extract the Windows release ZIP or supply a separately verified runtime directory and its digest.")
 		}
 		tools, err = w.value("linux-runtime", "Trusted Bivouac runtime directory", "")
 		if err != nil {

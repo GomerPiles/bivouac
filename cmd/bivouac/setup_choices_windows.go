@@ -24,7 +24,7 @@ func parseWizard(args []string, in io.Reader, out io.Writer) (wizard, error) {
 		_, _ = fmt.Fprint(out, `bivouac setup [options]
 
 Press Enter for the value in brackets. Supply flags to skip individual questions.
-For trusted jobs with a runtime-inclusive download or pool kit, save locally with
+For trusted jobs using the Windows release ZIP, save locally with
 
   bivouac setup --non-interactive --pool pool.toml --trust-sandbox --download-runner --linux ubuntu --app-key-file FILE --save
 
@@ -37,11 +37,11 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 	fs.String("runners", "", "runner operating systems: windows, linux or both (default)")
 	fs.Bool("auto-pause", false, "pause new jobs while using this PC and let active jobs finish")
 	fs.Bool("plan", false, "preview sizing and prerequisites without changing the host")
+	fs.Bool("check-runtime", false, "verify the release companions and bundled Linux runtime offline")
 	fs.Bool("check-sandbox", false, "test an offline Sandbox without Linux assets or credentials")
 	fs.Bool("check-linux", false, "prepare and test Linux without pool credentials or enrollment")
 	fs.Bool("prepare-linux", false, "with --pack-linux, prepare a copy of the configured credential-free generic disk while CI is off")
 	fs.String("pack-linux", "", "create a private Linux ZIP from a configured host and print its SHA-256")
-	fs.String("export-kit", "", "export pool.toml and the configured Linux runtime to a new private directory")
 	fs.String("export-pool", "", "export shared settings to a new file. Combine with --pack-linux to pin its ZIP")
 	fs.String("export-linux", "", "write a portable manifest in a prepared Linux directory")
 	fs.Bool("non-interactive", false, "never prompt or elevate. Prepare Windows features and services first")
@@ -80,6 +80,9 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 	if fs.NArg() != 0 {
 		return wizard{}, errUsage
 	}
+	if w.on("check-runtime") && len(w.flags) != 1 {
+		return wizard{}, errors.New("--check-runtime takes no other options")
+	}
 	packing := w.flags["pack-linux"] != ""
 	if w.on("prepare-linux") && !packing {
 		return wizard{}, errors.New("--prepare-linux requires --pack-linux")
@@ -89,7 +92,7 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 		if strings.TrimSpace(value) == "" {
 			return wizard{}, fmt.Errorf("--%s needs a value", name)
 		}
-		if packing && !slices.Contains([]string{"pack-linux", "prepare-linux", "export-pool"}, name) || !packing && (name == "export-pool" || name == "export-linux" || name == "export-kit") && len(w.flags) > 1 {
+		if packing && !slices.Contains([]string{"pack-linux", "prepare-linux", "export-pool"}, name) || !packing && (name == "export-pool" || name == "export-linux") && len(w.flags) > 1 {
 			return wizard{}, errUsage
 		}
 		if w.on("check-sandbox") && !slices.Contains([]string{"check-sandbox", "download-runner", "non-interactive", "sandbox-window"}, name) {
@@ -177,7 +180,7 @@ func (w wizard) guests(saved *config.Config) (setup.WindowsGuests, error) {
 		}
 		choice = current
 	case choice == "" && !w.on("non-interactive") && !w.on("plan"):
-		_, _ = fmt.Fprintln(w.out, "Choose the jobs this PC will accept. Both guests share one slot. Linux needs a Bivouac runtime or prepared image.")
+		_, _ = fmt.Fprintln(w.out, "Choose the jobs this PC will accept. Windows and Linux share one job slot.")
 		for {
 			input, err := w.ask("Runner operating systems (windows, linux or both)", "both")
 			if err != nil {
