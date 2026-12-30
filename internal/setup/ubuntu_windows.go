@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GomerPiles/bivouac/internal/pins"
 	"golang.org/x/sys/windows"
 )
 
@@ -27,15 +28,16 @@ type CloudImage struct {
 
 // Both SHA256SUMS and unpacked/SHA256SUMS must come from this dated release.
 func UbuntuImage() CloudImage {
-	const base = "https://cloud-images.ubuntu.com/releases/noble/release-20261213/"
+	u := pins.Current().UbuntuNobleAMD64
+	base := u.BaseURL()
 	const name = "ubuntu-24.04-server-cloudimg-amd64"
 	return CloudImage{
 		Disk:         base + name + ".img",
-		DiskSHA256:   "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2",
+		DiskSHA256:   u.DiskSHA256,
 		Kernel:       base + "unpacked/" + name + "-vmlinuz-generic",
-		KernelSHA256: "83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd",
+		KernelSHA256: u.KernelSHA256,
 		Initrd:       base + "unpacked/" + name + "-initrd-generic",
-		InitrdSHA256: "96de9cf0abbc861b4e1ef1655f9bc76cf026a89a471a6ccac37485242921150d",
+		InitrdSHA256: u.InitrdSHA256,
 	}
 }
 

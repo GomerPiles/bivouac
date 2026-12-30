@@ -8,13 +8,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"golang.org/x/sys/windows"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func fixture(t *testing.T) (*Cache, string, string, *int) {
@@ -42,7 +44,7 @@ func fixture(t *testing.T) (*Cache, string, string, *int) {
 		t.Fatal(err)
 	}
 	prepared := new(int)
-	c := &Cache{root: cacheDir, bases: map[string]base{}, discover: func() ([]string, error) { return []string{driverDir}, nil }, check: noCheck, grant: noCheck,
+	c := &Cache{root: cacheDir, bases: map[string]base{}, recent: map[string]string{}, discover: func() ([]string, error) { return []string{driverDir}, nil }, check: noCheck, grant: noCheck,
 		createDisk: func(child, _ string) error { return os.WriteFile(child, []byte("differencing-parent"), 0600) },
 		prepare: func(_ context.Context, _ string, disk string, _ []string, packages []Package) error {
 			*prepared++
@@ -202,5 +204,290 @@ func TestPreparationScriptParsesInStockPowerShell(t *testing.T) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := cmd.Run(); err != nil {
 		t.Fatal("stock parser rejected GPU preparation script", err)
+	}
+}
+
+func TestCachePruneRetainsRecentInUseAndFailedWorkspaces(t *testing.T) {
+	c, source, driver, _ := fixture(t)
+	var gens []string
+	for _, ver := range []string{"driver-1", "driver-2", "driver-3", "driver-4"} {
+		if err := os.WriteFile(filepath.Join(driver, "driver.dll"), []byte(ver), 0600); err != nil {
+			t.Fatal(err)
+		}
+		path, _, err := c.Ensure(t.Context(), source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gens = append(gens, path)
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Simulate one valid failed workspace (exact 32-hex suffix + matching owner.json)
+	// that Prune must never remove automatically, plus an ambiguous directory that
+	// PruneFailed must also preserve.
+	validFailedName := "bivouac-gpu-0123456789abcdef0123456789abcdef"
+	failedDir := filepath.Join(c.root, validFailedName)
+	if err := os.Mkdir(failedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	markerBytes, _ := json.Marshal(workspaceMarker{Workspace: failedDir, Key: filepath.Base(filepath.Dir(gens[0]))})
+	if err := os.WriteFile(filepath.Join(failedDir, "owner.json"), markerBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Ambiguous failed dir with short suffix and invalid marker must never be deleted.
+	badFailedDir := filepath.Join(c.root, "bivouac-gpu-deadbeef")
+	if err := os.Mkdir(badFailedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badFailedDir, "owner.json"), []byte(`{"workspace":"wrong","key":"bad"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Forged 64-hex published directory with mismatched receipt key must be preserved.
+	forgedKey := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	forgedDir := filepath.Join(c.root, forgedKey)
+	if err := os.Mkdir(forgedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(forgedDir, "receipt.json"), []byte(`{"key":"`+forgedKey+`","base":"C:\\base.vhdx"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mark gens[0] as referenced by a running guest; keep=2 keeps gens[2], gens[3].
+	// Only gens[1] should be pruned.
+	res, err := c.Prune(map[string]bool{gens[0]: true}, 2)
+	if err != nil {
+		t.Fatalf("prune failed: %v", err)
+	}
+	if len(res.Removed) != 1 || res.Kept != 3 || res.SkippedInUse != 1 || res.FailedWorkspaces != 2 {
+		t.Fatalf("unexpected prune result: %+v", res)
+	}
+	if _, err := os.Stat(gens[0]); err != nil {
+		t.Fatal("in-use generation was removed")
+	}
+	if _, err := os.Stat(gens[1]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unused old generation was not removed")
+	}
+	if _, err := os.Stat(failedDir); err != nil {
+		t.Fatal("failed workspace was auto-deleted by Prune")
+	}
+	if _, err := os.Stat(forgedDir); err != nil {
+		t.Fatal("unverified published-shaped directory was removed")
+	}
+
+	st, err := c.Status()
+	if err != nil || len(st.Published) != 3 || len(st.Failed) != 2 || len(st.Unknown) != 1 || st.Unknown[0] != forgedKey {
+		t.Fatalf("unexpected status: %+v err=%v", st, err)
+	}
+
+	// Explicit PruneFailed removes only the verified detached failed workspace
+	// and preserves the ambiguous directory.
+	failedRes, err := c.PruneFailed(nil)
+	if err != nil || len(failedRes.Removed) != 1 || failedRes.Removed[0] != validFailedName {
+		t.Fatalf("PruneFailed: res=%+v err=%v", failedRes, err)
+	}
+	if _, err := os.Stat(failedDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("PruneFailed did not remove verified failed workspace")
+	}
+	if _, err := os.Stat(badFailedDir); err != nil {
+		t.Fatal("PruneFailed deleted ambiguous directory with invalid ownership evidence")
+	}
+}
+
+func TestCachePruneSkipsLockedDisk(t *testing.T) {
+	c, source, driver, _ := fixture(t)
+	var gens []string
+	for _, ver := range []string{"driver-a", "driver-b", "driver-c"} {
+		if err := os.WriteFile(filepath.Join(driver, "driver.dll"), []byte(ver), 0600); err != nil {
+			t.Fatal(err)
+		}
+		path, _, err := c.Ensure(t.Context(), source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gens = append(gens, path)
+		time.Sleep(15 * time.Millisecond)
+	}
+	held, err := os.Open(gens[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Prune(nil, 2)
+	if closeErr := held.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Removed) != 0 || res.SkippedInUse != 1 {
+		t.Fatalf("locked generation should have been skipped: %+v", res)
+	}
+	dir := filepath.Dir(gens[0])
+	extra := filepath.Join(dir, "unrelated")
+	if err := os.WriteFile(extra, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Prune(nil, 2); err == nil {
+		t.Fatal("unexpected file accepted")
+	}
+	for _, path := range []string{extra, gens[0], filepath.Join(dir, "receipt.json")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(extra); err != nil {
+		t.Fatal(err)
+	}
+	// A sharing violation during metadata cleanup must leave a retryable receipt.
+	held, err = os.Open(filepath.Join(dir, "receipt.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = c.Prune(nil, 2)
+	if closeErr := held.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil || res.SkippedInUse != 1 {
+		t.Fatal("locked receipt", res, err)
+	}
+	if _, err := os.Stat(gens[0]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("disk should be removed before receipt", err)
+	}
+	res, err = c.Prune(nil, 2)
+	if err != nil || len(res.Removed) != 1 || res.Removed[0] != filepath.Base(dir) {
+		t.Fatal("retry failed", res, err)
+	}
+}
+
+func TestPruneFailedRetainsLockedDiskAndUnknownPayload(t *testing.T) {
+	c, source, _, _ := fixture(t)
+	var dir string
+	c.prepare = func(_ context.Context, workspace, _ string, _ []string, packages []Package) error {
+		dir = workspace
+		target := filepath.Join(dir, "payload", payloadNames(packages)[0])
+		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte("partial"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return errors.New("interrupted")
+	}
+	if _, _, err := c.Ensure(t.Context(), source); err == nil || dir == "" {
+		t.Fatal("expected retained preparation")
+	}
+	disk := filepath.Join(dir, "disk.vhdx")
+	held, err := os.Open(disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.PruneFailed(nil)
+	if closeErr := held.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil || res.SkippedInUse != 1 {
+		t.Fatal("locked workspace", res, err)
+	}
+	extra := filepath.Join(dir, "payload", "unrelated")
+	if err := os.WriteFile(extra, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.PruneFailed(nil); err == nil {
+		t.Fatal("unexpected staged file accepted")
+	}
+	if _, err := os.Stat(disk); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(extra); err != nil {
+		t.Fatal(err)
+	}
+	res, err = c.PruneFailed(nil)
+	if err != nil || len(res.Removed) != 1 || res.Removed[0] != filepath.Base(dir) {
+		t.Fatal("retry failed", res, err)
+	}
+}
+
+func TestCachePruneRemovesPriorScriptGenerationAndReportsUnknown(t *testing.T) {
+	c, source, driver, prepared := fixture(t)
+
+	// Synthesize an older published generation created with a previous prepare.ps1 hash.
+	baseData, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseSum := sha256.Sum256(baseData)
+	baseHash := hex.EncodeToString(baseSum[:])
+	pkgs, err := inventory(t.Context(), []string{driver}, noCheck)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldScript := sha256.Sum256([]byte("older-prepare-script"))
+	oldKey := imageKeyWithScript(oldScript, baseHash+"|"+strings.ToLower(source), pkgs)
+	oldDir := filepath.Join(c.root, oldKey)
+	if err := os.Mkdir(oldDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	diskData := []byte("older-script-vhdx")
+	diskSum := sha256.Sum256(diskData)
+	if err := os.WriteFile(filepath.Join(oldDir, "disk.vhdx"), diskData, 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldReceipt := receipt{
+		Key:          oldKey,
+		ScriptSHA256: hex.EncodeToString(oldScript[:]),
+		Base:         source,
+		BaseSHA256:   baseHash,
+		Packages:     pkgs,
+		Size:         int64(len(diskData)),
+		SHA256:       hex.EncodeToString(diskSum[:]),
+		CreatedAt:    time.Now().UTC().Add(-time.Hour),
+	}
+	if err := writeJSON(filepath.Join(oldDir, "receipt.json"), oldReceipt); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add unrecognized entries plus the daemon.lock file that Status must ignore.
+	if err := os.WriteFile(filepath.Join(c.root, "daemon.lock"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(c.root, "stray-note.txt"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(c.root, "stray-dir"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Ensure must not reuse the prior-script generation; it prepares a current one.
+	currentPath, reused, err := c.Ensure(t.Context(), source)
+	if err != nil || reused || *prepared != 1 || filepath.Dir(currentPath) == oldDir {
+		t.Fatalf("expected fresh current generation, got path=%s reused=%v prepared=%d err=%v", currentPath, reused, *prepared, err)
+	}
+
+	// Status reports both published generations and the unknown entries (excluding daemon.lock).
+	st, err := c.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Published) != 2 {
+		t.Fatalf("expected 2 published generations, got %+v", st.Published)
+	}
+	if len(st.Unknown) != 2 || st.Unknown[0] != "stray-dir" || st.Unknown[1] != "stray-note.txt" {
+		t.Fatalf("unexpected unknown entries: %+v", st.Unknown)
+	}
+
+	// Prune with keep=1 removes the older-script generation while preserving unknown entries.
+	res, err := c.Prune(nil, 1)
+	if err != nil {
+		t.Fatalf("prune failed: %v", err)
+	}
+	if len(res.Removed) != 1 || res.Removed[0] != oldKey || res.Kept != 1 {
+		t.Fatalf("unexpected prune result: %+v", res)
+	}
+	if _, err := os.Stat(oldDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("prior-script generation was not pruned")
+	}
+	for _, keepPath := range []string{"daemon.lock", "stray-note.txt", "stray-dir"} {
+		if _, err := os.Stat(filepath.Join(c.root, keepPath)); err != nil {
+			t.Fatalf("unknown/lock entry %s was removed: %v", keepPath, err)
+		}
 	}
 }

@@ -9,13 +9,16 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GomerPiles/bivouac/internal/control"
+	"github.com/GomerPiles/bivouac/internal/driverimage"
 	"github.com/GomerPiles/bivouac/internal/hcs"
 	"github.com/GomerPiles/bivouac/internal/hostnet"
 	"github.com/GomerPiles/bivouac/internal/winhost"
@@ -96,8 +99,11 @@ type Host struct {
 	root         *os.Root
 	owner        string
 	lock         *control.Lock
+	log          *slog.Logger
+	gpuPruneMu   sync.RWMutex
 	images       interface {
 		Ensure(context.Context, string) (string, bool, error)
+		Prune(map[string]bool, int) (driverimage.PruneResult, error)
 		Close() error
 	}
 }
@@ -289,7 +295,19 @@ func (h *Host) Create(ctx context.Context, spec Spec) (_ *Guest, err error) {
 			return nil, &gpuFailure{err}
 		}
 	}
+	holdingGPUPrune := false
+	defer func() {
+		if holdingGPUPrune {
+			h.gpuPruneMu.RUnlock()
+		}
+	}()
 	if spec.GPU && h.images != nil {
+		h.pruneGPUCache()
+		// Hold a shared lock across Ensure through durable intent journaling
+		// so concurrent Destroy/Create pruning cannot race ahead of h.write
+		// and remove the freshly selected parent generation.
+		h.gpuPruneMu.RLock()
+		holdingGPUPrune = true
 		image, _, prepareErr := h.images.Ensure(ctx, spec.Image)
 		if prepareErr != nil {
 			return nil, fmt.Errorf("GPU image preparation failed: %w", prepareErr)
@@ -313,6 +331,10 @@ func (h *Host) Create(ctx context.Context, spec Spec) (_ *Guest, err error) {
 	}
 	if err = h.write(recordName(spec.Name), r, true); err != nil {
 		return nil, fmt.Errorf("cannot journal guest intent: %w", err)
+	}
+	if holdingGPUPrune {
+		h.gpuPruneMu.RUnlock()
+		holdingGPUPrune = false
 	}
 	var held system
 	heldProven := false // held was proven this host's exact new instance
@@ -483,6 +505,54 @@ func (h *Host) retainedNetworks() ([]hostnet.Plan, error) {
 	return plans, nil
 }
 
+// RetainedImages applies the service's journal checks to an offline cache.
+func RetainedImages(dir, controller string) (map[string]bool, error) {
+	h, err := newHost(dir, nil, "bivouac-vmhost:"+controller)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = h.Close() }()
+	return h.retainedGPUImages()
+}
+
+func (h *Host) retainedGPUImages() (map[string]bool, error) {
+	entries, err := fs.ReadDir(h.root.FS(), ".")
+	if err != nil {
+		return nil, err
+	}
+	inUse := map[string]bool{}
+	for _, entry := range entries {
+		name, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || !strings.HasPrefix(name, NamePrefix) {
+			continue
+		}
+		var r record
+		if err := h.read(entry.Name(), &r); err != nil {
+			return nil, fmt.Errorf("incomplete or unreadable guest journal %s: %w", entry.Name(), err)
+		}
+		if r.Owner != h.owner || r.Spec.Name != name || r.Spec.Validate() != nil {
+			return nil, fmt.Errorf("invalid guest journal %s: refusing to prune GPU image cache", entry.Name())
+		}
+		inUse[r.Spec.Image] = true
+	}
+	return inUse, nil
+}
+
+func (h *Host) pruneGPUCache() {
+	if h.images == nil {
+		return
+	}
+	h.gpuPruneMu.Lock()
+	defer h.gpuPruneMu.Unlock()
+	inUse, err := h.retainedGPUImages()
+	if err == nil {
+		_, err = h.images.Prune(inUse, driverimage.DefaultKeep)
+	}
+	if err != nil && h.log != nil {
+		h.log.Warn("GPU cache pruning incomplete", "error", err)
+	}
+}
+
 // VerifyNetwork reproves a networked guest's endpoint, port policy and the
 // host's effective denial. A guest without a network passes.
 func (h *Host) VerifyNetwork(ctx context.Context, g *Guest) error {
@@ -528,7 +598,11 @@ func (h *Host) Destroy(ctx context.Context, g *Guest) error {
 	held := g.system
 	g.system = nil
 	// A Guest exists only once its instance was proven and started.
-	return h.destroy(ctx, g.Name, held, true)
+	err := h.destroy(ctx, g.Name, held, true)
+	if err == nil {
+		h.pruneGPUCache()
+	}
+	return err
 }
 
 // Recover settles every journalled guest left by an earlier VM host. Those
@@ -549,6 +623,9 @@ func (h *Host) Recover(ctx context.Context) error {
 		if err := h.destroy(ctx, name, nil, false); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 		}
+	}
+	if len(errs) == 0 {
+		h.pruneGPUCache()
 	}
 	return errors.Join(errs...)
 }

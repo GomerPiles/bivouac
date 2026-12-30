@@ -1061,9 +1061,12 @@ Set `"gpu_driver_cache": true` in `vmhost.json`, enabled through the
 coordinated cutover below. Keep `images.windows` on the factory base with its
 adjacent manifest. Generations live under `<root>\gpu-images`; readiness
 timings report `gpu_proof`. Cold preparation needs two copies of the driver
-payload plus 5 GiB free. Before manual cleanup, check that no retained guest's
-backing chain uses a generation; failed workspaces keep a numeric
-`failure.json`.
+payload plus 5 GiB free. The VM host automatically prunes older unused
+published generations beyond the newest two per base while keeping any parent
+referenced by retained guests. Failed workspaces (`bivouac-gpu-*`, keeping a
+numeric `failure.json`) are never auto-deleted; with the service stopped,
+inspect or clean them elevated via `bivouac vmhost gpu-cache --config FILE`
+and `--prune --include-failed`.
 
 ### Coordinated HCS cutover and rollback
 

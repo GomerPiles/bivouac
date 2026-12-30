@@ -17,6 +17,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/config"
 	"github.com/GomerPiles/bivouac/internal/control"
 	"github.com/GomerPiles/bivouac/internal/paths"
+	"github.com/GomerPiles/bivouac/internal/pins"
 	"github.com/GomerPiles/bivouac/internal/provider/winsandbox"
 	"github.com/GomerPiles/bivouac/internal/runner"
 	"github.com/GomerPiles/bivouac/internal/setup"
@@ -144,27 +145,26 @@ func (w wizard) probeSandbox(ctx context.Context, l paths.Layout, win *config.Wi
 	return nil
 }
 
-const (
-	runnerVersion = "2.339.1"
-	runnerFile    = "actions-runner-win-x64-" + runnerVersion + ".zip"
-	runnerURL     = "https://github.com/actions/runner/releases/download/v" + runnerVersion + "/" + runnerFile
-	runnerDigest  = "f9db00513c1fd98332b2a58c3a4ddc9598074e90f729f465c71a3057048ec54d"
-	runnerBytes   = 74973562
-)
+func sandboxRunnerPin() pins.RunnerPin {
+	return pins.Current().ActionsRunner.WinX64
+}
 
 func sandboxBootstrap(win *config.WinSandbox) (runner.Archive, bool) {
-	if win == nil || win.RunnerSHA256 != runnerDigest {
+	rp := sandboxRunnerPin()
+	if win == nil || win.RunnerSHA256 != rp.SHA256 {
 		return runner.Archive{}, false
 	}
-	return runner.Archive{Path: win.RunnerArchive, Version: runnerVersion, SHA256: runnerDigest, Size: runnerBytes}, true
+	return runner.Archive{Path: win.RunnerArchive, Version: rp.Version, SHA256: rp.SHA256, Size: rp.Size}, true
 }
 
 func (w wizard) sandboxRunner(ctx context.Context, l paths.Layout, saved *config.Config) (*config.WinSandbox, error) {
-	path, err := filepath.Abs(filepath.Join(l.BaselineInputs, runnerFile))
+	rp := sandboxRunnerPin()
+	file := rp.Filename("win-x64")
+	path, err := filepath.Abs(filepath.Join(l.BaselineInputs, file))
 	if err != nil {
 		return nil, err
 	}
-	cfg := &config.WinSandbox{Trusted: true, RunnerArchive: path, RunnerSHA256: runnerDigest}
+	cfg := &config.WinSandbox{Trusted: true, RunnerArchive: path, RunnerSHA256: rp.SHA256}
 	if saved != nil {
 		existing := *saved.Providers["windows"].WinSandbox
 		cfg = &existing
@@ -180,15 +180,15 @@ func (w wizard) sandboxRunner(ctx context.Context, l paths.Layout, saved *config
 		_, _ = fmt.Fprintln(w.out, "Verified the existing Windows runner ZIP.")
 		return cfg, nil
 	}
-	if !errors.Is(err, os.ErrNotExist) || cfg.RunnerArchive != path || cfg.RunnerSHA256 != runnerDigest {
+	if !errors.Is(err, os.ErrNotExist) || cfg.RunnerArchive != path || cfg.RunnerSHA256 != rp.SHA256 {
 		return nil, errors.New("restore the saved Windows runner ZIP before retrying setup")
 	}
-	download, err := w.confirm("download-runner", "Download and verify GitHub Actions runner "+runnerVersion+" from github.com (75 MB)?", true)
+	download, err := w.confirm("download-runner", fmt.Sprintf("Download and verify GitHub Actions runner %s from github.com (%d MB)?", rp.Version, (rp.Size+1<<20-1)/(1<<20)), true)
 	if err != nil {
 		return nil, err
 	}
 	if !download {
-		return nil, fmt.Errorf("use --download-runner or place %s in the baseline-inputs directory of the local bivouac home", runnerFile)
+		return nil, fmt.Errorf("use --download-runner or place %s in the baseline-inputs directory of the local bivouac home", file)
 	}
 	client := &http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) > 5 || req.URL.Scheme != "https" || req.URL.User != nil ||
@@ -197,14 +197,14 @@ func (w wizard) sandboxRunner(ctx context.Context, l paths.Layout, saved *config
 		}
 		return nil
 	}}
-	if err = downloadRunner(ctx, client, path, runnerBytes, runnerDigest); err != nil {
+	if err = downloadRunner(ctx, client, path, rp.Size, rp.SHA256); err != nil {
 		return nil, err
 	}
 	return cfg, nil
 }
 
 func downloadRunner(ctx context.Context, client *http.Client, path string, size int64, pin string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, runnerURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sandboxRunnerPin().URL("win-x64"), nil)
 	if err != nil {
 		return err
 	}
