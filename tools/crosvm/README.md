@@ -1,72 +1,44 @@
-# Experimental Windows Crosvm runtime
+# Windows Linux VM runtime
 
-`public_ipv4.rs` is the Bivouac packet admission module.
-Its `RESERVED` list must match `netpolicy.Reserved()`, enforced by a Go test.
-`windows-runtime.patch` applies to Crosvm
-`b2c03d01cdee82e72707ec34c470805d5998ab5f` and includes loopback-only SSH
-management forwarding, the pre-Slirp packet hook, IPv6/host-loopback disabling,
-and the previously tested Windows net/input/QCOW portability fixes, plus a
-`write-through` block option that opens writable disks with
-`FILE_FLAG_WRITE_THROUGH`. The provider always passes it: deploy a runtime
-built with this patch before a controller that requires it, because an older
-runtime rejects the unknown option and no Linux guest boots. Copy the
-module as `third_party/libslirp-rs/src/bivouac_public.rs` after applying the
-patch. These source changes preserve Crosvm's upstream licensing; the new
-module is MIT licensed. No third-party binary is redistributed here.
+[Windows runtime](../../.github/workflows/windows-runtime.yml) builds the
+Windows release ZIP. Run the workflow manually for unsigned test artifacts.
+Users need only `bivouac-windows-amd64.zip` from the release.
 
-The tested runtime uses gfxstream
-`f2a035a1d2cbc05f77c235b4ea6654f0c2610ae5` (ABI 0.1.2), rutabaga 0.1.80,
-Vulkano 0.33 and libslirp 4.7.0. The guest uses matching Mesa 26.0.8 gfxstream.
-Keep the native DLLs beside the executable and preserve their licence notices.
-For a runtime-inclusive build, stage `runtime/crosvm.exe`,
-`runtime/gfxstream_backend.dll` and `qemu/qemu-img.exe` with their other
-DLLs and a top-level
-`THIRD-PARTY-NOTICES.txt` under a separate directory. Include only tools
-you have verified and can distribute. Pass that directory to
-`go run ./tools/windows/package --runtime-dir DIR`. The packager prints the
-runtime digest and pins it in the CLI. Keep the deployed bundle immutable.
+## Build on Windows x64
 
-Apply [gfxstream-windows.patch](gfxstream-windows.patch) to the pinned
-gfxstream checkout. In-process mappings require the lifetime patch even when
-the unpatched DLL passes compute and readback. Keep the GPU in the VMM
-process with external blobs and fixed blob mapping disabled.
+Use PowerShell 7.4+, Git, Go, Python with pip, and rustup. From the
+repository root choose a short, unused local work path outside the checkout.
 
-With LLVM-MinGW on PATH, set `CC=x86_64-w64-mingw32-clang`,
-`CXX=x86_64-w64-mingw32-clang++` and `AR=llvm-ar`. From the gfxstream root run
-
-```text
-meson setup build --buildtype=release -Dlog-level=info -Dcpp_link_args=-static -Dstrip=true --wrap-mode=nodownload
-ninja -C build
+```powershell
+$work = Join-Path $env:TEMP 'bivouac-build'
+rustup toolchain install 1.88.0-x86_64-pc-windows-gnu --profile minimal --target x86_64-pc-windows-gnullvm --no-self-update
+pwsh -NoProfile -File tools/crosvm/Build.ps1 -Work $work
+go run ./tools/windows/package --out dist --runtime-dir "$work/stage"
+pwsh -NoProfile -File tools/crosvm/Test-Bundle.ps1 -Work $work -Archive dist/bivouac-windows-amd64.zip
 ```
 
-The ABI 0.1.2 renderer loads with the previous filtered executable. Rebuild
-Crosvm with the updated Windows patch as well. It retains the resource when
-WHPX cannot remove a mapping. Stage `build/host/libgfxstream_backend-0.dll`
-as `gfxstream_backend.dll` beside the rebuilt executable in a new bundle.
-Pin both files and run
+[Build.ps1](Build.ps1) pins the source revisions and tools. Use the GNU
+host for build scripts and the LLVM/UCRT target for Crosvm. The MSVCRT
+target crashes with this library set. [staged-libs.patch](staged-libs.patch)
+requires preverified libraries during the frozen Cargo build.
+[msys2.json](msys2.json) pairs each UCRT package with its source archive
+and lists the files to ship. Publish `bivouac-windows-sources.zip` alongside
+the binary ZIP. Keep DLLs beside their executables.
+
+The CLI embeds the digest of the staged tools. Test the extracted ZIP
+without development tools on PATH, then run
 [`crosvm validate --exercise-gpu --exercise-recovery`](../../docs/crosvm.md#isolated-configuration)
-before switching the controller and bundle together.
+in an isolated lab before deployment.
 
-The portable build used Rust 1.88.0, LLVM-MinGW 20261006 UCRT/Clang 23.1.3,
-and `x86_64-pc-windows-gnullvm`. A GNU-host Rust toolchain can cross-build that
-target. The [official target documentation](https://doc.rust-lang.org/rustc/platform-support/windows-gnullvm.html)
-describes the UCRT/LLVM combination. The GNU/MSVCRT target linked against this
-UCRT library bundle crashed before argument parsing and was not used.
+## Runtime contract
 
-```text
-cargo build --target x86_64-pc-windows-gnullvm --release --locked --no-default-features --features gpu,gfxstream,whpx,balloon,vulkano,net,slirp,qcow --jobs 4
-```
-
-Set `GFXSTREAM_PATH` to the verified local gfxstream import-library directory;
-set the target linker, `CC` and `CXX` to the portable LLVM tools. The Windows
-build also needs real import libraries, not stubs: LLVM's SDK libraries cover
-runtimeobject/shcore, and the pinned WinAPI dependency supplies sporder.
-GNU-host build scripts need libgcc/libgcc_eh from GCC 16.2.0-5. The tested
-[MSYS2 package](https://packages.msys2.org/packages/mingw-w64-x86_64-gcc)
-archive has SHA-256
-`97f6eb042afbb1d27237a4479ea444acb3d594789bba5e0182360d2c4b983b88`.
-Stage these only in a private build directory. This records the tested manual
-build prerequisites; a fully automated clean-room runtime build is still pending.
+`windows-runtime.patch` adds loopback SSH forwarding, packet filtering
+before Slirp, IPv6 and host loopback restrictions, Windows net/input/QCOW
+fixes and `write-through` for writable disks. Older builds reject this
+required block option. `gfxstream-windows.patch` fixes in-process mapping
+lifetimes. Keep external blobs and fixed blob mapping disabled.
+`public_ipv4.rs` is MIT licensed. A Go test checks its `RESERVED` list
+against `netpolicy.Reserved()`.
 
 The nine standalone policy tests require no VM or administrator privilege;
 CI runs them on Linux:

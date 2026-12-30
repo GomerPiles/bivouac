@@ -93,28 +93,12 @@ jobs:
 
   build-windows:
     needs: version
-    runs-on: windows-2025
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.version.outputs.commit }}
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-      - name: Package Windows bundle
-        shell: bash
-        env:
-          RELEASE_VERSION: ${{ needs.version.outputs.tag }}
-          RELEASE_PUBKEY: ${{ secrets.BIVOUAC_RELEASE_PUBLIC_KEY }}
-        run: |
-          go run ./tools/windows/package -out dist -version "$RELEASE_VERSION" -public-key "$RELEASE_PUBKEY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: bundle-windows-amd64
-          path: |
-            dist/bivouac-windows-amd64.zip
-            dist/bivouac-windows-amd64.zip.sha256
+    uses: ./.github/workflows/windows-runtime.yml
+    with:
+      commit: ${{ needs.version.outputs.commit }}
+      version: ${{ needs.version.outputs.tag }}
+    secrets:
+      release-public-key: ${{ secrets.BIVOUAC_RELEASE_PUBLIC_KEY }}
 
   publish:
     needs: [version, build-macos, build-windows]
@@ -163,6 +147,7 @@ jobs:
           subject-path: |
             dist/bivouac-darwin-arm64.tar.gz
             dist/bivouac-windows-amd64.zip
+            dist/bivouac-windows-sources.zip
             dist/release.json
       - name: Publish GitHub release
         env:
@@ -184,6 +169,7 @@ jobs:
             dist/bivouac-darwin-arm64.tar.gz.sha256
             dist/bivouac-windows-amd64.zip
             dist/bivouac-windows-amd64.zip.sha256
+            dist/bivouac-windows-sources.zip
             dist/release.json
           )
           if [ -f dist/release.json.sig ]; then

@@ -1,0 +1,67 @@
+name: Windows runtime
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-runtime.yml'
+      - '.github/workflows/release.yml'
+      - 'tools/crosvm/**'
+      - 'tools/windows/package/**'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+    secrets:
+      release-public-key:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      GIT_CONFIG_COUNT: 1
+      GIT_CONFIG_KEY_0: core.longpaths
+      GIT_CONFIG_VALUE_0: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install the Windows GNU host and UCRT target
+        run: rustup toolchain install 1.88.0-x86_64-pc-windows-gnu --profile minimal --target x86_64-pc-windows-gnullvm --no-self-update
+      - name: Build patched Crosvm and gfxstream and stage the runtime
+        shell: pwsh
+        run: ./tools/crosvm/Build.ps1 -Work "$env:RUNNER_TEMP/native"
+      - name: Package and test the extracted download
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_PUBKEY: ${{ secrets.release-public-key }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = Join-Path $env:RUNNER_TEMP 'native'
+          go run ./tools/windows/package --out dist --runtime-dir "$work/stage" "--version=$env:RELEASE_VERSION" "--public-key=$env:RELEASE_PUBKEY"
+          pwsh -NoProfile -File tools/crosvm/Test-Bundle.ps1 -Work $work -Archive dist/bivouac-windows-amd64.zip
+          Copy-Item -LiteralPath "$work/bivouac-windows-sources.zip" -Destination dist
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle-windows-amd64
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            dist/bivouac-windows-amd64.zip
+            dist/bivouac-windows-amd64.zip.sha256
+            dist/bivouac-windows-sources.zip
