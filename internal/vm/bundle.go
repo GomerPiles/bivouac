@@ -92,9 +92,13 @@ func validName(name string) error {
 }
 
 // CloneOptions size a clone; zero keeps the baseline's value.
+// Validate, when non-nil, runs under the shared baseline lock against the
+// exact manifest being cloned so concurrent live swaps or rollbacks cannot
+// introduce a validation-to-clone generation mismatch.
 type CloneOptions struct {
 	CPU       int
 	MemoryMiB int
+	Validate  func(Manifest) error
 }
 
 // Entry is one VM directory.

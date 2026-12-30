@@ -171,6 +171,8 @@ func (e env) run(ctx context.Context, args []string) error {
 		Host: hostinfo.Get(), Presence: presenceSampler, Log: log, LogDir: e.layout.Logs, DiagDir: e.layout.Diagnostics,
 		Wake: wake, NewID: newID,
 		Cache: cacheService, Runners: stores, RunnerSource: source,
+		ImageNeedsRefresh: func(name string) (bool, string) { return e.imageNeedsRefresh(cfg, name) },
+		RefreshImage:      func(ctx context.Context, name string) error { return e.autoRefreshImage(ctx, cfg, name) },
 	})
 	if err != nil {
 		return fail(err)

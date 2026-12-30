@@ -78,7 +78,7 @@ func Prepare(ctx context.Context, o PrepareOptions) (rep PrepareReport, result e
 		log.Warn("factory recovery retained state", "reason", warning)
 	}
 	f.archived = nil
-	if err = f.advisoryTarget(o.Target, o.Replace, true); err != nil {
+	if err = f.advisoryTargetMode(o.Target, o.Replace || o.LiveSwap, o.LiveSwap, true); err != nil {
 		return rep, err
 	}
 	if err = checkPrepareSource(f.store, o.Source); err != nil {
@@ -219,7 +219,7 @@ func Prepare(ctx context.Context, o PrepareOptions) (rep PrepareReport, result e
 	if err != nil {
 		return rep, err
 	}
-	m.Prepared = &vm.Prepared{Source: o.Source, ProfileSHA256: plan.SHA256(), Keep: plan.Keep, OSBuild: rep.OSBuild}
+	m.Prepared = &vm.Prepared{Source: o.Source, ProfileSHA256: plan.SHA256(), Keep: plan.Keep, OSBuild: rep.OSBuild, BuiltAt: time.Now().UTC()}
 	if err = vm.WriteManifest(buildDir, m); err != nil {
 		return rep, err
 	}
@@ -233,7 +233,7 @@ func Prepare(ctx context.Context, o PrepareOptions) (rep PrepareReport, result e
 	if err = ctx.Err(); err != nil {
 		return rep, err
 	}
-	if err = f.publish(&rec, o.Replace); err != nil {
+	if err = f.publishMode(&rec, o.Replace || o.LiveSwap, o.LiveSwap); err != nil {
 		return rep, err
 	}
 	complete = true

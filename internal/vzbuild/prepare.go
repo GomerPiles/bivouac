@@ -18,10 +18,14 @@ type PrepareOptions struct {
 	Layout         paths.Layout
 	Source, Target string
 	Replace        bool
-	Profile        guesttune.Options
-	CPU, MemoryGB  int
-	Network        config.VZNetwork
-	SettleTimeout  time.Duration
+	// LiveSwap prepares while the daemon keeps serving jobs and atomically swaps
+	// the baseline under the store's baseline lock, retaining the previous
+	// baseline for rollback.
+	LiveSwap      bool
+	Profile       guesttune.Options
+	CPU, MemoryGB int
+	Network       config.VZNetwork
+	SettleTimeout time.Duration
 	// Progress receives one line per step; nil discards it.
 	Progress io.Writer
 }

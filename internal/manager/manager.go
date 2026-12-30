@@ -87,6 +87,15 @@ type Options struct {
 	// NoSweep disables the sweep runner started after a session opens or a
 	// label-matched job is detected. Tests use it.
 	NoSweep bool
+	// ImageNeedsRefresh reports whether provider's baseline is due for an
+	// opt-in blue/green auto-refresh.
+	ImageNeedsRefresh func(provider string) (bool, string)
+	// RefreshImage builds and atomically swaps provider's baseline live.
+	RefreshImage func(ctx context.Context, provider string) error
+	// ImageCheckInterval bounds how often auto-refresh checks run (default 5m).
+	ImageCheckInterval time.Duration
+	// ImageRetryBackoff delays retries after a failed auto-refresh (default 6h).
+	ImageRetryBackoff time.Duration
 }
 
 type presenceProbeResult struct {
@@ -121,6 +130,7 @@ type Manager struct {
 	presenceEval       presence.Evaluation      // owned by the control loop
 	presenceHasEval    bool                     // owned by the control loop
 	presenceStatus     *control.PresenceStatus  // guarded by mu
+	refreshCancel      context.CancelFunc       // guarded by mu; cancels an in-flight opt-in image auto-refresh
 }
 
 type admission struct {
@@ -238,6 +248,9 @@ func (m *Manager) Run(ctx context.Context) error {
 	}
 	if len(m.o.Runners) > 0 {
 		m.wg.Go(func() { m.refreshRunners(runCtx) })
+	}
+	if m.o.RefreshImage != nil && m.o.ImageNeedsRefresh != nil {
+		m.wg.Go(func() { m.refreshImages(runCtx) })
 	}
 	ticker := time.NewTicker(m.o.Tick)
 	defer ticker.Stop()
@@ -400,9 +413,13 @@ func (m *Manager) apply(ctx context.Context, mode control.Mode) bool {
 	// Keep the session open in drain and stop. Local execution capacity is
 	// zero in those modes; assigned jobs wait for on. Only off closes it.
 	m.observeMode(mode)
-	if on := mode == control.ModeOn; m.accepting.Swap(on) != on && on {
-		// Assignments kept queued through drain or stop may launch now.
-		m.wakePollers()
+	if on := mode == control.ModeOn; m.accepting.Swap(on) != on {
+		if on {
+			// Assignments kept queued through drain or stop may launch now.
+			m.wakePollers()
+		} else {
+			m.cancelImageRefresh()
+		}
 	}
 	idlePhase := "idle"
 	if presencePaused {
@@ -793,6 +810,7 @@ func (m *Manager) launch(ctx context.Context, providerName string, scaleSetID in
 func (m *Manager) launchGuest(ctx context.Context, providerName string, scaleSetID int, sweep, probe bool) (*state.Instance, error) {
 	m.admissionMu.Lock()
 	defer m.admissionMu.Unlock()
+	m.cancelImageRefresh()
 	if !m.runtimeActive(providerName) {
 		return nil, fmt.Errorf("no capacity for provider %s: host runtime is inactive", providerName)
 	}

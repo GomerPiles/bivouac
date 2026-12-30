@@ -269,6 +269,20 @@ type Image struct {
 	EnableServices  []string `toml:"enable_services"`
 	// SettleTimeout bounds each wait for a macOS guest to go idle (default 15m).
 	SettleTimeout Duration `toml:"settle_timeout"`
+	// MaxAge warns in `image status` and `doctor` when a baseline is older than this duration.
+	MaxAge Duration `toml:"max_age"`
+	// AutoRefresh enables opt-in idle background blue/green refreshes (Linux vz only).
+	AutoRefresh bool `toml:"auto_refresh"`
+	// RefreshInterval sets how often AutoRefresh rebuilds a baseline (default 336h / 14d, min 24h).
+	RefreshInterval Duration `toml:"refresh_interval"`
+}
+
+// EffectiveRefreshInterval returns RefreshInterval or the 14-day default.
+func (p Image) EffectiveRefreshInterval() time.Duration {
+	if p.RefreshInterval.Duration > 0 {
+		return p.RefreshInterval.Duration
+	}
+	return 14 * 24 * time.Hour
 }
 
 // Options returns the profile selection.
@@ -288,7 +302,7 @@ func (p Provider) ImageOS() string {
 func (p Provider) validateImage() error {
 	osName := p.ImageOS()
 	if osName == "" {
-		if !p.Image.Options().IsZero() || p.Image.SettleTimeout.Duration != 0 {
+		if !p.Image.Options().IsZero() || p.Image.SettleTimeout.Duration != 0 || p.Image.MaxAge.Duration != 0 || p.Image.AutoRefresh || p.Image.RefreshInterval.Duration != 0 {
 			return fmt.Errorf("image profiles are not available for %s providers yet", p.Type)
 		}
 		return nil
@@ -298,6 +312,18 @@ func (p Provider) validateImage() error {
 	}
 	if t := p.Image.SettleTimeout.Duration; t < 0 || t > 2*time.Hour || (osName != "darwin" && t != 0) {
 		return errors.New("image.settle_timeout applies to macOS guests, 0 (15m) up to 2h")
+	}
+	if p.Image.MaxAge.Duration < 0 {
+		return errors.New("image.max_age cannot be negative")
+	}
+	if p.Image.RefreshInterval.Duration < 0 {
+		return errors.New("image.refresh_interval cannot be negative")
+	}
+	if p.Image.AutoRefresh && osName != "linux" {
+		return errors.New("image.auto_refresh is supported only for Linux vz providers")
+	}
+	if p.Image.RefreshInterval.Duration > 0 && p.Image.RefreshInterval.Duration < 24*time.Hour {
+		return errors.New("image.refresh_interval must be at least 24h")
 	}
 	return nil
 }

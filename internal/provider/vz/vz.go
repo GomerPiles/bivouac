@@ -248,7 +248,27 @@ func (p *Provider) createVM(ctx context.Context, spec provider.Spec, wantOS stri
 		return fmt.Errorf("baseline %q: %w", spec.Baseline, err)
 	}
 	if err := p.startupStage(spec.Name, "clone", func() error {
-		return p.rt.Clone(ctx, spec.Baseline, spec.Name, vm.CloneOptions{CPU: spec.CPU, MemoryMiB: spec.MemoryMB})
+		return p.rt.Clone(ctx, spec.Baseline, spec.Name, vm.CloneOptions{
+			CPU:       spec.CPU,
+			MemoryMiB: spec.MemoryMB,
+			Validate: func(locked vm.Manifest) error {
+				if wantOS == "linux" {
+					helper, provider := p.runner.Helper, p.name
+					if p.cfg.Containers != nil {
+						helper, provider = p.cfg.Containers.Helper, ""
+					}
+					if err := validateLinuxManifest(locked, spec.Baseline, helper, provider); err != nil {
+						return err
+					}
+				} else if err := validateBaselineManifest(locked, spec.Baseline, wantOS); err != nil {
+					return err
+				}
+				if err := machine.CheckGuest(locked); err != nil {
+					return fmt.Errorf("baseline %q: %w", spec.Baseline, err)
+				}
+				return nil
+			},
+		})
 	}); err != nil {
 		return err
 	}

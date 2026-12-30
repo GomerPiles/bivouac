@@ -12,6 +12,38 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// LockBaseline takes a shared flock during APFS Clone or an exclusive flock
+// during an atomic blue/green baseline swap or rollback.
+func (h Store) LockBaseline(exclusive bool) (func(), error) {
+	if err := os.MkdirAll(string(h), 0o700); err != nil {
+		return nil, err
+	}
+	lockPath := filepath.Join(string(h), ".baseline.lock")
+	if info, err := os.Lstat(lockPath); err == nil {
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, errors.New("unrecognized baseline lock file")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	how := unix.LOCK_SH
+	if exclusive {
+		how = unix.LOCK_EX
+	}
+	if err := unix.Flock(int(f.Fd()), how); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return func() {
+		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		_ = f.Close()
+	}, nil
+}
+
 // Clone copies baseline to name with APFS clonefile (copy-on-write,
 // milliseconds) and writes the clone's manifest with a fresh MAC address and
 // its own CPU and memory. The copy is staged under a hidden name and renamed
@@ -20,6 +52,11 @@ func (h Store) Clone(baseline, name string, opts CloneOptions) error {
 	if err := validName(baseline); err != nil {
 		return err
 	}
+	unlock, err := h.LockBaseline(false)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	src := h.Dir(baseline)
 	m, err := ReadManifest(src)
 	if err != nil {
@@ -28,6 +65,11 @@ func (h Store) Clone(baseline, name string, opts CloneOptions) error {
 	// A running baseline's disk is not crash-consistent.
 	if pid, err := Holder(src); err != nil || pid != 0 {
 		return fmt.Errorf("baseline %q is running", baseline)
+	}
+	if opts.Validate != nil {
+		if err := opts.Validate(m); err != nil {
+			return err
+		}
 	}
 	if opts.CPU > 0 {
 		if opts.CPU < m.CPUMin {
