@@ -13,26 +13,21 @@ index 965d342..0ca4e87 100644
      println!(
          "creating symlink:{:?} linking to:{:?}",
          dest_path.link, dest_path.file
-diff --git a/win_audio/build.rs b/win_audio/build.rs
-index 673946e..39e96be 100644
---- a/win_audio/build.rs
-+++ b/win_audio/build.rs
-@@ -6,9 +6,6 @@ use std::env;
-
- static PREBUILTS_VERSION_FILENAME: &str = "prebuilts_version";
- static R8BRAIN_LIB: &str = "r8Brain.lib";
--static R8BRAIN_DLL: &str = "r8Brain.dll";
--static UCRTBASE_DLL: &str = "ucrtbased.dll";
--static VCRUNTIME_DLL: &str = "vcruntime140d.dll";
-
- fn main() {
-     if std::env::var("CARGO_CFG_WINDOWS").is_ok() {
-@@ -22,7 +19,7 @@ fn main() {
-         let files = prebuilts::download_prebuilts(
-             "r8brain",
-             version,
--            &[R8BRAIN_DLL, R8BRAIN_LIB, UCRTBASE_DLL, VCRUNTIME_DLL],
-+            &[R8BRAIN_LIB],
-         )
-         .unwrap();
-         let lib_dir = files
+diff --git a/sandbox/Cargo.toml b/sandbox/Cargo.toml
+--- a/sandbox/Cargo.toml
++++ b/sandbox/Cargo.toml
+@@ -1,4 +1,5 @@
+ [package]
+ name = "sandbox"
++build = false
+ version = "0.1.0"
+ authors = ["The ChromiumOS Authors"]
+diff --git a/win_audio/Cargo.toml b/win_audio/Cargo.toml
+--- a/win_audio/Cargo.toml
++++ b/win_audio/Cargo.toml
+@@ -1,4 +1,5 @@
+ [package]
+ name = "win_audio"
++build = false
+ version = "0.1.0"
+ authors = ["The ChromiumOS Authors"]

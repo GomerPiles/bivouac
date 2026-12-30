@@ -14,6 +14,25 @@ $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
 if ((Get-Content -LiteralPath "$Archive.sha256").Split(' ')[0] -ne (Get-FileHash -LiteralPath $Archive).Hash) {
     throw 'Windows ZIP checksum mismatch'
 }
+$sourcePath = Join-Path $Work 'bivouac-windows-sources.zip'
+$manifest = Join-Path $PSScriptRoot 'msys2.json'
+$packages = Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json
+$zip = [IO.Compression.ZipFile]::OpenRead($sourcePath)
+try {
+    if ($zip.Entries.Count -ne $packages.Count + 1) { throw 'Unexpected source ZIP contents' }
+    $expected = @{ 'msys2.json' = (Get-FileHash -LiteralPath $manifest).Hash }
+    foreach ($pkg in $packages) { $expected.Add($pkg.source, $pkg.sourceSHA256) }
+    foreach ($name in $expected.Keys) {
+        $entry = $zip.GetEntry($name)
+        if (!$entry -or !$entry.Length) { throw "Missing source file $name" }
+        $stream = $entry.Open()
+        try {
+            if ((Get-FileHash -InputStream $stream).Hash -ne $expected[$name]) { throw "Changed source file $name" }
+        } finally { $stream.Dispose() }
+    }
+} finally { $zip.Dispose() }
+$hash = (Get-FileHash -LiteralPath $sourcePath).Hash.ToLowerInvariant()
+"$hash  bivouac-windows-sources.zip" | Set-Content -LiteralPath "$sourcePath.sha256" -Encoding ascii
 [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $bin)
 Set-Location -LiteralPath $bin
 foreach ($line in Get-Content -LiteralPath SHA256SUMS) {
@@ -27,14 +46,27 @@ if (Test-Path -LiteralPath $env:BIVOUAC_HOME) { throw 'Package verification wrot
 # Hosted Windows images may omit the WHP optional feature. Still check all
 # imports against adjacent files and the OS, without the build toolchain on PATH.
 $readobj = (Get-Item "$Work\llvm-mingw-*\bin\llvm-readobj.exe").FullName
+$system = @(
+    'advapi32.dll','avrt.dll','bcrypt.dll','bcryptprimitives.dll','crypt32.dll',
+    'gdi32.dll','iphlpapi.dll','kernel32.dll','ncrypt.dll','ntdll.dll','ole32.dll',
+    'secur32.dll','shell32.dll','user32.dll','winmm.dll','wldap32.dll','ws2_32.dll'
+)
 $whp = $true
-foreach ($file in Get-ChildItem -LiteralPath bivouac-runtime -Recurse -File) {
+foreach ($file in Get-ChildItem -LiteralPath $bin -Recurse -File) {
+    if ($file.Extension -notin @('.dll','.exe')) { continue }
     foreach ($line in & $readobj --coff-imports $file.FullName) {
         if ($line -notmatch '^\s*Name: (.+\.dll)$') { continue }
         $dll = $Matches[1]
-        if ($dll -like 'api-ms-*.dll' -or (Test-Path -LiteralPath "$env:SystemRoot\System32\$dll")) { continue }
-        if ($dll -in @('winhvplatform.dll','winhvemulation.dll')) { $whp = $false; continue }
-        if (!(Test-Path -LiteralPath (Join-Path $file.DirectoryName $dll))) { throw "Missing $dll for $($file.Name)" }
+        if ($dll -like 'api-ms-*.dll') { continue }
+        $present = Test-Path -LiteralPath "$env:SystemRoot\System32\$dll" -PathType Leaf
+        if ($dll -in @('winhvplatform.dll','winhvemulation.dll')) {
+            if (!$present) { $whp = $false }
+            continue
+        }
+        if ($present -and $dll -in $system) { continue }
+        if (!(Test-Path -LiteralPath (Join-Path $file.DirectoryName $dll) -PathType Leaf)) {
+            throw "Unbundled dependency $dll for $($file.Name)"
+        }
     }
 }
 if ($whp) {

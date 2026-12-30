@@ -46,7 +46,7 @@ func main() {
 }
 
 func run(out, runtimeDir, ver, pubKey string) error {
-	if strings.HasPrefix(ver, "v") && runtimeDir == "" {
+	if ver != "" && runtimeDir == "" {
 		return errors.New("packaging a Windows release requires --runtime-dir from tools/crosvm/Build.ps1")
 	}
 	license, err := os.ReadFile("LICENSE")

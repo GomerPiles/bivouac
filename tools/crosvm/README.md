@@ -20,7 +20,8 @@ pwsh -NoProfile -File tools/crosvm/Test-Bundle.ps1 -Work $work -Archive dist/biv
 [Build.ps1](Build.ps1) pins the source revisions and tools. Use the GNU
 host for build scripts and the LLVM/UCRT target for Crosvm. The MSVCRT
 target crashes with this library set. [staged-libs.patch](staged-libs.patch)
-requires preverified libraries during the frozen Cargo build.
+requires preverified libraries during the frozen Cargo build and disables
+the unused sandbox and audio build scripts that download debug libraries.
 [msys2.json](msys2.json) pairs each UCRT package with its source archive
 and lists the files to ship. Publish `bivouac-windows-sources.zip` alongside
 the binary ZIP. Keep DLLs beside their executables.

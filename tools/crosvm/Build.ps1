@@ -25,18 +25,28 @@ $env:CARGO_TARGET_DIR = Join-Path $Work 'target'
 $release = Join-Path $env:CARGO_TARGET_DIR "$target\release"
 $deps = Join-Path $release 'deps'
 $notices = Join-Path $stage 'THIRD-PARTY-NOTICES.txt'
-$python = (Get-Command python.exe -CommandType Application)[0].Source
+$python = Get-Command python.exe -CommandType Application -All -ErrorAction SilentlyContinue |
+    Where-Object { $_.Source -notlike '*\Microsoft\WindowsApps\python.exe' } |
+    Select-Object -First 1 -ExpandProperty Source
+if (!$python) { throw 'Install Python with pip and add its directory to PATH before building.' }
 $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
 $env:PYTHONUTF8 = '1'
 $env:PYTHONNOUSERSITE = '1'
 
 function Get-VerifiedInput([string]$Url, [string]$Hash) {
     $path = Join-Path $Downloads ([IO.Path]::GetFileName($Url))
-    if (!(Test-Path -LiteralPath $path)) {
-        curl.exe --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 600 -o $path $Url
+    if ((Test-Path -LiteralPath $path -PathType Leaf) -and (Get-FileHash -LiteralPath $path).Hash -eq $Hash) {
+        return $path
     }
-    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $Hash) {
-        throw "Unexpected SHA-256 for $([IO.Path]::GetFileName($path))"
+    $temp = Join-Path $Downloads ([IO.Path]::GetRandomFileName())
+    try {
+        curl.exe --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 600 -o $temp $Url
+        if ((Get-FileHash -LiteralPath $temp).Hash -ne $Hash) {
+            throw "Unexpected SHA-256 for $([IO.Path]::GetFileName($path))"
+        }
+        [IO.File]::Move($temp, $path, $true)
+    } finally {
+        [IO.File]::Delete($temp)
     }
     return $path
 }
@@ -80,11 +90,6 @@ Copy-Item -LiteralPath "$llvm\bin\libunwind.dll" -Destination $runtime
 $env:PYTHONPATH = "$Work\py"
 $ninja = (Get-ChildItem -LiteralPath "$Work\py" -Filter ninja.exe -Recurse | Select-Object -First 1).FullName
 $env:PATH = "$(Split-Path $ninja);$llvm\bin;$env:PATH"
-
-# Only these two import/static libraries come from Crosvm's prebuilt mirror.
-$mirror = 'https://storage.googleapis.com/chromeos-localmirror/distfiles/prebuilts/windows/x86_64/gnu'
-Copy-Item -LiteralPath (Get-VerifiedInput "$mirror/sandbox/debug/1/libsandbox.lib" 'a4a2a8cbef26f811cb746ce88a1a5c3a94c05328df4447929aa73715bc91faf3') -Destination $deps
-Copy-Item -LiteralPath (Get-VerifiedInput "$mirror/r8brain/debug/1/r8Brain.lib" 'cde37cb4fa5b5ddca6b33d2dc011b5f047a3feccf74f5543ab0e4f74d5511740') -Destination $deps
 
 'Windows runtime. MSYS2 package sources and build recipes accompany this release in bivouac-windows-sources.zip.' | Set-Content -LiteralPath $notices
 $packages = Get-Content -Raw -LiteralPath "$PSScriptRoot\msys2.json" | ConvertFrom-Json
@@ -144,14 +149,18 @@ cargo build --target $target --release --frozen --no-default-features --features
 Copy-Item -LiteralPath "$release\crosvm.exe" -Destination $runtime
 
 Add-Notice 'LLVM-MinGW and libunwind' "$llvm\LICENSE.TXT"
-foreach ($tree in @($cv,$gfx,"$msys\share\licenses")) {
-    Get-ChildItem -LiteralPath $tree -Recurse -File | Where-Object { $_.Name -match '^(LICENSE|LICENCE|COPYING|NOTICE|COPYRIGHT)' } | Sort-Object FullName | ForEach-Object {
+Get-ChildItem -LiteralPath "$msys\share\licenses" -Recurse -File | Sort-Object FullName | ForEach-Object {
+    Add-Notice ([IO.Path]::GetRelativePath($Work,$_.FullName)) $_.FullName
+}
+$noticePattern = '^(LICENSE|LICENCE|COPYING|NOTICE|COPYRIGHT)'
+foreach ($tree in @($cv,$gfx)) {
+    Get-ChildItem -LiteralPath $tree -Recurse -File | Where-Object { $_.Name -match $noticePattern } | Sort-Object FullName | ForEach-Object {
         Add-Notice ([IO.Path]::GetRelativePath($Work,$_.FullName)) $_.FullName
     }
 }
 foreach ($crate in ($metadata.packages | Where-Object source | Sort-Object id)) {
     Add-Content -LiteralPath $notices -Value "$($crate.name) $($crate.version)  $($crate.license)"
-    Get-ChildItem -LiteralPath (Split-Path $crate.manifest_path) -File | Where-Object { $_.Name -match '^(LICENSE|COPYING|NOTICE)' } | Sort-Object Name | ForEach-Object {
+    Get-ChildItem -LiteralPath (Split-Path $crate.manifest_path) -File | Where-Object { $_.Name -match $noticePattern } | Sort-Object Name | ForEach-Object {
         Add-Notice $_.Name $_.FullName
     }
 }
