@@ -38,8 +38,11 @@ func verifyCompanion(path, pin string) ([]byte, error) {
 	return data, nil
 }
 
-func verifyBundle(dir string) error {
+func verifyBundle(dir string, guests setup.WindowsGuests) error {
 	for _, file := range []struct{ name, pin string }{{"bivouac-vmhost.exe", bundledVMHostSHA256}, {"bivouac-linux-amd64", bundledLinuxHelperSHA256}} {
+		if file.name == "bivouac-vmhost.exe" && guests.Windows != "hcs" || file.name == "bivouac-linux-amd64" && !guests.Linux {
+			continue
+		}
 		if _, err := verifyCompanion(filepath.Join(dir, file.name), file.pin); err != nil {
 			return fmt.Errorf("%s: %w", file.name, err)
 		}
@@ -189,7 +192,7 @@ func (w wizard) ensureHost(ctx context.Context) (vmhost.Info, error) {
 		if err != nil || !answer {
 			return vmhost.Info{}, errors.New("setup requires a VM host")
 		}
-		if err = elevateWithImage(ctx, installHost, source); err != nil {
+		if err = elevateSetup(ctx, installHost, source); err != nil {
 			return vmhost.Info{}, err
 		}
 	} else {

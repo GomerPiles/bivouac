@@ -37,7 +37,7 @@ func TestSetupGuestChoices(t *testing.T) {
 	} {
 		w, err := parseWizard(args, noSetupInput{}, io.Discard)
 		if err == nil {
-			err = w.validate(w.flags["windows"] != "hcs", false)
+			err = w.validate(setup.WindowsGuests{Windows: "sandbox", Linux: true}, false)
 		}
 		if err == nil {
 			t.Errorf("accepted %v", args)
@@ -48,7 +48,7 @@ func TestSetupGuestChoices(t *testing.T) {
 		t.Fatal("missing HCS selection", err)
 	}
 	w, err = parseWizard([]string{"--check-linux", "--non-interactive", "--linux-source", "options.json", "--linux-helper", "helper", "--ssh-key", "path"}, noSetupInput{}, io.Discard)
-	if err != nil || w.validate(true, false) != nil {
+	if err != nil || w.validate(setup.WindowsGuests{Windows: "sandbox", Linux: true}, false) != nil {
 		t.Fatal("standalone factory required unrelated inputs", err)
 	}
 }
@@ -218,7 +218,7 @@ func TestSetupLinuxBuildPackInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	fromPool, err := parseWizard([]string{"--non-interactive", "--pool", poolPath, "--ssh-key", src.SSHKey, "--trust-sandbox", "--app-key-file", "path", "--save"}, noSetupInput{}, io.Discard)
-	if err != nil || fromPool.poolLinux(poolPath, p) != nil || fromPool.validate(true, false) != nil || fromPool.flags["linux"] != archive || fromPool.flags["linux-sha256"] != digest {
+	if err != nil || fromPool.poolLinux(poolPath, p) != nil || fromPool.validate(setup.WindowsGuests{Windows: "sandbox", Linux: true}, false) != nil || fromPool.flags["linux"] != archive || fromPool.flags["linux-sha256"] != digest {
 		t.Fatal("pool ZIP discovery failed", err)
 	}
 	fromPool.flags["linux-sha256"] = strings.Repeat("0", 64)
@@ -232,7 +232,7 @@ func TestSetupLinuxBuildPackInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.validate(true, false); err != nil {
+	if err := w.validate(setup.WindowsGuests{Windows: "sandbox", Linux: true}, false); err != nil {
 		t.Fatal(err)
 	}
 	got, err := w.linuxImage(ctx, l)

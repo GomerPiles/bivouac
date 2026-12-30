@@ -33,30 +33,41 @@ func Size(host hostinfo.Info) (Sizing, error) {
 	return Sizing{Budget: budget, CPU: cpu, MemoryGB: memory}, nil
 }
 
+type WindowsOptions struct {
+	Windows   config.Provider
+	Linux     *config.Crosvm
+	AutoPause bool
+}
+
 // Config emits only setup-owned settings. In particular, serializing the
 // zero-value cache would disable the defaults applied when it is omitted.
-func (s Sizing) Config(pool Pool, id string, win config.Provider, l config.Crosvm) ([]byte, error) {
+func (s Sizing) Config(pool Pool, id string, opts WindowsOptions) ([]byte, error) {
 	if s.Budget.MaxInstances != 1 {
 		return nil, errors.New("setup on Windows requires one shared guest slot")
 	}
+	win := opts.Windows
 	var options any
 	switch {
-	case win.HCS != nil && win.WinSandbox == nil:
+	case win.HCS != nil && win.WinSandbox != nil:
+		return nil, errors.New("select only one Windows backend")
+	case win.HCS != nil:
 		h := *win.HCS
 		h.Experimental, h.GPU, h.CPU, h.MemoryGB = true, true, s.CPU, s.MemoryGB
 		win.Type, options = "hcs", h
-	case win.WinSandbox != nil && win.HCS == nil:
+	case win.WinSandbox != nil:
 		w := *win.WinSandbox
 		w.Experimental, w.GPU, w.MemoryGB = true, true, s.MemoryGB
 		win.Type, options = "winsandbox", w
-	default:
-		return nil, errors.New("select exactly one Windows backend")
 	}
-	l.Experimental, l.GPU, l.CPU, l.MemoryGB = true, true, s.CPU, s.MemoryGB
-	c := config.Config{Providers: map[string]config.Provider{
-		"windows": win,
-		"linux":   {Type: "crosvm", Crosvm: &l},
-	}}
+	c := config.Config{Providers: make(map[string]config.Provider)}
+	if options != nil {
+		c.Providers["windows"] = win
+	}
+	if opts.Linux != nil {
+		l := *opts.Linux
+		l.Experimental, l.GPU, l.CPU, l.MemoryGB = true, true, s.CPU, s.MemoryGB
+		c.Providers["linux"] = config.Provider{Type: "crosvm", Crosvm: &l}
+	}
 	if err := pool.Apply(&c, id); err != nil {
 		return nil, err
 	}
@@ -65,18 +76,24 @@ func (s Sizing) Config(pool Pool, id string, win config.Provider, l config.Crosv
 		providers[name] = map[string]any{
 			"type": p.Type, "scaleset": p.ScaleSet, "scaleset_labels": p.ScaleSetLabels,
 		}
+		if name == "linux" {
+			providers[name][p.Type] = p.Crosvm
+		} else {
+			providers[name][p.Type] = options
+		}
 	}
-	providers["windows"][win.Type] = options
-	providers["linux"]["crosvm"] = l
-	var b bytes.Buffer
-	err := toml.NewEncoder(&b).Encode(map[string]any{
+	settings := map[string]any{
 		"github": c.GitHub,
 		"budget": map[string]int{
 			"max_instances": s.Budget.MaxInstances, "reserve_cpu": s.Budget.ReserveCPU, "reserve_memory_gb": s.Budget.ReserveMemoryGB,
 		},
 		"providers": providers,
-	})
-	if err != nil {
+	}
+	if opts.AutoPause {
+		settings["presence"] = map[string]bool{"enabled": true}
+	}
+	var b bytes.Buffer
+	if err := toml.NewEncoder(&b).Encode(settings); err != nil {
 		return nil, err
 	}
 	if _, err := config.Parse(b.Bytes()); err != nil {

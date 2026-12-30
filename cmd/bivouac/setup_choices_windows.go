@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/GomerPiles/bivouac/internal/config"
+	"github.com/GomerPiles/bivouac/internal/setup"
 )
 
 // parseWizard parses Windows x64 setup flags.
@@ -35,6 +36,8 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 `)
 		fs.PrintDefaults()
 	}
+	fs.String("runners", "", "runner operating systems: windows, linux or both (default)")
+	fs.Bool("auto-pause", false, "pause new jobs while using this PC and let active jobs finish")
 	fs.Bool("plan", false, "preview sizing and prerequisites without changing the host")
 	fs.Bool("check-sandbox", false, "test an offline Sandbox without Linux assets or credentials")
 	fs.Bool("check-linux", false, "prepare and test Linux without pool credentials or enrollment")
@@ -62,7 +65,7 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 	fs.String("ssh-key", "", "absolute path to the dedicated Linux guest SSH key")
 	fs.String("app-key-file", "", "GitHub App PEM file to import into Windows Credential Manager")
 	fs.Bool("save", false, "save a new local configuration and App credential with CI off")
-	fs.Bool("enroll", false, "create or verify both GitHub scale sets")
+	fs.Bool("enroll", false, "create or verify the selected GitHub scale sets")
 	fs.Bool("start-at-login", false, "install login startup after --enroll")
 	fs.Bool("accept-jobs", false, "enable CI now and at future logins after --start-at-login")
 	if err := fs.Parse(args); err != nil {
@@ -96,7 +99,7 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 		if w.on("check-linux") && !slices.Contains([]string{"check-linux", "linux", "linux-cloud", "linux-runtime", "runtime-sha256", "linux-source", "linux-user", "linux-helper", "linux-sha256", "ssh-key", "non-interactive"}, name) {
 			return wizard{}, errUsage
 		}
-		if w.on("plan") && !slices.Contains([]string{"plan", "windows", "pool", "non-interactive", "hcs-image-dir"}, name) {
+		if w.on("plan") && !slices.Contains([]string{"plan", "runners", "windows", "pool", "non-interactive", "hcs-image-dir"}, name) {
 			return wizard{}, errUsage
 		}
 	}
@@ -135,7 +138,92 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 	return w, nil
 }
 
-func (w wizard) validate(sandbox, saved bool) error {
+func (w wizard) guests(saved *config.Config) (setup.WindowsGuests, error) {
+	var g setup.WindowsGuests
+	choice := w.flags["runners"]
+	switch {
+	case w.on("check-linux"):
+		choice = "linux"
+	case w.on("check-sandbox"):
+		choice = "windows"
+	case saved != nil:
+		_, win := saved.Providers["windows"]
+		linux := saved.Providers["linux"].Crosvm != nil
+		if !win && !linux {
+			return g, errors.New("no Windows setup providers in this home")
+		}
+		current := "both"
+		if !win {
+			current = "linux"
+		} else if !linux {
+			current = "windows"
+		}
+		if choice != "" && choice != current {
+			return g, errors.New("--runners differs from the saved setup. Omit it to resume")
+		}
+		choice = current
+	case choice == "" && !w.on("non-interactive") && !w.on("plan"):
+		_, _ = fmt.Fprintln(w.out, "Choose the jobs this PC will accept. Both guests share one slot. Linux needs a Bivouac runtime or prepared image.")
+		for {
+			input, err := w.ask("Runner operating systems (windows, linux or both)", "both")
+			if err != nil {
+				return g, err
+			}
+			choice = strings.ToLower(input)
+			if choice == "windows" || choice == "linux" || choice == "both" {
+				break
+			}
+		}
+	case choice == "":
+		choice = "both"
+	}
+	if choice != "windows" && choice != "linux" && choice != "both" {
+		return g, errors.New("--runners must be windows, linux or both")
+	}
+	g.Linux = choice != "windows"
+	for name := range w.flags {
+		switch name {
+		case "windows", "windows-image", "hcs-image-dir", "start-vmhost", "trust-sandbox", "sandbox-window", "download-runner":
+			if choice == "linux" {
+				return g, fmt.Errorf("--%s requires Windows runners", name)
+			}
+		case "linux", "linux-cloud", "linux-runtime", "runtime-sha256", "linux-source", "linux-sha256", "linux-user", "linux-helper", "ssh-key":
+			if !g.Linux {
+				return g, fmt.Errorf("--%s requires Linux runners", name)
+			}
+		}
+	}
+	if saved != nil {
+		if g.Linux && saved.Providers["linux"].Crosvm == nil {
+			return g, errors.New("this home has no Linux runner")
+		}
+		if choice != "linux" && saved.Providers["windows"].WinSandbox == nil && saved.Providers["windows"].HCS == nil {
+			return g, errors.New("this home has no Windows runner")
+		}
+	}
+	if choice != "linux" {
+		backend := w.flags["windows"]
+		if saved == nil {
+			var err error
+			backend, err = w.backend()
+			if err != nil {
+				return g, err
+			}
+		}
+		sandbox, err := sandboxSelected(backend, saved)
+		if err != nil {
+			return g, err
+		}
+		g.Windows = "hcs"
+		if sandbox {
+			g.Windows = "sandbox"
+		}
+	}
+	return g, nil
+}
+
+func (w wizard) validate(guests setup.WindowsGuests, saved bool) error {
+	sandbox := guests.Windows == "sandbox"
 	if err := w.checkLinuxFlags(w.flags["linux"]); err != nil {
 		return err
 	}
@@ -146,6 +234,9 @@ func (w wizard) validate(sandbox, saved bool) error {
 		return errors.New("--trust-sandbox, --download-runner and --sandbox-window require Windows Sandbox")
 	}
 	if saved {
+		if _, set := w.flags["auto-pause"]; set {
+			return errors.New("omit --auto-pause when resuming a saved setup")
+		}
 		if w.flags["sandbox-window"] != "" {
 			return errors.New("to change the saved Sandbox window, edit window under [providers.windows.winsandbox] and restart Bivouac")
 		}
@@ -159,17 +250,17 @@ func (w wizard) validate(sandbox, saved bool) error {
 		return nil
 	}
 	var missing []string
-	if !saved {
-		if !w.on("check-linux") {
-			for _, name := range []string{"pool", "app-key-file"} {
-				if w.flags[name] == "" {
-					missing = append(missing, "--"+name)
-				}
-			}
-			if !w.on("save") {
-				missing = append(missing, "--save")
+	if !saved && !w.on("check-linux") {
+		for _, name := range []string{"pool", "app-key-file"} {
+			if w.flags[name] == "" {
+				missing = append(missing, "--"+name)
 			}
 		}
+		if !w.on("save") {
+			missing = append(missing, "--save")
+		}
+	}
+	if !saved && guests.Linux {
 		source, path := w.flags["linux-source"], w.flags["linux"]
 		if path == "" && source == "" {
 			missing = append(missing, "--linux or --linux-source")
@@ -209,7 +300,7 @@ func (w wizard) backend() (string, error) {
   1  Sandbox (recommended for trusted jobs)
      Quickest setup. No Windows image or VM host service to maintain.
      Stay signed in. Repeated launches consume kernel memory until reboot.
-     Jobs can reach this PC and LAN. Shared caching is off for both guests.
+     Jobs can reach this PC and LAN. Shared caching is off for this home.
 
   2  HCS (recommended for dedicated CI and jobs that need stronger isolation)
      Guarded networking, shared caching and a controlled Windows image.
@@ -217,7 +308,7 @@ func (w wizard) backend() (string, error) {
      Today all backends require trusted jobs, including HCS and Linux.
      Requires a prepared image, more disk space and a VM host service.
 
-Both share one slot with Linux. Press Enter for the option in brackets.
+Press Enter for the option in brackets.
 `); err != nil {
 		return "", err
 	}

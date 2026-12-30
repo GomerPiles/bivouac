@@ -11,23 +11,31 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Preflight queries local prerequisites without starting services or guests.
-func Preflight() []Check {
-	ssh, scp, err := winhost.OpenSSH()
-	drivers, gpuErr := driverimage.Discover()
-	return []Check{
-		checkPlatform(platformStatus(), cpuHypervisorPresent(), windows.IsProcessorFeaturePresent(windows.PF_VIRT_FIRMWARE_ENABLED), cpuHypervisorInterface),
-		serviceCheck("vmcompute"),
-		serviceCheck("hns"),
-		sshCheck(err == nil && regularFile(ssh) && regularFile(scp)),
-		gpuCheck(len(drivers), gpuErr),
-		systemDisk(),
-	}
+type WindowsGuests struct {
+	Windows string // "sandbox", "hcs" or empty
+	Linux   bool
 }
 
-// HCSPreflight adds the management service that publishes GPU-PV inventory.
-func HCSPreflight() []Check {
-	return append(Preflight(), serviceCheck("vmms"))
+// Preflight queries only the selected guests' prerequisites without starting services.
+func (g WindowsGuests) Preflight() []Check {
+	hv := checkPlatform(platformStatus(), cpuHypervisorPresent(), windows.IsProcessorFeaturePresent(windows.PF_VIRT_FIRMWARE_ENABLED), cpuHypervisorInterface)
+	if g.Windows == "" && hv.repair == enableVirtualization {
+		hv.repair = enableWHP
+		hv.Detail = "enable Windows Hypervisor Platform and restart"
+	}
+	checks := []Check{hv}
+	if g.Windows != "" {
+		checks = append(checks, serviceCheck("vmcompute"), serviceCheck("hns"))
+	}
+	if g.Windows == "hcs" {
+		checks = append(checks, serviceCheck("vmms"))
+	}
+	if g.Linux {
+		ssh, scp, err := winhost.OpenSSH()
+		checks = append(checks, sshCheck(err == nil && regularFile(ssh) && regularFile(scp)))
+	}
+	drivers, gpuErr := driverimage.Discover()
+	return append(checks, gpuCheck(len(drivers), gpuErr), systemDisk())
 }
 
 type whpStatus uint8

@@ -162,3 +162,16 @@ func TestSandboxRequiresExplicitRepair(t *testing.T) {
 		}
 	}
 }
+
+func TestLinuxOnlyFeatureRepair(t *testing.T) {
+	inspect := func() []Check { return []Check{{Blocked: true, repair: enableWHP}} }
+	run := func(_ context.Context, exe string, args ...string) (int, error) {
+		if exe != "dism.exe" || !slices.Equal(args, []string{"/Online", "/Quiet", "/NoRestart", "/Enable-Feature", "/All", "/FeatureName:HypervisorPlatform"}) {
+			t.Fatal(exe, args)
+		}
+		return int(windows.ERROR_SUCCESS_REBOOT_REQUIRED), nil
+	}
+	if reboot, err := repair(t.Context(), inspect, run, false); err != nil || !reboot {
+		t.Fatal(err)
+	}
+}

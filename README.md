@@ -34,8 +34,9 @@ For the experimental Windows x64 ZIP and checksum, run
 `go run ./tools/windows/package` from the repository root. Extract the ZIP
 into a private folder such as `%LOCALAPPDATA%\bivouac-bin`
 and run `.\bivouac.exe setup --plan` in a normal PowerShell window.
-[Windows setup](docs/operations.md#windows-host) shares one slot between
-Windows and Linux. The default Sandbox can reach the host and LAN.
+[Windows setup](docs/operations.md#windows-host) accepts `--runners windows`,
+`--runners linux` or `--runners both` (default). Windows-only needs no Linux
+tools. The default Sandbox can reach the host and LAN.
 Use it only for trusted jobs. Prefer `setup --windows hcs` for dedicated CI.
 For a fresh Ubuntu guest, build the ZIP with `--runtime-dir DIR` containing
 [the Windows tools](tools/crosvm/README.md). A plain build omits those

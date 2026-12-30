@@ -765,7 +765,11 @@ until the owner approves a cutover.
 
 ### Join a pool from Windows x64
 
-Setup shares one guest slot between Windows and Linux. The default Windows
+Choose `--runners windows`, `--runners linux` or `--runners both` (default).
+Setup creates one scale set per selected OS with one job at a time per PC.
+A shared profile can include labels for additional operating systems.
+Windows-only skips Linux tools and OpenSSH. Linux-only skips Windows guest
+services, images and Sandbox. The default Windows
 Sandbox needs no Windows image or VM host service. **Only accept trusted
 jobs.** Sandbox permits access to the host and LAN. Exclude untrusted pull
 requests before enrollment. Sandbox disables shared caching for both guests.
@@ -781,21 +785,22 @@ requests before enrollment. Sandbox disables shared caching for both guests.
    `%LOCALAPPDATA%\bivouac-bin` on each PC. Keep all companion files beside the CLI.
    Setup requires a private local home. If using `BIVOUAC_HOME`, choose a
    dedicated directory inside your profile away from shared folders and links.
-   Place the pool file there. From that directory in a
-   normal PowerShell window run `.\bivouac.exe setup`. Add `--plan` for a
-   read-only preview. Flags skip their matching questions.
-3. Choose Sandbox or [HCS](#hcs-setup) and select the trusted pool file.
+   From the extracted folder in a normal PowerShell window run
+   `.\bivouac.exe setup --pool PATH` with the path to the pool file.
+   Add `--plan` for a read-only preview. Flags skip matching questions.
+3. Choose the runner operating systems. For Windows, choose Sandbox or [HCS](#hcs-setup).
    If setup cannot confirm firmware virtualization, follow its UEFI
    instructions and check AMD SVM Mode or
    Intel VT-x. Review Windows changes before approving elevation. Restart
    if prompted and repeat the command. If `wsb.exe` remains unavailable,
    update Windows Sandbox in Microsoft Store and check its app execution alias.
-4. Accept Ubuntu for a fresh CI guest or select [existing inputs](#linux-setup-inputs).
+4. For Linux, accept Ubuntu for a fresh CI guest or select [existing inputs](#linux-setup-inputs).
    Two sequential cold boots check readiness, unique machine
    IDs and SSH host keys. For Sandbox, Enter approves the pinned runner
    download. An offline guest checks desktop access, hardware D3D12,
    encrypted delivery and listener startup.
-5. Supply the App PEM path to save locally. Job trust, saving, enrollment,
+5. Choose [auto-pause](#auto-pause-while-using-the-host) on a shared PC or
+   leave it off on a dedicated runner. Supply the App PEM path to save locally. Job trust, saving, enrollment,
    login startup and accepting jobs each default to no. Rerun setup with
    CI off and the manager stopped to resume an unchanged saved configuration.
 
@@ -884,7 +889,10 @@ this saves a trusted Sandbox configuration locally.
   --app-key-file D:\Keys\app.pem --save
 ```
 
-Add `--enroll` to create or verify the two scale sets. For a dedicated
+For Windows alone add `--runners windows` and omit `--linux ubuntu`.
+For Linux alone add `--runners linux` and omit `--trust-sandbox --download-runner`.
+Add `--auto-pause` to pause intake while using the PC.
+Add `--enroll` to create or verify the selected scale sets. For a dedicated
 host, also add `--start-at-login` and, once routing is verified,
 `--accept-jobs`. To enroll an unchanged saved Sandbox setup later, use
 `setup --non-interactive --trust-sandbox --enroll` with CI off and the

@@ -245,8 +245,9 @@ bivouac-linux-amd64 beside bivouac.exe. In a normal PowerShell window run
 
     .\bivouac.exe setup --plan
 
-The preview checks host prerequisites without making changes. Setup
-shares one slot between Windows and Linux. The default Windows Sandbox
+The preview checks host prerequisites without making changes. Choose
+--runners windows, --runners linux or --runners both (default) for setup
+and preview. Windows-only needs no Linux runtime. Both share one job slot. The default Windows Sandbox
 can reach the host and LAN. Use it only for trusted jobs. It disables the
 shared cache for both guests.
 
@@ -270,7 +271,7 @@ Enter accepts the choice in brackets. Review Windows changes and restart
 if prompted, then repeat setup. Check AMD SVM Mode or Intel VT-x in UEFI
 if setup cannot confirm virtualization.
 
-Choose Ubuntu for a clean Linux install. This downloads a verified Ubuntu
+For Linux jobs, choose Ubuntu for a clean install. This downloads a verified Ubuntu
 24.04 LTS cloud image, creates a local key and provisions a disposable VM
 with Git, Docker and a GitHub runner. Stock setup needs the runtime tools.
 Use setup --check-linux --linux ubuntu to test without joining a pool.
@@ -281,6 +282,7 @@ Preview with setup --plan --windows hcs. Use an existing VM host or pass
 --hcs-image-dir with a protected factory disk.vhdx and manifest.json.
 Only run trusted jobs on all providers, including HCS.
 
+Choose auto-pause on a shared PC to finish jobs and pause intake while active.
 Enable sign-in startup in setup or later with bivouac install.
 Use bivouac start to accept jobs, shutdown to finish jobs and exit,
 shutdown --force to cancel and exit, or restart to finish jobs and resume.

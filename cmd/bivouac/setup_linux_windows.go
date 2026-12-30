@@ -53,7 +53,7 @@ func (w wizard) prepareExport(ctx context.Context, l paths.Layout, source config
 	if _, err := setup.Size(hostinfo.Get()); err != nil {
 		return source, err
 	}
-	checks := setup.Preflight()
+	checks := (setup.WindowsGuests{Linux: true}).Preflight()
 	if err := setup.ManualPrerequisite(checks); err != nil {
 		return source, err
 	}

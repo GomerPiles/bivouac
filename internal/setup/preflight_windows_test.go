@@ -35,6 +35,18 @@ func TestPreflightChecks(t *testing.T) {
 	}
 }
 
+func TestSelectedPrerequisites(t *testing.T) {
+	for _, g := range []WindowsGuests{{Windows: "hcs"}, {Windows: "sandbox"}, {Linux: true}, {Windows: "hcs", Linux: true}} {
+		seen := map[string]bool{}
+		for _, c := range g.Preflight() {
+			seen[c.Name] = true
+		}
+		if seen["OpenSSH"] != g.Linux || seen["vmms"] != (g.Windows == "hcs") || seen["vmcompute"] != (g.Windows != "") || seen["hns"] != (g.Windows != "") {
+			t.Errorf("unexpected checks for %+v: %v", g, seen)
+		}
+	}
+}
+
 func TestNestedHypervisorNeedsHostAction(t *testing.T) {
 	other := func() uint32 { return 0 }
 	if c := checkPlatform(whpInactive, true, false, other); !c.manual || c.repair != "" || !c.Blocked {
@@ -50,7 +62,7 @@ func TestNestedHypervisorNeedsHostAction(t *testing.T) {
 
 func TestPreflightLocalReport(t *testing.T) {
 	seen := map[string]bool{}
-	for _, c := range Preflight() {
+	for _, c := range (WindowsGuests{Windows: "sandbox", Linux: true}).Preflight() {
 		if c.Name == "" || c.Detail == "" || seen[c.Name] || strings.ContainsAny(c.Detail, "\r\n\\") {
 			t.Fatalf("invalid check %q", c.Name)
 		}

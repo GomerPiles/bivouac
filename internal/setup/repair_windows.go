@@ -20,15 +20,11 @@ func SandboxCheck(available bool) Check {
 }
 
 // Repair recomputes the plan in the elevated process. Never accept commands or paths from the caller.
-func Repair(ctx context.Context, sandbox bool) (bool, error) {
+func (g WindowsGuests) Repair(ctx context.Context, sandbox bool) (bool, error) {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return false, errors.New("administrator privileges required to repair Windows prerequisites")
 	}
-	inspect := HCSPreflight
-	if sandbox {
-		inspect = Preflight
-	}
-	return repair(ctx, inspect, systemCommand, sandbox)
+	return repair(ctx, g.Preflight, systemCommand, sandbox)
 }
 
 type commandRunner func(ctx context.Context, exe string, args ...string) (int, error)
@@ -52,6 +48,8 @@ func repair(ctx context.Context, inspect func() []Check, run commandRunner, sand
 		switch step {
 		case installOpenSSH:
 			code, err = run(ctx, "dism.exe", "/Online", "/Quiet", "/NoRestart", "/Add-Capability", "/CapabilityName:OpenSSH.Client~~~~0.0.1.0")
+		case enableWHP:
+			code, err = run(ctx, "dism.exe", "/Online", "/Quiet", "/NoRestart", "/Enable-Feature", "/All", "/FeatureName:HypervisorPlatform")
 		case enableVirtualization:
 			args := []string{"/Online", "/Quiet", "/NoRestart", "/Enable-Feature", "/All", "/FeatureName:Microsoft-Hyper-V", "/FeatureName:HypervisorPlatform"}
 			if sandbox {

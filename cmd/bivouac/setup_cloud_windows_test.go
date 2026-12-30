@@ -65,14 +65,14 @@ func TestCloudSetupFlags(t *testing.T) {
 	} {
 		w, err := parseWizard(args, noSetupInput{}, io.Discard)
 		if err == nil {
-			err = w.validate(true, false)
+			err = w.validate(setup.WindowsGuests{Windows: "sandbox", Linux: true}, false)
 		}
 		if err == nil {
 			t.Fatal("accepted incompatible options", args)
 		}
 	}
 	w, err := parseWizard([]string{"--check-linux", "--non-interactive", "--linux", "ubuntu", "--linux-runtime", "tools", "--runtime-sha256", strings.Repeat("1", 64), "--linux-helper", "helper"}, noSetupInput{}, io.Discard)
-	if err != nil || w.validate(true, false) != nil {
+	if err != nil || w.validate(setup.WindowsGuests{Windows: "sandbox", Linux: true}, false) != nil {
 		t.Fatal("stock Linux requires unrelated flags", err)
 	}
 	var out strings.Builder
