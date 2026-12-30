@@ -1,0 +1,53 @@
+{
+  "ubuntu_noble_arm64": {
+    "release": "release-20261017",
+    "image": "ubuntu-24.04-server-cloudimg-arm64.img",
+    "sha256": "50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e",
+    "size": 616522752
+  },
+  "ubuntu_noble_amd64": {
+    "release": "release-20261213",
+    "disk_sha256": "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2",
+    "kernel_sha256": "83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd",
+    "initrd_sha256": "96de9cf0abbc861b4e1ef1655f9bc76cf026a89a471a6ccac37485242921150d"
+  },
+  "actions_runner": {
+    "linux_arm64": {
+      "version": "2.338.2",
+      "sha256": "670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945",
+      "size": 140231317
+    },
+    "linux_x64": {
+      "version": "2.339.1",
+      "sha256": "54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f",
+      "size": 145638690
+    },
+    "win_x64": {
+      "version": "2.339.1",
+      "sha256": "f9db00513c1fd98332b2a58c3a4ddc9598074e90f729f465c71a3057048ec54d",
+      "size": 74973562
+    }
+  },
+  "windows_tools": {
+    "zstd": {
+      "version": "1.5.7",
+      "url": "https://github.com/meta/zstd/releases/download/v1.5.7/zstd-v1.5.7-win64.zip",
+      "sha256": "acb4e8111511749dc7a3ebedca9b04190e37a17afeb73f55d4425dbf0b90fad9"
+    },
+    "git": {
+      "version": "2.56.1.windows.1",
+      "url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-64-bit.exe",
+      "sha256": "c330c72e10b408cc39994bfefdb63542b0d93d21699325c3e0bd874af8a5a559"
+    },
+    "powershell": {
+      "version": "7.6.10",
+      "url": "https://github.com/PowerShell/PowerShell/releases/download/v7.6.10/PowerShell-7.6.10-win-x64.msi",
+      "sha256": "7d8daea48b450d4d62fcd1ac4d6faa7ac2db5e11aba5061ee81b7496adca8c07"
+    },
+    "vs_buildtools": {
+      "version": "17.14.46",
+      "url": "https://download.visualstudio.microsoft.com/download/pr/b56fea77-2133-4e37-9404-fb00a1e401b8/c5d7560fc9ceb3a76a9acc4fa788067d1835fdc6ac07529f35ebce0627d2e712/vs_BuildTools.exe",
+      "sha256": "c5d7560fc9ceb3a76a9acc4fa788067d1835fdc6ac07529f35ebce0627d2e712"
+    }
+  }
+}

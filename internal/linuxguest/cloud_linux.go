@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+
+	"github.com/GomerPiles/bivouac/internal/pins"
 )
 
 // Only the first boot carries the factory marker. Return a bounded stage
@@ -99,20 +101,21 @@ func provisionCloud(ctx context.Context) string {
 }
 
 func (p provisioner) cloudRunner(ctx context.Context, user provisionAccount) bool {
+	rp := pins.Current().ActionsRunner.LinuxX64
 	f, err := os.CreateTemp("/var/tmp", "bivouac-runner-*")
 	if err != nil {
 		return false
 	}
 	defer func() { _ = f.Close(); _ = os.Remove(f.Name()) }()
-	if p.discard(ctx, "/usr/bin/curl", []string{"--fail", "--location", "--proto", "=https", "--proto-redir", "=https", "--silent", "--retry", "3", "--max-filesize", "1073741824", "--output", f.Name(), cloudRunnerURL}) != nil {
+	if p.discard(ctx, "/usr/bin/curl", []string{"--fail", "--location", "--proto", "=https", "--proto-redir", "=https", "--silent", "--retry", "3", "--max-filesize", "1073741824", "--output", f.Name(), rp.URL("linux-x64")}) != nil {
 		return false
 	}
-	entries, err := planProvisionArchive(f, cloudRunnerSHA256)
+	entries, err := planProvisionArchive(f, rp.SHA256)
 	if err != nil || p.extract(f, entries) != nil || p.chownRunner(user.uid, user.gid) != nil {
 		return false
 	}
 	data, err := p.run(ctx, "/usr/sbin/runuser", []string{"-u", CloudUser, "--", "/opt/actions-runner/bin/Runner.Listener", "--version"}, nil)
-	return err == nil && strings.TrimSpace(string(data)) == "2.339.1"
+	return err == nil && strings.TrimSpace(string(data)) == rp.Version
 }
 
 func (p provisioner) cloudGraphics(ctx context.Context) bool {

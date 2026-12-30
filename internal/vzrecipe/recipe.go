@@ -5,6 +5,8 @@ package vzrecipe
 import (
 	"errors"
 	"time"
+
+	"github.com/GomerPiles/bivouac/internal/pins"
 )
 
 const DefaultName = "ubuntu-24.04-arm64-vz-runner"
@@ -25,14 +27,13 @@ type Recipe struct {
 }
 
 func Registry() []Recipe {
-	const image = "ubuntu-24.04-server-cloudimg-arm64.img"
+	p := pins.Current()
+	u := p.UbuntuNobleARM64
+	r := p.ActionsRunner.LinuxARM64
 	return []Recipe{{
 		Name: DefaultName, DefaultBaseline: DefaultName,
-		Source: Input{URLs: []string{
-			"https://cloud-images.ubuntu.com/releases/noble/release-20261017/" + image,
-			"https://cloud-images-archive.ubuntu.com/releases/noble/release-20261017/" + image,
-		}, SHA256: "50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e", Size: 616522752},
-		Runner: Input{URLs: []string{"https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-arm64-2.338.2.tar.gz"}, SHA256: "670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945", Size: 140231317},
+		Source: Input{URLs: u.URLs(), SHA256: u.SHA256, Size: u.Size},
+		Runner: Input{URLs: []string{r.URL("linux-arm64")}, SHA256: r.SHA256, Size: r.Size},
 		DiskGB: 64, CPU: 4, MemoryGB: 4, ProvisionTimeout: 45 * time.Minute, GateTimeout: 10 * time.Minute,
 	}}
 }
