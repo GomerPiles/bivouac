@@ -46,6 +46,10 @@ func TestBuildManifestSignsAndVerifies(t *testing.T) {
 	var zbuf bytes.Buffer
 	zw := zip.NewWriter(&zbuf)
 	w, _ := zw.Create("SHA256SUMS")
+	pin := strings.Repeat("d", 64)
+	for _, name := range []string{"runtime/crosvm.exe", "runtime/gfxstream_backend.dll", "qemu/qemu-img.exe"} {
+		_, _ = w.Write([]byte(pin + "  bivouac-runtime/" + pin + "/" + name + "\n"))
+	}
 	_, _ = w.Write([]byte(hex.EncodeToString(helperWin[:]) + "  bivouac-linux-amd64\n" +
 		hex.EncodeToString(vmhostWin[:]) + "  bivouac-vmhost.exe\n"))
 	_ = zw.Close()
@@ -80,7 +84,7 @@ func TestBuildManifestSignsAndVerifies(t *testing.T) {
 	}
 	if m.Assets["darwin/arm64"].LinuxHelperSHA256 != hex.EncodeToString(helperMac[:]) ||
 		m.Assets["windows/amd64"].VMHostSHA256 != hex.EncodeToString(vmhostWin[:]) ||
-		m.Contracts.VZLinuxRunnerSHA256 == "" {
+		m.Assets["windows/amd64"].RuntimeSHA256 != pin || m.Contracts.Crosvm != selfupdate.CrosvmContract || m.Contracts.VZLinuxRunnerSHA256 == "" {
 		t.Fatalf("unexpected companion hashes or runner pin: %+v %+v", m.Assets, m.Contracts)
 	}
 

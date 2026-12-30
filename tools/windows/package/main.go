@@ -215,17 +215,21 @@ func contents(z *zip.Writer, stage string, license []byte) error {
 			return err
 		}
 	}
-	if _, err := os.Lstat(filepath.Join(stage, setup.RuntimeFolder)); !errors.Is(err, os.ErrNotExist) {
+	if versions, err := os.ReadDir(filepath.Join(stage, setup.RuntimeFolder)); !errors.Is(err, os.ErrNotExist) {
+		if err != nil || len(versions) != 1 || !versions[0].IsDir() {
+			return errors.New("expected one staged runtime")
+		}
+		root := setup.RuntimeFolder + "/" + versions[0].Name()
 		if err := addFile(setup.RuntimeNotices, 0o644); err != nil {
 			return err
 		}
 		for _, dir := range []string{"qemu", "runtime"} {
-			files, err := os.ReadDir(filepath.Join(stage, setup.RuntimeFolder, dir))
+			files, err := os.ReadDir(filepath.Join(stage, root, dir))
 			if err != nil {
 				return err
 			}
 			for _, file := range files {
-				if err := addFile(setup.RuntimeFolder+"/"+dir+"/"+file.Name(), 0o755); err != nil {
+				if err := addFile(root+"/"+dir+"/"+file.Name(), 0o755); err != nil {
 					return err
 				}
 			}

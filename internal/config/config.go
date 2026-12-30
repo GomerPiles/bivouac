@@ -207,13 +207,15 @@ func (w WinSandbox) KernelPoolPercents() (warn, limit int) {
 }
 
 type Crosvm struct {
+	ManagedRuntime  bool   `toml:"managed_runtime,omitempty"`
+	ManagedHelper   bool   `toml:"managed_helper,omitempty"`
 	CloudRoot       bool   `toml:"cloud_root,omitempty"`
 	Experimental    bool   `toml:"experimental"`
 	Root            string `toml:"root"`
-	Binary          string `toml:"binary"`
-	BinarySHA256    string `toml:"binary_sha256"`
-	GfxstreamSHA256 string `toml:"gfxstream_sha256"`
-	QemuImg         string `toml:"qemu_img"`
+	Binary          string `toml:"binary,omitempty"`
+	BinarySHA256    string `toml:"binary_sha256,omitempty"`
+	GfxstreamSHA256 string `toml:"gfxstream_sha256,omitempty"`
+	QemuImg         string `toml:"qemu_img,omitempty"`
 	BaselineName    string `toml:"baseline_name"`
 	Baseline        string `toml:"baseline"`
 	Kernel          string `toml:"kernel"`
@@ -700,12 +702,22 @@ func (c *Config) Validate() error {
 			if !v.Experimental {
 				errs = append(errs, fmt.Errorf("provider %q: crosvm requires experimental = true during live validation", name))
 			}
-			for _, path := range []string{v.Root, v.Binary, v.QemuImg, v.Baseline, v.Kernel, v.Initrd, v.Helper} {
+			paths := []string{v.Root, v.Baseline, v.Kernel, v.Initrd, v.Helper}
+			hashes := []string{v.KernelSHA256, v.InitrdSHA256}
+			if v.ManagedRuntime {
+				if v.Binary != "" || v.BinarySHA256 != "" || v.GfxstreamSHA256 != "" || v.QemuImg != "" {
+					errs = append(errs, fmt.Errorf("provider %q: managed_runtime cannot override explicit tools or pins", name))
+				}
+			} else {
+				paths = append(paths, v.Binary, v.QemuImg)
+				hashes = append(hashes, v.BinarySHA256, v.GfxstreamSHA256)
+			}
+			for _, path := range paths {
 				if !windowsPath(path) || strings.Contains(path, ",") {
 					errs = append(errs, fmt.Errorf("provider %q: crosvm paths must be absolute local Windows paths without option separators", name))
 				}
 			}
-			for _, hash := range []string{v.BinarySHA256, v.GfxstreamSHA256, v.KernelSHA256, v.InitrdSHA256} {
+			for _, hash := range hashes {
 				if len(hash) != 64 || strings.Trim(hash, "0123456789abcdefABCDEF") != "" {
 					errs = append(errs, fmt.Errorf("provider %q: crosvm executable, gfxstream DLL, kernel and initrd must be SHA-256 pinned", name))
 				}

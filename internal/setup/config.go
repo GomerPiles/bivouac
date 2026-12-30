@@ -65,6 +65,9 @@ func (s Sizing) Config(pool Pool, id string, opts WindowsOptions) ([]byte, error
 	}
 	if opts.Linux != nil {
 		l := *opts.Linux
+		if l.ManagedRuntime {
+			l.Binary, l.BinarySHA256, l.GfxstreamSHA256, l.QemuImg = "", "", "", ""
+		}
 		l.Experimental, l.GPU, l.CPU, l.MemoryGB = true, true, s.CPU, s.MemoryGB
 		c.Providers["linux"] = config.Provider{Type: "crosvm", Crosvm: &l}
 	}

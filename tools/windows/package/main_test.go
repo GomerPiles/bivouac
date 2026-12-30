@@ -159,7 +159,7 @@ func TestPackageRuntime(t *testing.T) {
 	for _, file := range append(files, setup.RuntimeNotices) {
 		name := file
 		if file != setup.RuntimeNotices {
-			name = setup.RuntimeFolder + "/" + file
+			name = setup.RuntimeFolder + "/" + pin + "/" + file
 		}
 		data, err := fs.ReadFile(z, name)
 		if err != nil || string(data) != file || !strings.Contains(string(sums), fmt.Sprintf("%x  %s\n", sha256.Sum256(data), name)) {

@@ -364,10 +364,16 @@ func TestRollbackFailureRetainsPendingTransactionAndRecoversOnRetry(t *testing.T
 
 func TestExtractZipAndRejectTraversal(t *testing.T) {
 	tmp := t.TempDir()
+	pin := strings.Repeat("a", 64)
+	root := "bivouac-runtime/" + pin + "/"
 	goodZip := buildTestZip(t, map[string][]byte{
-		"bivouac.exe":         []byte("exe"),
-		"bivouac-vmhost.exe":  []byte("vmhost"),
-		"bivouac-linux-amd64": []byte("helper"),
+		"THIRD-PARTY-NOTICES.txt":              []byte("test notices"),
+		root + "runtime/crosvm.exe":            []byte("crosvm"),
+		root + "runtime/gfxstream_backend.dll": []byte("renderer"),
+		root + "qemu/qemu-img.exe":             []byte("qemu"),
+		"bivouac.exe":                          []byte("exe"),
+		"bivouac-vmhost.exe":                   []byte("vmhost"),
+		"bivouac-linux-amd64":                  []byte("helper"),
 	})
 	goodPath := filepath.Join(tmp, "good.zip")
 	if err := os.WriteFile(goodPath, goodZip, 0o600); err != nil {
@@ -377,6 +383,7 @@ func TestExtractZipAndRejectTraversal(t *testing.T) {
 		Name:              "bivouac-windows-amd64.zip",
 		URL:               "https://github.com/GomerPiles/bivouac/releases/download/v0.2.0/bivouac-windows-amd64.zip",
 		SHA256:            shaHex(goodZip),
+		RuntimeSHA256:     pin,
 		Size:              int64(len(goodZip)),
 		LinuxHelperSHA256: shaHex([]byte("helper")),
 		VMHostSHA256:      shaHex([]byte("vmhost")),
@@ -385,6 +392,10 @@ func TestExtractZipAndRejectTraversal(t *testing.T) {
 		t.Fatalf("valid zip rejected: %v", err)
 	}
 
+	asset.RuntimeSHA256 = strings.Repeat("b", 64)
+	if _, err := ExtractAndVerify(goodPath, filepath.Join(tmp, "changed"), "windows/amd64", "v0.2.0", asset); err == nil {
+		t.Fatal("accepted wrong runtime")
+	}
 	badZip := buildTestZip(t, map[string][]byte{"../evil.exe": []byte("bad")})
 	badPath := filepath.Join(tmp, "bad.zip")
 	if err := os.WriteFile(badPath, badZip, 0o600); err != nil {
@@ -462,5 +473,18 @@ func TestCompareVersion(t *testing.T) {
 	}
 	if cmp, err := CompareVersion("v1.10.0", "v1.2.0"); err != nil || cmp != 1 {
 		t.Fatalf("expected 1, got %d err=%v", cmp, err)
+	}
+}
+func TestCrosvmContract(t *testing.T) {
+	target := Manifest{Contracts: Contracts{Crosvm: CrosvmContract + 1}, Assets: map[string]Asset{"windows/amd64": {}}}
+	for _, managed := range []bool{true, false} {
+		host := HostEnv{Platform: "windows/amd64", ManagedCrosvm: managed, ExternalCrosvm: !managed}
+		if got := CheckCompatibility(target, host); got.Compatible != managed {
+			t.Fatal(got)
+		}
+	}
+	target.Contracts.Crosvm = CrosvmContract
+	if got := CheckCompatibility(target, HostEnv{Platform: "windows/amd64", ExternalCrosvm: true}); !got.Compatible {
+		t.Fatal(got)
 	}
 }

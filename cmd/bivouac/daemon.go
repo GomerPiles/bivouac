@@ -78,6 +78,9 @@ func (e env) run(ctx context.Context, args []string) error {
 		return fail(err)
 	}
 	cfg, err := e.loadConfig("")
+	if err == nil {
+		err = e.resolveManagedTools(ctx, cfg)
+	}
 	if err != nil {
 		return fail(err)
 	}

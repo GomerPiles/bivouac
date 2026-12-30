@@ -61,6 +61,9 @@ func (e env) doctorTo(ctx context.Context, args []string, out io.Writer) error {
 	}
 
 	cfg, err := e.loadConfig("")
+	if err == nil {
+		err = e.resolveManagedTools(ctx, cfg)
+	}
 	if err != nil {
 		add("FAIL", "config", err.Error())
 		return report(out, checks)

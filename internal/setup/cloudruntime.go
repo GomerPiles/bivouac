@@ -36,8 +36,16 @@ func (r zipInput) Read(b []byte) (int, error) {
 // StageRuntime copies only the explicit distribution inputs into a fresh
 // packaging workspace. The ordinary manager never reads a source home.
 func StageRuntime(ctx context.Context, src, stage string) (string, error) {
-	pin, _, err := copyRuntime(ctx, src, filepath.Join(stage, RuntimeFolder), true)
-	return pin, err
+	tmp := filepath.Join(stage, ".runtime")
+	pin, _, err := copyRuntime(ctx, src, tmp, true)
+	if err != nil {
+		return "", err
+	}
+	parent := filepath.Join(stage, RuntimeFolder)
+	if err := os.Mkdir(parent, 0700); err != nil {
+		return "", err
+	}
+	return pin, os.Rename(tmp, filepath.Join(parent, pin))
 }
 
 // copyRuntime hashes the sorted slash paths and file digests. An empty

@@ -213,6 +213,28 @@ func readAndVerifyChecksums(dir string) (map[string]string, error) {
 	return sums, nil
 }
 
+// WindowsRuntimePin identifies the one runtime shipped in a Windows archive.
+func WindowsRuntimePin(sums map[string]string) (string, error) {
+	const root = "bivouac-runtime/"
+	var pin string
+	for path := range sums {
+		if !strings.HasPrefix(path, root) {
+			continue
+		}
+		dir, _, ok := strings.Cut(strings.TrimPrefix(path, root), "/")
+		if !ok || !validSHA256(dir) || pin != "" && pin != dir {
+			return "", errors.New("invalid Windows runtime layout")
+		}
+		pin = dir
+	}
+	for _, name := range []string{"runtime/crosvm.exe", "runtime/gfxstream_backend.dll", "qemu/qemu-img.exe"} {
+		if !validSHA256(sums[root+pin+"/"+name]) {
+			return "", fmt.Errorf("missing Windows runtime tool %s", name)
+		}
+	}
+	return pin, nil
+}
+
 func verifyRequiredFiles(platform string, sums map[string]string, asset Asset) error {
 	switch platform {
 	case "darwin/arm64":
@@ -226,7 +248,14 @@ func verifyRequiredFiles(platform string, sums map[string]string, asset Asset) e
 			return errors.New("bivouac-linux-arm64 hash does not match signed manifest")
 		}
 	case "windows/amd64":
-		for _, name := range []string{"bivouac.exe", "bivouac-vmhost.exe", "bivouac-linux-amd64"} {
+		pin, err := WindowsRuntimePin(sums)
+		if err != nil {
+			return err
+		}
+		if pin != asset.RuntimeSHA256 {
+			return errors.New("runtime differs from the signed Windows manifest")
+		}
+		for _, name := range []string{"bivouac.exe", "bivouac-vmhost.exe", "bivouac-linux-amd64", "THIRD-PARTY-NOTICES.txt"} {
 			if sums[name] == "" {
 				return fmt.Errorf("windows bundle missing %s", name)
 			}

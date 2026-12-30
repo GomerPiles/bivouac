@@ -34,7 +34,7 @@ func TestImportRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := filepath.Join(stage, RuntimeFolder)
+	src := filepath.Join(stage, RuntimeFolder, pin)
 	if err := VerifyRuntime(t.Context(), src, pin); err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestRuntimeRejectsChangedBundle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		src := filepath.Join(stage, RuntimeFolder)
+		src := filepath.Join(stage, RuntimeFolder, pin)
 		switch change {
 		case "missing":
 			err = os.Remove(filepath.Join(src, "runtime", "render.dll"))

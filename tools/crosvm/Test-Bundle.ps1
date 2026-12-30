@@ -69,12 +69,15 @@ foreach ($file in Get-ChildItem -LiteralPath $bin -Recurse -File) {
         }
     }
 }
+$versions = @(Get-ChildItem -LiteralPath bivouac-runtime -Directory)
+if ($versions.Count -ne 1 -or $versions[0].Name -notmatch '^[a-f0-9]{64}$') { throw 'Expected one versioned runtime' }
+$runtime = $versions[0].FullName
 if ($whp) {
-    & .\bivouac-runtime\runtime\crosvm.exe version
+    & "$runtime\runtime\crosvm.exe" version
 } else {
     Write-Host 'No WHP system DLLs. Skipped Crosvm startup.'
 }
-$qemu = Join-Path $bin 'bivouac-runtime\qemu\qemu-img.exe'
+$qemu = Join-Path $runtime 'qemu\qemu-img.exe'
 & $qemu --version
 & $qemu create -f raw base.raw 8M
 & $qemu create -f qcow2 -o cluster_size=2M -F raw -b base.raw overlay.qcow2

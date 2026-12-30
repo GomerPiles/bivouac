@@ -54,6 +54,25 @@ func TestSetupConfig(t *testing.T) {
 	if got, err := PoolFromConfig(c); err != nil || !reflect.DeepEqual(p, got) {
 		t.Fatal("pool routing changed")
 	}
+	managed := l
+	managed.ManagedRuntime = true
+	managed.ManagedHelper = true
+	data, err = size.Config(p, id, WindowsOptions{Linux: &managed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := config.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := parsed.Providers["linux"].Crosvm
+	if !m.ManagedRuntime || !m.ManagedHelper || m.Helper != l.Helper || m.Binary != "" || m.BinarySHA256 != "" || m.QemuImg != "" || m.GfxstreamSHA256 != "" {
+		t.Fatal("setup persisted release-specific tools")
+	}
+	m.Binary = l.Binary
+	if err := parsed.Validate(); err == nil {
+		t.Fatal("accepted managed runtime with explicit tools")
+	}
 	sandbox := config.Provider{WinSandbox: &config.WinSandbox{RunnerArchive: `D:\Inputs\runner.zip`, RunnerSHA256: hash}}
 	if _, err := size.Config(p, id, WindowsOptions{Windows: sandbox, Linux: &l}); err == nil {
 		t.Fatal("saved Sandbox without consent")

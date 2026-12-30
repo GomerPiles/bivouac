@@ -58,7 +58,7 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		if err = verifyBundle(dir, setup.WindowsGuests{Windows: "hcs", Linux: true}); err != nil {
 			return err
 		}
-		if err = setup.VerifyRuntime(ctx, filepath.Join(dir, setup.RuntimeFolder), bundledCrosvmSHA256); err != nil {
+		if err = setup.VerifyRuntime(ctx, filepath.Join(dir, setup.RuntimeFolder, bundledCrosvmSHA256), bundledCrosvmSHA256); err != nil {
 			return err
 		}
 		_, err = fmt.Fprintln(out, "Verified the VM host, Linux helper, Crosvm, gfxstream, qemu-img and adjacent DLLs.")
@@ -252,7 +252,7 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 				if err != nil {
 					return err
 				}
-				if err = setup.VerifyRuntime(ctx, filepath.Join(filepath.Dir(exe), setup.RuntimeFolder), bundledCrosvmSHA256); err != nil {
+				if err = setup.VerifyRuntime(ctx, filepath.Join(filepath.Dir(exe), setup.RuntimeFolder, bundledCrosvmSHA256), bundledCrosvmSHA256); err != nil {
 					return err
 				}
 				_, _ = fmt.Fprintln(out, "Stock Ubuntu   Verified bundled Crosvm, gfxstream, qemu-img and adjacent DLLs.")
@@ -471,6 +471,9 @@ func (w wizard) exportLinux(ctx context.Context, l paths.Layout, c *config.Confi
 	}
 	if linux == nil {
 		return "", errors.New("no configured Crosvm provider")
+	}
+	if err := resolveRuntime(ctx, l.BaselineInputs, linux, bundledCrosvmSHA256); err != nil {
+		return "", err
 	}
 	if linux.SSHKey == "" {
 		key, err := linuxGuestKey("")

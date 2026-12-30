@@ -66,12 +66,18 @@ func ImportRuntime(ctx context.Context, src, pin, parent string) (config.Crosvm,
 
 // VerifyRuntime checks the entire distribution without creating a home or executing tools.
 func VerifyRuntime(ctx context.Context, src, pin string) error {
+	_, err := RuntimeTools(ctx, src, pin)
+	return err
+}
+
+// RuntimeTools resolves paths and tool pins only after verifying every adjacent DLL.
+func RuntimeTools(ctx context.Context, src, pin string) (config.Crosvm, error) {
 	if err := checkLinuxParent(src); err != nil {
-		return err
+		return config.Crosvm{}, err
 	}
-	got, _, err := copyRuntime(ctx, src, "", false)
+	got, tools, err := copyRuntime(ctx, src, "", false)
 	if err != nil || !strings.EqualFold(got, pin) {
-		return errors.Join(ctx.Err(), errors.New("missing or changed Bivouac runtime. Extract a fresh copy of the Windows release or restore the complete trusted runtime directory"))
+		return config.Crosvm{}, errors.Join(ctx.Err(), errors.New("missing or changed Bivouac runtime. Extract a fresh copy of the Windows release or restore the complete trusted runtime directory"))
 	}
-	return nil
+	return tools, nil
 }

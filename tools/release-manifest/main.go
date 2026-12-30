@@ -120,8 +120,13 @@ func buildManifest(version, repo, darwinPath, windowsPath, outPath, signSeed str
 		if err != nil {
 			return err
 		}
+		pin, err := selfupdate.WindowsRuntimePin(sums)
+		if err != nil {
+			return err
+		}
 		name := filepath.Base(windowsPath)
 		assets["windows/amd64"] = selfupdate.Asset{
+			RuntimeSHA256:     pin,
 			Name:              name,
 			URL:               prefix + name,
 			SHA256:            digest,
@@ -137,6 +142,7 @@ func buildManifest(version, repo, darwinPath, windowsPath, outPath, signSeed str
 		Version:     tag,
 		PublishedAt: time.Now().UTC().Truncate(time.Second),
 		Contracts: selfupdate.Contracts{
+			Crosvm:              selfupdate.CrosvmContract,
 			GuestAgentVersion:   guestagent.Version,
 			WindowsContract:     guestagent.WindowsContract,
 			VZLinuxRecipe:       recipe.Name,

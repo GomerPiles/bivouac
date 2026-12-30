@@ -29,7 +29,7 @@ const updateHelp = `usage: bivouac update <command> [flags]
 Flags for check/apply:
   --version vX.Y.Z    target a specific release tag instead of latest
 Flags for apply:
-  --allow-breaking    allow upgrades that change guest-agent, recipe, or Windows HCS contracts
+  --allow-breaking    allow upgrades that change guest, recipe, HCS or external Crosvm contracts
   --force             reinstall even if the target version matches the installed version
   --no-restart        do not restart the daemon after applying
 Flags for rollback:
@@ -160,8 +160,11 @@ func (e env) buildHostEnv(installDir string) (selfupdate.HostEnv, error) {
 			case "hcs":
 				host.HasHCS = true
 			case "crosvm":
-				if p.Crosvm != nil && usesBundledCrosvmHelper(p.Crosvm.Helper, installDir) {
-					host.CrosvmUsesBundledHelper = true
+				if v := p.Crosvm; v != nil {
+					host.ManagedCrosvm = host.ManagedCrosvm || v.ManagedRuntime
+					host.ExternalCrosvm = host.ExternalCrosvm || !v.ManagedRuntime
+					host.ManagedHelper = host.ManagedHelper || v.ManagedHelper
+					host.CrosvmUsesBundledHelper = host.CrosvmUsesBundledHelper || usesBundledCrosvmHelper(v.Helper, installDir)
 				}
 			}
 		}
@@ -211,6 +214,9 @@ func (e env) updateStatus(out io.Writer) error {
 	}
 	_, _ = fmt.Fprintf(out, "version:          %s (%s/%s)\n", version(), runtime.GOOS, runtime.GOARCH)
 	_, _ = fmt.Fprintf(out, "contracts:        guest_agent=%d windows_contract=%d\n", guestagent.Version, guestagent.WindowsContract)
+	if runtime.GOOS == "windows" {
+		_, _ = fmt.Fprintf(out, "Crosvm contract:  %d\n", selfupdate.CrosvmContract)
+	}
 	if st.CheckedAt.IsZero() {
 		_, _ = fmt.Fprintln(out, "last check:       never (run `bivouac update check`)")
 	} else {
@@ -349,6 +355,9 @@ func (e env) runUpdateApply(ctx context.Context, src selfupdate.Source, installD
 
 	files := bundleInstallFiles(host.Platform)
 	store := e.selfUpdateStore()
+	if err := e.prepareReleaseRuntime(ctx, host, asset, staged.Dir, installDir, &store); err != nil {
+		return fmt.Errorf("prepare Windows runtime: %w", err)
+	}
 	// Breaking contract cutovers leave the daemon stopped (ModeOff) so
 	// admissions stay paused until vmhost/images are updated and `bivouac on` runs.
 	restartAfter := !noRestart && compat.Compatible
@@ -359,7 +368,11 @@ func (e env) runUpdateApply(ctx context.Context, src selfupdate.Source, installD
 			return readErr == nil && tx == nil, errors.Join(err, readErr)
 		}
 		installedBin := filepath.Join(installDir, files[0])
-		if err := checkBinaryRuns(ctx, installedBin, manifest.Version); err != nil {
+		err = checkBinaryRuns(ctx, installedBin, manifest.Version)
+		if err == nil {
+			err = e.checkInstalledTools(ctx, host, installDir, asset)
+		}
+		if err != nil {
 			_, _ = fmt.Fprintf(out, "New binary failed verification (%v); rolling back to %s...\n", err, backup.Version)
 			if _, rbErr := store.Rollback(); rbErr != nil {
 				return false, fmt.Errorf("installed binary failed (%w) and rollback failed (%w)", err, rbErr)
@@ -390,6 +403,9 @@ func (e env) updateRollback(ctx context.Context, noRestart bool, out io.Writer) 
 	if err != nil {
 		return err
 	}
+	if err := e.verifyRollbackRuntime(ctx, backup); err != nil {
+		return fmt.Errorf("cannot verify previous runtime: %w", err)
+	}
 	return e.withStoppedDaemon(ctx, !noRestart, e.updateLaunch(backup.InstallDir), func() (bool, error) {
 		rec, err := store.Rollback()
 		if err != nil {
@@ -402,7 +418,7 @@ func (e env) updateRollback(ctx context.Context, noRestart bool, out io.Writer) 
 
 func bundleInstallFiles(platform string) []string {
 	if platform == "windows/amd64" {
-		return []string{"bivouac.exe", "bivouac-vmhost.exe", "bivouac-linux-amd64"}
+		return []string{"bivouac.exe", "bivouac-vmhost.exe", "bivouac-linux-amd64", "THIRD-PARTY-NOTICES.txt"}
 	}
 	return []string{"bivouac", "bivouac-linux-arm64"}
 }
