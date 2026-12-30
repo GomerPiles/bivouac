@@ -16,8 +16,6 @@ import (
 	"github.com/GomerPiles/bivouac/internal/setup"
 )
 
-// parseWizard parses Windows x64 setup flags.
-
 func parseWizard(args []string, in io.Reader, out io.Writer) (wizard, error) {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -26,7 +24,7 @@ func parseWizard(args []string, in io.Reader, out io.Writer) (wizard, error) {
 		_, _ = fmt.Fprint(out, `bivouac setup [options]
 
 Press Enter for the value in brackets. Supply flags to skip individual questions.
-For a runtime-inclusive download and trusted jobs, save locally with
+For trusted jobs with a runtime-inclusive download or pool kit, save locally with
 
   bivouac setup --non-interactive --pool pool.toml --trust-sandbox --download-runner --linux ubuntu --app-key-file FILE --save
 
@@ -43,6 +41,7 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 	fs.Bool("check-linux", false, "prepare and test Linux without pool credentials or enrollment")
 	fs.Bool("prepare-linux", false, "with --pack-linux, prepare a copy of the configured credential-free generic disk while CI is off")
 	fs.String("pack-linux", "", "create a private Linux ZIP from a configured host and print its SHA-256")
+	fs.String("export-kit", "", "export pool.toml and the configured Linux runtime to a new private directory")
 	fs.String("export-pool", "", "export shared settings to a new file. Combine with --pack-linux to pin its ZIP")
 	fs.String("export-linux", "", "write a portable manifest in a prepared Linux directory")
 	fs.Bool("non-interactive", false, "never prompt or elevate. Prepare Windows features and services first")
@@ -90,7 +89,7 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 		if strings.TrimSpace(value) == "" {
 			return wizard{}, fmt.Errorf("--%s needs a value", name)
 		}
-		if packing && !slices.Contains([]string{"pack-linux", "prepare-linux", "export-pool"}, name) || !packing && (name == "export-pool" || name == "export-linux") && len(w.flags) > 1 {
+		if packing && !slices.Contains([]string{"pack-linux", "prepare-linux", "export-pool"}, name) || !packing && (name == "export-pool" || name == "export-linux" || name == "export-kit") && len(w.flags) > 1 {
 			return wizard{}, errUsage
 		}
 		if w.on("check-sandbox") && !slices.Contains([]string{"check-sandbox", "download-runner", "non-interactive", "sandbox-window"}, name) {
@@ -140,6 +139,21 @@ to run unattended after sign-in. Use file paths only. Never paste key material.
 
 func (w wizard) guests(saved *config.Config) (setup.WindowsGuests, error) {
 	var g setup.WindowsGuests
+	// A read-only preview also works on manually named providers.
+	if w.on("plan") && saved != nil {
+		providers := map[string]config.Provider{}
+		for _, p := range saved.Providers {
+			name := "windows"
+			if p.Crosvm != nil {
+				name = "linux"
+			}
+			if _, ok := providers[name]; ok {
+				return g, errors.New("setup supports one provider per OS. Use bivouac doctor to inspect this home")
+			}
+			providers[name] = p
+		}
+		saved = &config.Config{Providers: providers}
+	}
 	choice := w.flags["runners"]
 	switch {
 	case w.on("check-linux"):

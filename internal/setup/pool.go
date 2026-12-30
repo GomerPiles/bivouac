@@ -12,8 +12,8 @@ import (
 	"github.com/GomerPiles/bivouac/internal/config"
 )
 
-// Pool contains shared routing settings and an optional Windows Linux-ZIP
-// digest. One pool file can enroll Windows hosts, macOS hosts, or both into
+// Pool contains shared routing settings and an optional Linux asset digest.
+// One pool file can enroll Windows hosts, macOS hosts, or both into
 // the same GitHub organization or repository. Each listener still gets its own
 // host-unique scale set name and session.
 type Pool struct {
@@ -26,6 +26,7 @@ type Pool struct {
 	MacOSLabels       []string `toml:"macos_labels,omitempty"`
 	LinuxARM64Labels  []string `toml:"linux_arm64_labels,omitempty"`
 	LinuxSHA256       string   `toml:"linux_sha256,omitempty"`
+	RuntimeSHA256     string   `toml:"runtime_sha256,omitempty"`
 }
 
 func DefaultWindowsLabels() []string    { return []string{"self-hosted", "Windows", "X64"} }
@@ -84,6 +85,9 @@ func (p Pool) Validate() error { return p.validate() }
 func (p Pool) validate(names ...string) error {
 	if p.LinuxSHA256 != "" && (len(p.LinuxSHA256) != 64 || strings.Trim(p.LinuxSHA256, "0123456789abcdefABCDEF") != "") {
 		return errors.New("invalid Linux ZIP SHA-256 in pool file")
+	}
+	if p.RuntimeSHA256 != "" && (p.LinuxSHA256 != "" || len(p.LinuxLabels) == 0 || len(p.RuntimeSHA256) != 64 || strings.Trim(p.RuntimeSHA256, "0123456789abcdefABCDEF") != "") {
+		return errors.New("runtime_sha256 needs a SHA-256, Linux x64 labels and no Linux ZIP digest")
 	}
 	// Imported profiles must never redirect App authentication to another host.
 	if ok, _ := regexp.MatchString(`^https://github\.com/[a-zA-Z0-9-]+(/[a-zA-Z0-9_.-]*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)?/?$`, p.URL); !ok {

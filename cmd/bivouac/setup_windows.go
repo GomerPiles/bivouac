@@ -30,6 +30,7 @@ const setupHelp = `  setup [--pool FILE] configure a Windows x64 host
   setup --check-sandbox  test an offline Windows guest without joining a pool
   setup --check-linux    prepare and test Linux without joining a pool
   setup --pack-linux ZIP export a private Linux bundle from a configured host
+  setup --export-kit DIR  share pool settings and Linux tools for fresh Ubuntu guests
   setup --export-pool FILE  save shared pool settings without credentials
   setup --export-linux DIR  hash prepared Linux assets for transfer
 `
@@ -46,8 +47,8 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		return err
 	}
 	export, assets, poolPath := w.flags["export-pool"], w.flags["export-linux"], w.flags["pool"]
-	pack := w.flags["pack-linux"]
-	if export != "" || assets != "" || pack != "" {
+	pack, kit := w.flags["pack-linux"], w.flags["export-kit"]
+	if export != "" || assets != "" || pack != "" || kit != "" {
 		layout, err := paths.Resolve()
 		if err != nil {
 			return err
@@ -58,6 +59,13 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		c, err := config.Load(layout.Config)
 		if err != nil {
 			return errors.New("cannot load the source config. Check BIVOUAC_HOME and run bivouac config validate")
+		}
+		if kit != "" {
+			if err := setup.ExportKit(ctx, c, kit); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(out, "Created pool.toml and bivouac-runtime. Transfer this folder privately alongside the Windows ZIP. Supply the App PEM separately. On each new PC run bivouac setup --plan --pool PATH and then repeat without --plan.")
+			return err
 		}
 		var pool setup.Pool
 		if export != "" {
@@ -114,7 +122,10 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 	}
 	var saved *config.Config
 	if w.on("plan") {
-		saved, _ = config.Load(layout.Config)
+		saved, err = config.Load(layout.Config)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return errors.New("cannot read existing configuration. Run bivouac config validate")
+		}
 	} else {
 		if windows.GetCurrentProcessToken().IsElevated() {
 			return errors.New("run setup from a normal terminal. It requests administrator approval only for system changes")
@@ -127,6 +138,11 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 			if err = freshHome(layout); err != nil {
 				return err
 			}
+		}
+	}
+	if saved != nil && requested != nil {
+		if err := comparePool(ctx, out, saved, pool); err != nil {
+			return err
 		}
 	}
 	guests, err := w.guests(saved)
@@ -144,7 +160,7 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		}
 	}
 	if saved == nil && poolPath != "" {
-		if err := w.usePool(guests, poolPath, pool); err != nil {
+		if err := w.usePool(ctx, guests, poolPath, pool); err != nil {
 			return err
 		}
 	}
@@ -194,6 +210,12 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		}
 		return w.probeSandbox(ctx, layout, win, size.MemoryGB)
 	}
+	if w.on("plan") {
+		_, _ = fmt.Fprintln(out, "Bivouac       ", version())
+		if saved != nil {
+			_, _ = fmt.Fprintf(out, "Saved settings %d job slot(s), auto-pause %t. Sizing below shows setup defaults.\n", saved.Budget.MaxInstances, saved.Presence.Enabled)
+		}
+	}
 	sizeErr := previewSetup(host, out, guests)
 	inspect := func() []setup.Check { return guestPreflight(ctx, guests) }
 	checks := inspect()
@@ -207,9 +229,16 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 	if w.on("plan") {
 		if guests.Linux {
 			reportLinuxMemory(out)
-			if bundledCrosvmSHA256 == "" {
-				_, _ = fmt.Fprintln(out, "Stock Ubuntu   This build omits Crosvm and qemu-img. Use a runtime-inclusive package, trusted --linux-runtime with --runtime-sha256, or a prepared Linux bundle.")
-			} else {
+			switch {
+			case saved != nil:
+				_, _ = fmt.Fprintln(out, "Linux setup    Uses the saved guest configuration.")
+			case w.flags["linux-runtime"] != "":
+				_, _ = fmt.Fprintln(out, "Stock Ubuntu   Uses the verified pool runtime and creates a local SSH key.")
+			case linuxZIP(w.flags["linux"]):
+				_, _ = fmt.Fprintln(out, "Linux setup    Bring the matching guest SSH key for the prepared ZIP.")
+			case bundledCrosvmSHA256 == "":
+				_, _ = fmt.Fprintln(out, "Stock Ubuntu   This build omits Crosvm and qemu-img. Use setup --export-kit DIR on a configured host and pass its pool.toml with --pool, or supply a verified runtime or prepared Linux bundle.")
+			default:
 				_, _ = fmt.Fprintln(out, "Stock Ubuntu   Includes Crosvm and qemu-img. Setup verifies the tools before preparing the image.")
 			}
 		}
@@ -250,7 +279,7 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 			if err := describePool(out, pool); err != nil {
 				return err
 			}
-			if err := w.usePool(guests, choice, pool); err != nil {
+			if err := w.usePool(ctx, guests, choice, pool); err != nil {
 				return err
 			}
 		}
@@ -341,13 +370,49 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 	return w.verifyAndEnroll(ctx, layout, c)
 }
 
-func (w *wizard) usePool(guests setup.WindowsGuests, path string, pool setup.Pool) error {
+func comparePool(ctx context.Context, out io.Writer, c *config.Config, pool setup.Pool) error {
+	current, err := setup.PoolFromConfig(c)
+	if err != nil {
+		return err
+	}
+	if !resumePoolMatches(current, pool) {
+		return errors.New("saved GitHub settings or routing labels differ from the supplied pool. Check the pool file and BIVOUAC_HOME")
+	}
+	_, _ = fmt.Fprintln(out, "Pool           Saved GitHub settings and labels match for the configured runners.")
+	if pool.RuntimeSHA256 != "" && len(current.LinuxLabels) > 0 {
+		if err := setup.CheckPoolRuntime(ctx, c, pool.RuntimeSHA256); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintln(out, "Linux runtime  Installed tools match the trusted pool file.")
+	}
+	return nil
+}
+
+func (w *wizard) usePool(ctx context.Context, guests setup.WindowsGuests, path string, pool setup.Pool) error {
 	if guests.Windows != "" && len(pool.WindowsLabels) == 0 {
 		return errors.New("pool has no windows_labels. Choose --runners linux or use a pool with Windows labels")
 	}
 	if guests.Linux {
 		if len(pool.LinuxLabels) == 0 {
 			return errors.New("pool has no linux_labels. Choose --runners windows or use a pool with Linux x64 labels")
+		}
+		if pool.RuntimeSHA256 != "" && w.flags["linux-source"] == "" && (w.flags["linux"] == "" || strings.EqualFold(w.flags["linux"], "ubuntu")) {
+			if pin := w.flags["runtime-sha256"]; pin != "" && !strings.EqualFold(pin, pool.RuntimeSHA256) {
+				return errors.New("--runtime-sha256 differs from the trusted pool file")
+			}
+			runtime := w.flags["linux-runtime"]
+			if runtime == "" {
+				runtime = filepath.Join(filepath.Dir(path), setup.RuntimeFolder)
+			}
+			runtime, err := filepath.Abs(runtime)
+			if err != nil {
+				return errors.New("cannot resolve pool runtime directory")
+			}
+			if err = setup.VerifyRuntime(ctx, runtime, pool.RuntimeSHA256); err != nil {
+				return err
+			}
+			w.flags["linux-runtime"], w.flags["runtime-sha256"] = runtime, pool.RuntimeSHA256
+			_, _ = fmt.Fprintln(w.out, "Verified Crosvm, gfxstream, qemu-img and adjacent DLLs against the trusted pool file.")
 		}
 		return w.poolLinux(path, pool)
 	}

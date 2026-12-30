@@ -774,8 +774,9 @@ Sandbox needs no Windows image or VM host service. **Only accept trusted
 jobs.** Sandbox permits access to the host and LAN. Exclude untrusted pull
 requests before enrollment. Sandbox disables shared caching for both guests.
 
-1. Obtain a trusted `pool.toml`. A configured Windows pool member can create
-   it with `bivouac setup --export-pool pool.toml` in its home environment.
+1. Obtain a trusted `pool.toml` from a [pool kit](#reuse-a-windows-pool-kit)
+   or run `bivouac setup --export-pool pool.toml` on a configured member
+   for routing alone.
    Transfer it privately. It shares GitHub App identifiers, runner group and
    routing labels. Each host gets unique set names, so workflows must target
    shared labels. Each host contacts GitHub independently. Supply the App
@@ -800,8 +801,8 @@ requests before enrollment. Sandbox disables shared caching for both guests.
    download. An offline guest checks desktop access, hardware D3D12,
    encrypted delivery and listener startup.
 5. Choose [auto-pause](#auto-pause-while-using-the-host) on a shared PC or
-   leave it off on a dedicated runner. Supply the App PEM path to save locally. Job trust, saving, enrollment,
-   login startup and accepting jobs each default to no. Rerun setup with
+   leave it off on a dedicated runner. Supply the App PEM path to save locally.
+   Job trust, saving, enrollment, login startup and accepting jobs each default to no. Rerun setup with
    CI off and the manager stopped to resume an unchanged saved configuration.
 
 Use `setup --check-sandbox` with an empty Sandbox slot to test Windows
@@ -814,6 +815,37 @@ window during startup or shutdown. To change the setting later, edit
 `window` under `[providers.windows.winsandbox]` in `config.toml` and run
 `bivouac restart`. Try a mode once with
 `bivouac setup --check-sandbox --sandbox-window visible`.
+
+### Reuse a Windows pool kit
+
+On a trusted scale set host with Crosvm, use the new CLI in the configured
+home environment. Choose a new private destination. The manager can stay up.
+
+```powershell
+.\bivouac.exe setup --export-kit .\kit
+```
+
+This exports `pool.toml` and `bivouac-runtime` with Crosvm, gfxstream,
+qemu-img and **all adjacent DLLs**. Check the source tool folders first.
+Only share tools you trust and may copy. The profile pins their combined
+SHA-256. Transfer the whole folder privately beside the extracted CLI.
+Keep the App PEM separate. Each PC builds its own Ubuntu image and SSH key.
+
+On each new PC, use normal PowerShell in the extracted folder. No host
+developer tools are needed. Add `--windows hcs` to both commands for HCS.
+
+```powershell
+.\bivouac.exe setup --plan --pool .\kit\pool.toml
+.\bivouac.exe setup --pool .\kit\pool.toml
+```
+
+For routine checks, repeat the first command with the same profile. On
+configured PCs it compares local App settings, group, selected labels and
+installed Linux tools with the profile without contacting GitHub or
+stopping jobs. Only the profile is needed after installation.
+Use `status` for jobs, `runner status` for Actions runners and `update status`
+for the host CLI. [Update](#run-with-optional-login-startup) one PC at a
+time and check `doctor` before moving to the next.
 
 ### Linux setup inputs
 
@@ -880,7 +912,7 @@ installation under the same account running setup.
 
 Use a normal signed-in session on a prepared host. `--non-interactive`
 never reads stdin or requests elevation. Use interactive setup for missing
-Windows features or VM host installation. With a runtime-inclusive ZIP,
+Windows features or VM host installation. With a pool kit or runtime-inclusive ZIP,
 this saves a trusted Sandbox configuration locally.
 
 ```powershell

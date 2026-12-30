@@ -38,9 +38,9 @@ and run `.\bivouac.exe setup --plan` in a normal PowerShell window.
 `--runners linux` or `--runners both` (default). Windows-only needs no Linux
 tools. The default Sandbox can reach the host and LAN.
 Use it only for trusted jobs. Prefer `setup --windows hcs` for dedicated CI.
-For a fresh Ubuntu guest, build the ZIP with `--runtime-dir DIR` containing
-[the Windows tools](tools/crosvm/README.md). A plain build omits those
-tools and accepts a separately verified runtime or prepared Linux inputs.
+For fresh Ubuntu guests, [export a private kit](docs/operations.md#reuse-a-windows-pool-kit)
+from a trusted pool member or build the ZIP with `--runtime-dir DIR` containing
+[the Windows tools](tools/crosvm/README.md). The plain ZIP omits those tools.
 Run `.\bivouac.exe setup` for guided choices or see
 [unattended Windows setup](docs/operations.md#unattended-windows-setup).
 

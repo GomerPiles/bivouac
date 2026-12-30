@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/GomerPiles/bivouac/internal/config"
@@ -85,7 +87,7 @@ func copyRuntime(ctx context.Context, src, dst string, packaging bool) (string, 
 			return "", zero, errors.Join(ctx.Err(), errors.New("supply a regular THIRD-PARTY-NOTICES.txt for the Windows runtime"))
 		}
 	}
-	digest := sha256.New()
+	pins := make(map[string]string)
 	remaining := int64(8 << 30)
 	var runtime config.Crosvm
 	for _, dir := range []string{"qemu", "runtime"} {
@@ -121,7 +123,7 @@ func copyRuntime(ctx context.Context, src, dst string, packaging bool) (string, 
 				return "", zero, err
 			}
 			remaining -= n
-			_, _ = fmt.Fprintf(digest, "%s\x00%s\n", rel, pin)
+			pins[rel] = pin
 			switch rel {
 			case "qemu/qemu-img.exe":
 				runtime.QemuImg = filepath.Join(base, dir, name)
@@ -135,7 +137,15 @@ func copyRuntime(ctx context.Context, src, dst string, packaging bool) (string, 
 	if runtime.Binary == "" || runtime.GfxstreamSHA256 == "" || runtime.QemuImg == "" {
 		return "", zero, errors.New("runtime requires runtime/crosvm.exe, runtime/gfxstream_backend.dll and qemu/qemu-img.exe")
 	}
-	return hex.EncodeToString(digest.Sum(nil)), runtime, ctx.Err()
+	return runtimeDigest(pins), runtime, ctx.Err()
+}
+
+func runtimeDigest(pins map[string]string) string {
+	digest := sha256.New()
+	for _, rel := range slices.Sorted(maps.Keys(pins)) {
+		_, _ = fmt.Fprintf(digest, "%s\x00%s\n", rel, pins[rel])
+	}
+	return hex.EncodeToString(digest.Sum(nil))
 }
 
 func copyTool(ctx context.Context, root *os.Root, name, dest string, limit int64) (string, int64, error) {

@@ -523,6 +523,10 @@ The kernel lock, rather than the PID file, owns daemon exclusivity. State
 replacement preserves the committed record on failure. See
 `internal/control/lock_windows.go` and `internal/state/replace_windows.go`.
 
+Windows setup selects Windows, Linux or both for one job slot. A trusted
+pool profile can pin Linux runtime files for fresh per-host Ubuntu builds.
+The kit excludes disks, credentials and controller state. See `internal/setup`.
+
 Install under the credential owner’s account. Credential Manager stores
 same-user generic items `bivouac/<item>` without a subprocess or plaintext
 file, with a 2,560-byte limit. See `internal/secret/credential_windows.go`.

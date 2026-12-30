@@ -261,11 +261,21 @@ To test Windows alone before joining a pool, run
 
 The host offers to download the runner. The test guest stays offline.
 
-To join an existing pool, obtain a trusted pool.toml. A pool member can
-create it with bivouac setup --export-pool pool.toml. Transfer the App
-PEM separately. On the new PC run
+For fresh Ubuntu guests, run this CLI on a trusted scale set member with
+Crosvm in its configured home environment
 
-    .\bivouac.exe setup
+    .\bivouac.exe setup --export-kit .\kit
+
+This copies pool.toml, Crosvm, qemu-img and all adjacent DLLs. Only share
+trusted tools you may copy. Transfer the kit folder privately beside the
+new PC's extracted CLI. Supply the App PEM separately. On the new PC run
+
+    .\bivouac.exe setup --plan --pool .\kit\pool.toml
+    .\bivouac.exe setup --pool .\kit\pool.toml
+
+Repeat the preview later to compare installed tools and routing settings.
+For routing alone, use setup --export-pool pool.toml on a pool member.
+For a new pool, run .\bivouac.exe setup.
 
 Enter accepts the choice in brackets. Review Windows changes and restart
 if prompted, then repeat setup. Check AMD SVM Mode or Intel VT-x in UEFI
