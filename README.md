@@ -21,6 +21,24 @@ CLI: `bivouac` (alias `biv`).
 - [Automatic Actions runner updates](docs/operations.md#actions-runner-updates) and `runner status`, `update`, `pin`, `unpin`, `rollback`
 - `doctor`, `config validate`, `secret set`, `image build` / `inspect` / `cleanup`, `vz import` / `list` / `cleanup`
 
+## Windows x64 setup
+
+Extract `bivouac-windows-amd64.zip` from [Releases](https://github.com/GomerPiles/bivouac/releases)
+to a private folder such as `%LOCALAPPDATA%\bivouac-bin`. Keep the folder
+contents together. The ZIP includes the Linux VM tools. No developer tools
+or separate source download are needed. In a normal PowerShell window run
+
+```powershell
+.\bivouac.exe setup --plan
+.\bivouac.exe setup
+```
+
+[Windows setup](docs/operations.md#windows-host) offers `--runners windows`,
+`--runners linux` or `--runners both` (default). To join an existing pool,
+add `--pool .\pool.toml` to both commands and supply the App key separately.
+Only accept trusted jobs. The default Windows Sandbox can reach the host
+and LAN. For dedicated CI see [HCS setup](docs/operations.md#hcs-setup).
+
 ## Build
 
 For the signed Apple Silicon macOS bundle (host binary + pinned static
@@ -30,18 +48,9 @@ private folder such as `~/.local/bivouac`, and run `./bivouac setup --plan`
 then `./bivouac setup`. One `pool.toml` (`bivouac setup --export-pool pool.toml`)
 can enroll both macOS and Windows hosts into the same GitHub runner pool.
 
-For the experimental Windows x64 ZIP and checksum, run
-`go run ./tools/windows/package` from the repository root. Extract the ZIP
-into a private folder such as `%LOCALAPPDATA%\bivouac-bin`
-and run `.\bivouac.exe setup --plan` in a normal PowerShell window.
-[Windows setup](docs/operations.md#windows-host) shares one slot between
-Windows and Linux. The default Sandbox can reach the host and LAN.
-Use it only for trusted jobs. Prefer `setup --windows hcs` for dedicated CI.
-For a fresh Ubuntu guest, build the ZIP with `--runtime-dir DIR` containing
-[the Windows tools](tools/crosvm/README.md). A plain build omits those
-tools and accepts a separately verified runtime or prepared Linux inputs.
-Run `.\bivouac.exe setup` for guided choices or see
-[unattended Windows setup](docs/operations.md#unattended-windows-setup).
+For a Windows development ZIP without the Linux VM tools, run
+`go run ./tools/windows/package`. To build the complete Windows download,
+follow the [runtime build](tools/crosvm/README.md).
 
 ```bash
 go build -o bin/bivouac ./cmd/bivouac

@@ -523,6 +523,11 @@ The kernel lock, rather than the PID file, owns daemon exclusivity. State
 replacement preserves the committed record on failure. See
 `internal/control/lock_windows.go` and `internal/state/replace_windows.go`.
 
+Windows setup selects Windows, Linux or both for one job slot.
+The Windows release CLI pins the bundled VM host, Linux helper and Linux
+runtime tree. Setup verifies the runtime before importing it into a private
+directory named by digest. See `internal/setup`.
+
 Install under the credential owner’s account. Credential Manager stores
 same-user generic items `bivouac/<item>` without a subprocess or plaintext
 file, with a 2,560-byte limit. See `internal/secret/credential_windows.go`.

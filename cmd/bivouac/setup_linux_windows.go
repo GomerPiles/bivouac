@@ -53,7 +53,7 @@ func (w wizard) prepareExport(ctx context.Context, l paths.Layout, source config
 	if _, err := setup.Size(hostinfo.Get()); err != nil {
 		return source, err
 	}
-	checks := setup.Preflight()
+	checks := (setup.WindowsGuests{Linux: true}).Preflight()
 	if err := setup.ManualPrerequisite(checks); err != nil {
 		return source, err
 	}
@@ -216,7 +216,7 @@ func (w wizard) linuxImage(ctx context.Context, l paths.Layout) (config.Crosvm, 
 		_, _ = fmt.Fprintln(w.out, `Prepare Linux
   ubuntu  Download Ubuntu Server 24.04 LTS for general CI (recommended).
           Create a local SSH key and install Git, Docker and the GitHub runner.
-          Requires the Bivouac Crosvm tools and internet during preparation.
+          The release ZIP includes the VM tools. Preparation needs internet access.
   cloud   Use your own pinned Ubuntu 24.04 cloud image, kernel and initrd.
   build   Prepare an existing generic runner disk from native options.
   file    Enter a prepared ZIP, HTTPS URL, bivouac-linux.json or options path

@@ -63,3 +63,15 @@ func ImportRuntime(ctx context.Context, src, pin, parent string) (config.Crosvm,
 	c.QemuImg = filepath.Join(dst, "qemu", "qemu-img.exe")
 	return c, nil
 }
+
+// VerifyRuntime checks the entire distribution without creating a home or executing tools.
+func VerifyRuntime(ctx context.Context, src, pin string) error {
+	if err := checkLinuxParent(src); err != nil {
+		return err
+	}
+	got, _, err := copyRuntime(ctx, src, "", false)
+	if err != nil || !strings.EqualFold(got, pin) {
+		return errors.Join(ctx.Err(), errors.New("missing or changed Bivouac runtime. Extract a fresh copy of the Windows release or restore the complete trusted runtime directory"))
+	}
+	return nil
+}

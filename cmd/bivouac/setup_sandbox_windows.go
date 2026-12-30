@@ -39,8 +39,11 @@ func sandboxSelected(backend string, saved *config.Config) (bool, error) {
 	return current, nil
 }
 
-func sandboxPreflight(ctx context.Context) []setup.Check {
-	checks := setup.Preflight()
+func guestPreflight(ctx context.Context, guests setup.WindowsGuests) []setup.Check {
+	checks := guests.Preflight()
+	if guests.Windows != "sandbox" {
+		return checks
+	}
 	// Never execute the per-user app alias under an administrator token.
 	if windows.GetCurrentProcessToken().IsElevated() {
 		return append(checks, setup.Check{Name: "Sandbox", Blocked: true, Detail: "check wsb.exe from a normal terminal"})

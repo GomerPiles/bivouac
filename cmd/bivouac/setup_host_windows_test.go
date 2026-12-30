@@ -65,12 +65,12 @@ func TestElevationBoundary(t *testing.T) {
 	if unsafe.Sizeof(info) != 112 || unsafe.Offsetof(info.Process) != 104 {
 		t.Fatal("unexpected SHELLEXECUTEINFOW layout")
 	}
-	if !errors.Is(elevateSetup(t.Context(), "other"), errUsage) {
+	if !errors.Is(elevateSetup(t.Context(), "other", ""), errUsage) {
 		t.Fatal("unexpected child operation accepted")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if !errors.Is(elevateSetup(ctx, repairWindows), context.Canceled) {
+	if !errors.Is(elevateSetup(ctx, repairWindows, "hcs"), context.Canceled) {
 		t.Fatal("ignored cancellation")
 	}
 	if !windows.GetCurrentProcessToken().IsElevated() {

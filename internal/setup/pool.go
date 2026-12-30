@@ -167,7 +167,7 @@ func DecodePool(data []byte) (Pool, error) {
 }
 
 // Apply populates the routing fields of a new host configuration without
-// mutating c on error. Supports Windows (HCS/Sandbox + Crosvm) and macOS
+// mutating c on error. Supports Windows (HCS/Sandbox and/or Crosvm) and macOS
 // (VZ macOS and/or VZ Linux ARM64) provider topologies.
 func (p Pool) Apply(c *config.Config, id string) error {
 	if ok, _ := regexp.MatchString(`^[0-9a-f]{16}$`, id); !ok {
@@ -233,9 +233,6 @@ func (p Pool) Apply(c *config.Config, id string) error {
 	}
 	if (winSeen || crosvmSeen) && (macSeen || linuxARM64Seen) {
 		return errors.New("cannot mix Windows and macOS providers in one host configuration")
-	}
-	if (winSeen || crosvmSeen) && (!winSeen || !crosvmSeen) {
-		return errors.New("pool setup on Windows requires Windows (HCS or Sandbox) and Linux (Crosvm) providers")
 	}
 	if err := p.validate(names...); err != nil {
 		return err

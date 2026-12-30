@@ -43,6 +43,67 @@ func TestWizardBackend(t *testing.T) {
 	}
 }
 
+func TestSelectedWindowsGuests(t *testing.T) {
+	for _, tc := range []struct {
+		choice string
+		want   setup.WindowsGuests
+		args   []string
+	}{
+		{"windows", setup.WindowsGuests{Windows: "sandbox"}, []string{"--trust-sandbox"}},
+		{"linux", setup.WindowsGuests{Linux: true}, []string{"--linux=image.zip", "--linux-sha256=digest", "--ssh-key=key"}},
+		{"both", setup.WindowsGuests{Windows: "hcs", Linux: true}, []string{"--windows=hcs", "--linux=image.zip", "--linux-sha256=digest", "--ssh-key=key"}},
+	} {
+		args := []string{"--non-interactive", "--pool=pool.toml", "--app-key-file=app.pem", "--save", "--runners=" + strings.ToUpper(tc.choice)}
+		w, err := parseWizard(append(args, tc.args...), noSetupInput{}, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := w.guests(nil)
+		if err != nil || g != tc.want {
+			t.Fatal(g, err)
+		}
+		if err = w.validate(g, false); err != nil {
+			t.Fatal(err)
+		}
+		saved := &config.Config{Providers: map[string]config.Provider{}}
+		if g.Linux {
+			saved.Providers["linux"] = config.Provider{Crosvm: &config.Crosvm{}}
+		}
+		switch g.Windows {
+		case "sandbox":
+			saved.Providers["windows"] = config.Provider{WinSandbox: &config.WinSandbox{}}
+		case "hcs":
+			saved.Providers["windows"] = config.Provider{HCS: &config.HCS{}}
+		}
+		resume := wizard{flags: map[string]string{}}
+		if got, err := resume.guests(saved); err != nil || got != g {
+			t.Fatal(got, err)
+		}
+		if tc.choice != "both" {
+			resume.flags["runners"] = "both"
+			if _, err := resume.guests(saved); err == nil {
+				t.Fatal("changed saved setup")
+			}
+		}
+	}
+	for _, args := range [][]string{{"--runners=linux", "--windows=hcs"}, {"--runners=windows", "--linux=ubuntu"}, {"--runners=other"}} {
+		w, err := parseWizard(args, noSetupInput{}, io.Discard)
+		if err == nil {
+			_, err = w.guests(nil)
+		}
+		if err == nil {
+			t.Fatal(args)
+		}
+	}
+	w, err := parseWizard(nil, strings.NewReader("bad\nLinux\n"), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, err := w.guests(nil); err != nil || !g.Linux || g.Windows != "" {
+		t.Fatal(g, err)
+	}
+}
+
 func TestWizardDefaults(t *testing.T) {
 	for _, tc := range []struct {
 		args  []string
@@ -118,7 +179,7 @@ func TestUnattendedWizard(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = w.validate(true, false); err != nil {
+		if err = w.validate(setup.WindowsGuests{Windows: "sandbox", Linux: true}, false); err != nil {
 			t.Fatal(err)
 		}
 		if err = w.trustSandbox(); err != nil {
@@ -155,14 +216,14 @@ func TestWizardFlagConflicts(t *testing.T) {
 	} {
 		w, err := parseWizard(args, noSetupInput{}, io.Discard)
 		if err == nil {
-			err = w.validate(true, false)
+			err = w.validate(setup.WindowsGuests{Windows: "sandbox", Linux: true}, false)
 		}
 		if err == nil {
 			t.Errorf("accepted %v", args)
 		}
 	}
 	w, err := parseWizard([]string{"--non-interactive", "--trust-sandbox", "--enroll"}, noSetupInput{}, io.Discard)
-	if err != nil || w.validate(true, true) != nil || w.validate(false, true) == nil {
+	if err != nil || w.validate(setup.WindowsGuests{Windows: "sandbox", Linux: true}, true) != nil || w.validate(setup.WindowsGuests{Windows: "hcs", Linux: true}, true) == nil {
 		t.Fatal("invalid resume handling", err)
 	}
 	w, err = parseWizard([]string{"--non-interactive", "--windows=hcs"}, noSetupInput{}, io.Discard)
@@ -183,5 +244,35 @@ func TestWizardHelp(t *testing.T) {
 		if !strings.Contains(out.String(), s) {
 			t.Errorf("missing %s", s)
 		}
+	}
+}
+
+func TestCheckRuntimeIsStandalone(t *testing.T) {
+	w, err := parseWizard([]string{"--check-runtime"}, noSetupInput{}, io.Discard)
+	if err != nil || !w.on("check-runtime") {
+		t.Fatal(err)
+	}
+	if _, err := parseWizard([]string{"--check-runtime", "--save"}, noSetupInput{}, io.Discard); err == nil {
+		t.Fatal("accepted mixed runtime check")
+	}
+}
+
+func TestComparePoolSelectedLabels(t *testing.T) {
+	p := setup.Pool{URL: "https://github.com/example", AppClientID: "123", AppInstallationID: 42, RunnerGroup: "Default", WindowsLabels: []string{"Windows"}, LinuxLabels: []string{"Linux"}}
+	c := &config.Config{Providers: map[string]config.Provider{"windows": {Type: "winsandbox"}}}
+	if err := p.Apply(c, "0123456789abcdef"); err != nil {
+		t.Fatal(err)
+	}
+	preview := wizard{flags: map[string]string{"plan": "true"}}
+	custom := &config.Config{Providers: map[string]config.Provider{"custom": {Crosvm: &config.Crosvm{}}}}
+	if got, err := preview.guests(custom); err != nil || !got.Linux || got.Windows != "" {
+		t.Fatal(got, err)
+	}
+	if err := comparePool(io.Discard, c, p); err != nil {
+		t.Fatal(err)
+	}
+	p.WindowsLabels = []string{"different"}
+	if err := comparePool(io.Discard, c, p); err == nil {
+		t.Fatal("missed label drift")
 	}
 }

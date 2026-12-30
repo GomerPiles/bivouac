@@ -298,11 +298,11 @@ func openLinuxZip(file string) (*os.File, error) {
 
 func checkLinuxParent(parent string) error {
 	if !filepath.IsAbs(parent) || len(filepath.VolumeName(parent)) != 2 || filepath.Clean(parent) != parent || strings.ContainsAny(parent, ",\r\n") {
-		return errors.New("expected a dedicated local Linux ZIP destination")
+		return errors.New("choose an absolute path on a local drive without commas or line breaks")
 	}
 	for p := parent; p != filepath.Dir(p); p = filepath.Dir(p) {
 		if info, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) && (err != nil || !info.IsDir() || reparse(info)) {
-			return errors.New("choose a plain local directory for the Linux ZIP")
+			return errors.New("choose a plain local directory without junctions or links")
 		}
 	}
 	return nil

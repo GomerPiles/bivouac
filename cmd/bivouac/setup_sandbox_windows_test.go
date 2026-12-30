@@ -17,6 +17,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/config"
 	"github.com/GomerPiles/bivouac/internal/control"
 	"github.com/GomerPiles/bivouac/internal/paths"
+	"github.com/GomerPiles/bivouac/internal/setup"
 )
 
 func TestSandboxCheckReservesSharedSlot(t *testing.T) {
@@ -87,7 +88,7 @@ func TestSandboxWindow(t *testing.T) {
 		t.Fatal("accepted invalid window mode")
 	}
 	w, err := parseWizard([]string{"--sandbox-window=visible"}, noSetupInput{}, io.Discard)
-	if err != nil || w.validate(false, false) == nil || w.validate(true, true) == nil {
+	if err != nil || w.validate(setup.WindowsGuests{Windows: "hcs", Linux: true}, false) == nil || w.validate(setup.WindowsGuests{Windows: "sandbox", Linux: true}, true) == nil {
 		t.Fatal("expected a first-install Sandbox option", err)
 	}
 }

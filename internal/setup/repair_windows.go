@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,15 +21,11 @@ func SandboxCheck(available bool) Check {
 }
 
 // Repair recomputes the plan in the elevated process. Never accept commands or paths from the caller.
-func Repair(ctx context.Context, sandbox bool) (bool, error) {
+func (g WindowsGuests) Repair(ctx context.Context, sandbox bool) (bool, error) {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return false, errors.New("administrator privileges required to repair Windows prerequisites")
 	}
-	inspect := HCSPreflight
-	if sandbox {
-		inspect = Preflight
-	}
-	return repair(ctx, inspect, systemCommand, sandbox)
+	return repair(ctx, g.Preflight, systemCommand, sandbox)
 }
 
 type commandRunner func(ctx context.Context, exe string, args ...string) (int, error)
@@ -43,7 +40,16 @@ func repair(ctx context.Context, inspect func() []Check, run commandRunner, sand
 	if sandbox {
 		checks = append(checks, SandboxCheck(false))
 	}
-	for _, step := range Repairs(checks) {
+	steps := Repairs(checks)
+	features := []string{"/Online", "/Quiet", "/NoRestart", "/Enable-Feature", "/All"}
+	for _, feature := range []struct{ step, name string }{
+		{enableWHP, "HypervisorPlatform"}, {enableHyperV, "Microsoft-Hyper-V"}, {enableSandbox, "Containers-DisposableClientVM"},
+	} {
+		if slices.Contains(steps, feature.step) {
+			features = append(features, "/FeatureName:"+feature.name)
+		}
+	}
+	for _, step := range steps {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
@@ -52,18 +58,12 @@ func repair(ctx context.Context, inspect func() []Check, run commandRunner, sand
 		switch step {
 		case installOpenSSH:
 			code, err = run(ctx, "dism.exe", "/Online", "/Quiet", "/NoRestart", "/Add-Capability", "/CapabilityName:OpenSSH.Client~~~~0.0.1.0")
-		case enableVirtualization:
-			args := []string{"/Online", "/Quiet", "/NoRestart", "/Enable-Feature", "/All", "/FeatureName:Microsoft-Hyper-V", "/FeatureName:HypervisorPlatform"}
-			if sandbox {
-				args = append(args, "/FeatureName:Containers-DisposableClientVM")
-				sandbox = false
-			}
-			code, err = run(ctx, "dism.exe", args...)
-		case enableSandbox:
-			if !sandbox {
+		case enableWHP, enableHyperV, enableSandbox:
+			if features == nil {
 				continue
 			}
-			code, err = run(ctx, "dism.exe", "/Online", "/Quiet", "/NoRestart", "/Enable-Feature", "/All", "/FeatureName:Containers-DisposableClientVM")
+			code, err = run(ctx, "dism.exe", features...)
+			features = nil
 		case "Start hns", "Start vmcompute", "Start vmms":
 			name := strings.TrimPrefix(step, "Start ")
 			code, err = run(ctx, "sc.exe", "start", name)

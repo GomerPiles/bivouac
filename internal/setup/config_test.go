@@ -28,11 +28,11 @@ func TestSetupConfig(t *testing.T) {
 		Helper: `D:\Tools\helper`, SSHKey: `D:\Tools\identity`,
 	}
 	const id = "0123456789abcdef"
-	data, err := size.Config(p, id, config.Provider{HCS: &h}, l)
+	data, err := size.Config(p, id, WindowsOptions{Windows: config.Provider{HCS: &h}, Linux: &l})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again, err := size.Config(p, id, config.Provider{HCS: &h}, l); err != nil || !bytes.Equal(again, data) {
+	if again, err := size.Config(p, id, WindowsOptions{Windows: config.Provider{HCS: &h}, Linux: &l}); err != nil || !bytes.Equal(again, data) {
 		t.Fatal("config changed on rerun")
 	}
 	c, err := config.Parse(data)
@@ -55,12 +55,12 @@ func TestSetupConfig(t *testing.T) {
 		t.Fatal("pool routing changed")
 	}
 	sandbox := config.Provider{WinSandbox: &config.WinSandbox{RunnerArchive: `D:\Inputs\runner.zip`, RunnerSHA256: hash}}
-	if _, err := size.Config(p, id, sandbox, l); err == nil {
+	if _, err := size.Config(p, id, WindowsOptions{Windows: sandbox, Linux: &l}); err == nil {
 		t.Fatal("saved Sandbox without consent")
 	}
 	sandbox.WinSandbox.Trusted = true
 	sandbox.WinSandbox.Window = "hidden"
-	data, err = size.Config(p, id, sandbox, l)
+	data, err = size.Config(p, id, WindowsOptions{Windows: sandbox, Linux: &l})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,8 +75,30 @@ func TestSetupConfig(t *testing.T) {
 	if got, err := PoolFromConfig(c); err != nil || !reflect.DeepEqual(p, got) {
 		t.Fatal("Sandbox changed pool routing")
 	}
+	for name, opts := range map[string]WindowsOptions{
+		"windows": {Windows: sandbox, AutoPause: true},
+		"linux":   {Linux: &l},
+	} {
+		data, err := size.Config(p, id, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		single, err := config.Parse(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(single.Providers) != 1 || single.Providers[name].ScaleSet != "bivouac-"+id+"-"+name || single.Cache.Enabled != (name == "linux") {
+			t.Fatalf("wrong %s settings", name)
+		}
+		if single.Presence.Enabled != opts.AutoPause || opts.AutoPause && single.Presence.OnActive != config.PresenceDrain {
+			t.Fatal("wrong auto-pause settings")
+		}
+	}
+	if _, err := size.Config(p, id, WindowsOptions{}); err == nil {
+		t.Fatal("empty setup accepted")
+	}
 	l.KernelSHA256 = ""
-	if data, err := size.Config(p, id, config.Provider{HCS: &h}, l); err == nil || data != nil {
+	if data, err := size.Config(p, id, WindowsOptions{Windows: config.Provider{HCS: &h}, Linux: &l}); err == nil || data != nil {
 		t.Fatal("generated an invalid config")
 	}
 }

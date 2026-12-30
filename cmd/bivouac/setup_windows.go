@@ -22,10 +22,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const setupHelp = `  setup [--pool FILE] configure Windows Sandbox and Linux on Windows x64
+const setupHelp = `  setup [--pool FILE] configure a Windows x64 host
+  setup --runners windows|linux|both  choose jobs for this PC (default both)
   setup --help        show all setup choices and a non-interactive example
   setup --windows hcs use a prepared Windows image instead of Sandbox
   setup --plan        check Windows prerequisites without making changes
+  setup --check-runtime  verify packaged tools without starting a guest
   setup --check-sandbox  test an offline Windows guest without joining a pool
   setup --check-linux    prepare and test Linux without joining a pool
   setup --pack-linux ZIP export a private Linux bundle from a configured host
@@ -42,6 +44,24 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		return nil
 	}
 	if err != nil {
+		return err
+	}
+	if w.on("check-runtime") {
+		if bundledCrosvmSHA256 == "" {
+			return errors.New("this build omits the Linux runtime. Extract the Windows x64 release ZIP")
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		dir := filepath.Dir(exe)
+		if err = verifyBundle(dir, setup.WindowsGuests{Windows: "hcs", Linux: true}); err != nil {
+			return err
+		}
+		if err = setup.VerifyRuntime(ctx, filepath.Join(dir, setup.RuntimeFolder), bundledCrosvmSHA256); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(out, "Verified the VM host, Linux helper, Crosvm, gfxstream, qemu-img and adjacent DLLs.")
 		return err
 	}
 	export, assets, poolPath := w.flags["export-pool"], w.flags["export-linux"], w.flags["pool"]
@@ -94,16 +114,6 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		_, _ = fmt.Fprintln(out, "Pool settings exported without credentials. Share this file only with trusted hosts.")
 		return nil
 	}
-	if bundledVMHostSHA256 != "" {
-		exe, err := os.Executable()
-		if err != nil {
-			return err
-		}
-		if err = verifyBundle(filepath.Dir(exe)); err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintln(out, "Verified the packaged VM host and Linux helper.")
-	}
 	var pool setup.Pool
 	var requested *setup.Pool
 	if poolPath != "" {
@@ -123,11 +133,9 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 	}
 	var saved *config.Config
 	if w.on("plan") {
-		saved, _ = config.Load(layout.Config)
-		if saved != nil {
-			if _, ok := saved.Providers["windows"]; !ok {
-				saved = nil
-			}
+		saved, err = config.Load(layout.Config)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return errors.New("cannot read existing configuration. Run bivouac config validate")
 		}
 	} else {
 		if windows.GetCurrentProcessToken().IsElevated() {
@@ -143,24 +151,32 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 			}
 		}
 	}
-	backend := w.flags["windows"]
-	if saved == nil {
-		backend, err = w.backend()
-		if err != nil {
+	if w.on("plan") && saved != nil && requested != nil {
+		if err := comparePool(out, saved, pool); err != nil {
 			return err
 		}
 	}
-	sandbox, err := sandboxSelected(backend, saved)
+	guests, err := w.guests(saved)
 	if err != nil {
 		return err
 	}
-	if !w.on("plan") && !w.on("check-sandbox") {
-		if saved == nil && poolPath != "" {
-			if err := w.poolLinux(poolPath, pool); err != nil {
-				return err
-			}
+	sandbox := guests.Windows == "sandbox"
+	if bundledVMHostSHA256 != "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
 		}
-		if err := w.validate(sandbox, saved != nil); err != nil {
+		if err = verifyBundle(filepath.Dir(exe), guests); err != nil {
+			return err
+		}
+	}
+	if saved == nil && poolPath != "" {
+		if err := w.usePool(guests, poolPath, pool); err != nil {
+			return err
+		}
+	}
+	if !w.on("plan") && !w.on("check-sandbox") {
+		if err := w.validate(guests, saved != nil); err != nil {
 			return err
 		}
 	}
@@ -174,7 +190,7 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		if _, err := setup.Size(host); err != nil {
 			return err
 		}
-		checks := setup.Preflight()
+		checks := guests.Preflight()
 		if err := setup.ManualPrerequisite(checks); err != nil {
 			return err
 		}
@@ -192,7 +208,7 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		if err != nil {
 			return err
 		}
-		checks := sandboxPreflight(ctx)
+		checks := guestPreflight(ctx, guests)
 		if err := setup.ManualPrerequisite(checks); err != nil {
 			return err
 		}
@@ -205,11 +221,14 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		}
 		return w.probeSandbox(ctx, layout, win, size.MemoryGB)
 	}
-	sizeErr := previewSetup(host, out, sandbox)
-	inspect := setup.HCSPreflight
-	if sandbox {
-		inspect = func() []setup.Check { return sandboxPreflight(ctx) }
+	if w.on("plan") {
+		_, _ = fmt.Fprintln(out, "Bivouac       ", version())
+		if saved != nil {
+			_, _ = fmt.Fprintf(out, "Saved settings %d job slot(s), auto-pause %t. Sizing below shows setup defaults.\n", saved.Budget.MaxInstances, saved.Presence.Enabled)
+		}
 	}
+	sizeErr := previewSetup(host, out, guests)
+	inspect := func() []setup.Check { return guestPreflight(ctx, guests) }
 	checks := inspect()
 	if err := setup.ManualPrerequisite(checks); err != nil {
 		return err
@@ -219,13 +238,27 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		return sizeErr
 	}
 	if w.on("plan") {
-		reportLinuxMemory(out)
-		if bundledCrosvmSHA256 == "" {
-			_, _ = fmt.Fprintln(out, "Stock Ubuntu   This build omits Crosvm and qemu-img. Use a runtime-inclusive package, trusted --linux-runtime with --runtime-sha256, or a prepared Linux bundle.")
-		} else {
-			_, _ = fmt.Fprintln(out, "Stock Ubuntu   Includes Crosvm and qemu-img. Setup verifies the tools before preparing the image.")
+		if guests.Linux {
+			reportLinuxMemory(out)
+			switch {
+			case saved != nil:
+				_, _ = fmt.Fprintln(out, "Linux setup    Uses the saved guest configuration.")
+			case linuxZIP(w.flags["linux"]):
+				_, _ = fmt.Fprintln(out, "Linux setup    Bring the matching guest SSH key for the prepared ZIP.")
+			case bundledCrosvmSHA256 == "":
+				_, _ = fmt.Fprintln(out, "Stock Ubuntu   This build omits Crosvm and qemu-img. Extract the Windows release ZIP or supply a verified runtime or prepared Linux bundle.")
+			default:
+				exe, err := os.Executable()
+				if err != nil {
+					return err
+				}
+				if err = setup.VerifyRuntime(ctx, filepath.Join(filepath.Dir(exe), setup.RuntimeFolder), bundledCrosvmSHA256); err != nil {
+					return err
+				}
+				_, _ = fmt.Fprintln(out, "Stock Ubuntu   Verified bundled Crosvm, gfxstream, qemu-img and adjacent DLLs.")
+			}
 		}
-		if !sandbox {
+		if guests.Windows == "hcs" {
 			if err := hcsPlan(ctx, out, w.flags["hcs-image-dir"]); err != nil {
 				return err
 			}
@@ -247,7 +280,7 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 			return err
 		}
 		if strings.EqualFold(choice, "new") {
-			pool, err = w.promptNewPool(true, true, false, false)
+			pool, err = w.promptNewPool(guests.Windows != "", guests.Linux, false, false)
 			if err != nil {
 				return err
 			}
@@ -262,7 +295,7 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 			if err := describePool(out, pool); err != nil {
 				return err
 			}
-			if err := w.poolLinux(choice, pool); err != nil {
+			if err := w.usePool(guests, choice, pool); err != nil {
 				return err
 			}
 		}
@@ -281,7 +314,7 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		if w.on("non-interactive") {
 			return errors.New("prerequisites missing. Run interactive setup for administrator-approved repairs, then retry")
 		}
-		if err = w.repair(ctx, checks, elevateSetup, inspect); err != nil {
+		if err = w.repair(ctx, guests, checks, inspect); err != nil {
 			return err
 		}
 	}
@@ -290,7 +323,7 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 		return err
 	}
 	var win config.Provider
-	if !sandbox {
+	if guests.Windows == "hcs" {
 		info, err := w.ensureHost(ctx)
 		if err != nil {
 			return err
@@ -314,16 +347,24 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 			}
 		}
 	}
-	linux, err := w.prepareLinux(ctx, layout, saved, nil)
-	if err != nil {
-		return err
+	opts := setup.WindowsOptions{Windows: win}
+	if guests.Linux {
+		linux, err := w.prepareLinux(ctx, layout, saved, nil)
+		if err != nil {
+			return err
+		}
+		opts.Linux = &linux
 	}
 	if saved != nil {
 		_, _ = fmt.Fprintln(out, "Resuming the saved configuration. CI is off.")
 		return w.verifyAndEnroll(ctx, layout, saved)
 	}
+	opts.AutoPause, err = w.confirm("auto-pause", "Pause new jobs while using this PC? Active jobs finish. Resume after 10 minutes idle or 30 seconds locked.", false)
+	if err != nil {
+		return err
+	}
 	id := newID() + newID()
-	data, err := sizing.Config(pool, id, win, linux)
+	data, err := sizing.Config(pool, id, opts)
 	if err != nil {
 		return err
 	}
@@ -345,22 +386,51 @@ func setupCmd(ctx context.Context, args []string, in io.Reader, out io.Writer) e
 	return w.verifyAndEnroll(ctx, layout, c)
 }
 
-func previewSetup(host hostinfo.Info, out io.Writer, sandbox bool) error {
+func comparePool(out io.Writer, c *config.Config, pool setup.Pool) error {
+	current, err := setup.PoolFromConfig(c)
+	if err != nil {
+		return err
+	}
+	if !resumePoolMatches(current, pool) {
+		return errors.New("saved GitHub settings or routing labels differ from the supplied pool. Check the pool file and BIVOUAC_HOME")
+	}
+	_, _ = fmt.Fprintln(out, "Pool           Saved GitHub settings and labels match for the configured runners.")
+	return nil
+}
+
+func (w *wizard) usePool(guests setup.WindowsGuests, path string, pool setup.Pool) error {
+	if guests.Windows != "" && len(pool.WindowsLabels) == 0 {
+		return errors.New("pool has no windows_labels. Choose --runners linux or use a pool with Windows labels")
+	}
+	if guests.Linux {
+		if len(pool.LinuxLabels) == 0 {
+			return errors.New("pool has no linux_labels. Choose --runners windows or use a pool with Linux x64 labels")
+		}
+		return w.poolLinux(path, pool)
+	}
+	return nil
+}
+
+func previewSetup(host hostinfo.Info, out io.Writer, guests setup.WindowsGuests) error {
 	s, err := setup.Size(host)
 	if err != nil {
 		return err
 	}
-	win := fmt.Sprintf("Windows (HCS)  %d vCPUs, %d GiB RAM", s.CPU, s.MemoryGB)
-	if sandbox {
-		win = fmt.Sprintf("Windows Sandbox %d GiB RAM, trusted jobs only, shared cache disabled", s.MemoryGB)
+	var lines strings.Builder
+	switch guests.Windows {
+	case "sandbox":
+		fmt.Fprintf(&lines, "Windows Sandbox %d GiB RAM, trusted jobs only, shared cache disabled\n", s.MemoryGB)
+	case "hcs":
+		fmt.Fprintf(&lines, "Windows (HCS)  %d vCPUs, %d GiB RAM\n", s.CPU, s.MemoryGB)
+	}
+	if guests.Linux {
+		fmt.Fprintf(&lines, "Linux (Crosvm) %d vCPUs, %d GiB RAM\n", s.CPU, s.MemoryGB)
 	}
 	_, err = fmt.Fprintf(out, "Windows setup • one job at a time\n"+
 		"Host           %d logical CPUs, %d GiB usable RAM\n"+
 		"Host reserve   %d logical CPUs, %d GiB RAM\n"+
-		"%s\n"+
-		"Linux (Crosvm) %d vCPUs, %d GiB RAM\n"+
-		"Scale sets     %d shared guest slot, no idle pool\n\n",
-		host.CPUs, host.MemoryBytes>>30, s.Budget.ReserveCPU, s.Budget.ReserveMemoryGB, win, s.CPU, s.MemoryGB, s.Budget.MaxInstances)
+		"%sScale sets     %d shared guest slot, no idle pool\n\n",
+		host.CPUs, host.MemoryBytes>>30, s.Budget.ReserveCPU, s.Budget.ReserveMemoryGB, lines.String(), s.Budget.MaxInstances)
 	return err
 }
 

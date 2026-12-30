@@ -765,38 +765,45 @@ until the owner approves a cutover.
 
 ### Join a pool from Windows x64
 
-Setup shares one guest slot between Windows and Linux. The default Windows
+Choose `--runners windows`, `--runners linux` or `--runners both` (default).
+Setup creates one scale set per selected OS with one job at a time per PC.
+A shared profile can include labels for additional operating systems.
+Windows-only skips the Windows Hypervisor Platform API, Linux tools and OpenSSH. Linux-only skips Windows guest
+services, images and Sandbox. The default Windows
 Sandbox needs no Windows image or VM host service. **Only accept trusted
 jobs.** Sandbox permits access to the host and LAN. Exclude untrusted pull
-requests before enrollment. Sandbox disables shared caching for both guests.
+requests before enrollment. Selecting Sandbox disables shared caching on this host.
 
-1. Obtain a trusted `pool.toml`. A configured Windows pool member can create
-   it with `bivouac setup --export-pool pool.toml` in its home environment.
+1. Use an existing trusted `pool.toml` or create one with
+   `bivouac setup --export-pool pool.toml` on a configured member.
    Transfer it privately. It shares GitHub App identifiers, runner group and
    routing labels. Each host gets unique set names, so workflows must target
    shared labels. Each host contacts GitHub independently. Supply the App
    PEM separately. Prefer a [distinct key per PC](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps)
    for independent revocation. Never copy controller state.
-2. Extract the [Windows ZIP](../README.md#build) to a private folder such as
-   `%LOCALAPPDATA%\bivouac-bin` on each PC. Keep all companion files beside the CLI.
+2. Extract the [Windows release ZIP](../README.md#windows-x64-setup) to a private folder such as
+   `%LOCALAPPDATA%\bivouac-bin` on each PC. Keep the `bivouac-runtime` folder
+   and companion files beside the CLI. `setup --check-runtime` verifies
+   these files offline without creating a home or starting a guest.
    Setup requires a private local home. If using `BIVOUAC_HOME`, choose a
    dedicated directory inside your profile away from shared folders and links.
-   Place the pool file there. From that directory in a
-   normal PowerShell window run `.\bivouac.exe setup`. Add `--plan` for a
-   read-only preview. Flags skip their matching questions.
-3. Choose Sandbox or [HCS](#hcs-setup) and select the trusted pool file.
+   From the extracted folder in a normal PowerShell window run
+   `.\bivouac.exe setup --pool PATH` with the path to the pool file.
+   Add `--plan` for a read-only preview. Flags skip matching questions.
+3. Choose the runner operating systems. For Windows, choose Sandbox or [HCS](#hcs-setup).
    If setup cannot confirm firmware virtualization, follow its UEFI
    instructions and check AMD SVM Mode or
    Intel VT-x. Review Windows changes before approving elevation. Restart
    if prompted and repeat the command. If `wsb.exe` remains unavailable,
    update Windows Sandbox in Microsoft Store and check its app execution alias.
-4. Accept Ubuntu for a fresh CI guest or select [existing inputs](#linux-setup-inputs).
+4. For Linux, accept Ubuntu for a fresh CI guest or select [existing inputs](#linux-setup-inputs).
    Two sequential cold boots check readiness, unique machine
    IDs and SSH host keys. For Sandbox, Enter approves the pinned runner
    download. An offline guest checks desktop access, hardware D3D12,
    encrypted delivery and listener startup.
-5. Supply the App PEM path to save locally. Job trust, saving, enrollment,
-   login startup and accepting jobs each default to no. Rerun setup with
+5. Choose [auto-pause](#auto-pause-while-using-the-host) on a shared PC or
+   leave it off on a dedicated runner. Supply the App PEM path to save locally.
+   Job trust, saving, enrollment, login startup and accepting jobs each default to no. Rerun setup with
    CI off and the manager stopped to resume an unchanged saved configuration.
 
 Use `setup --check-sandbox` with an empty Sandbox slot to test Windows
@@ -809,6 +816,16 @@ window during startup or shutdown. To change the setting later, edit
 `window` under `[providers.windows.winsandbox]` in `config.toml` and run
 `bivouac restart`. Try a mode once with
 `bivouac setup --check-sandbox --sandbox-window visible`.
+
+### Check a Windows pool member
+
+Run `setup --plan --pool .\pool.toml` on a configured PC to compare the
+App settings, runner group and selected labels without contacting GitHub
+or stopping jobs. Use `status` for jobs, `runner status` for Actions runners
+and `update status` for the host CLI. The host update leaves the installed
+Crosvm runtime in place. Use a freshly extracted ZIP to provision another PC.
+[Update](#run-with-optional-login-startup) one PC at a
+time and check `doctor` before moving to the next.
 
 ### Linux setup inputs
 
@@ -823,7 +840,7 @@ If setup reports memory pressure, close other applications and retry.
   graphics and an unregistered runner on a disposable clone. Setup creates
   the guest SSH key locally. Allow 24 GiB for the expanded root, space for
   capture and [guest storage](crosvm.md), and public internet access.
-  Run `setup --check-linux --linux ubuntu` with a [runtime-inclusive build](../tools/crosvm/README.md).
+  Run `setup --check-linux --linux ubuntu` from the release ZIP.
   For a separate runtime supply `--linux-runtime DIR --runtime-sha256 HASH`
   with the extracted `bivouac-runtime` directory and digest from its builder.
 - **Custom cloud image** uses `--linux-cloud cloud.json`. Supply a trusted
@@ -875,7 +892,7 @@ installation under the same account running setup.
 
 Use a normal signed-in session on a prepared host. `--non-interactive`
 never reads stdin or requests elevation. Use interactive setup for missing
-Windows features or VM host installation. With a runtime-inclusive ZIP,
+Windows features or VM host installation. From the release ZIP,
 this saves a trusted Sandbox configuration locally.
 
 ```powershell
@@ -884,7 +901,10 @@ this saves a trusted Sandbox configuration locally.
   --app-key-file D:\Keys\app.pem --save
 ```
 
-Add `--enroll` to create or verify the two scale sets. For a dedicated
+For Windows alone add `--runners windows` and omit `--linux ubuntu`.
+For Linux alone add `--runners linux` and omit `--trust-sandbox --download-runner`.
+Add `--auto-pause` to pause intake while using the PC.
+Add `--enroll` to create or verify the selected scale sets. For a dedicated
 host, also add `--start-at-login` and, once routing is verified,
 `--accept-jobs`. To enroll an unchanged saved Sandbox setup later, use
 `setup --non-interactive --trust-sandbox --enroll` with CI off and the

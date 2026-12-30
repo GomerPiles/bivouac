@@ -11,23 +11,48 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Preflight queries local prerequisites without starting services or guests.
-func Preflight() []Check {
-	ssh, scp, err := winhost.OpenSSH()
-	drivers, gpuErr := driverimage.Discover()
-	return []Check{
-		checkPlatform(platformStatus(), cpuHypervisorPresent(), windows.IsProcessorFeaturePresent(windows.PF_VIRT_FIRMWARE_ENABLED), cpuHypervisorInterface),
-		serviceCheck("vmcompute"),
-		serviceCheck("hns"),
-		sshCheck(err == nil && regularFile(ssh) && regularFile(scp)),
-		gpuCheck(len(drivers), gpuErr),
-		systemDisk(),
-	}
+type WindowsGuests struct {
+	Windows string // "sandbox", "hcs" or empty
+	Linux   bool
 }
 
-// HCSPreflight adds the management service that publishes GPU-PV inventory.
-func HCSPreflight() []Check {
-	return append(Preflight(), serviceCheck("vmms"))
+// Preflight queries only the selected guests' prerequisites without starting services.
+func (g WindowsGuests) Preflight() []Check {
+	checks := []Check{g.platformCheck(platformStatus, cpuHypervisorPresent(), windows.IsProcessorFeaturePresent(windows.PF_VIRT_FIRMWARE_ENABLED), cpuHypervisorInterface)}
+	if g.Windows != "" {
+		checks = append(checks, g.serviceCheck("vmcompute"), g.serviceCheck("hns"))
+	}
+	if g.Windows == "hcs" {
+		checks = append(checks, g.serviceCheck("vmms"))
+	}
+	if g.Linux {
+		ssh, scp, err := winhost.OpenSSH()
+		checks = append(checks, sshCheck(err == nil && regularFile(ssh) && regularFile(scp)))
+	}
+	drivers, gpuErr := driverimage.Discover()
+	return append(checks, gpuCheck(len(drivers), gpuErr), systemDisk())
+}
+
+func (g WindowsGuests) platformCheck(status func() whpStatus, detected, firmware bool, signature func() uint32) Check {
+	if g.Linux {
+		return checkPlatform(status(), detected, firmware, signature)
+	}
+	if detected && signature() == 0x31237648 {
+		return Check{Name: "Hypervisor", Detail: "Hyper-V compatible hypervisor detected"}
+	}
+	c := checkPlatform(whpUnavailable, detected, firmware, signature)
+	if !c.manual {
+		c.repair = g.windowsFeature()
+		c.Detail = c.repair + " and restart to activate the Windows hypervisor"
+	}
+	return c
+}
+
+func (g WindowsGuests) windowsFeature() string {
+	if g.Windows == "sandbox" {
+		return enableSandbox
+	}
+	return enableHyperV
 }
 
 type whpStatus uint8
@@ -84,12 +109,12 @@ func hypervisorCheck(platform whpStatus, detected, firmware bool) Check {
 	} else {
 		detail += "Windows Hypervisor Platform API unavailable. Check the Windows feature and restart"
 	}
-	return Check{Name: name, Detail: detail, Blocked: true, repair: enableVirtualization}
+	return Check{Name: name, Detail: detail, Blocked: true, repair: enableWHP}
 }
 
-func serviceCheck(name string) Check {
+func (g WindowsGuests) serviceCheck(name string) Check {
 	state, err := serviceState(name)
-	return describeService(name, state, err)
+	return g.describeService(name, state, err)
 }
 
 func serviceState(name string) (uint32, error) {
@@ -112,10 +137,10 @@ func serviceState(name string) (uint32, error) {
 	return status.CurrentState, err
 }
 
-func describeService(name string, state uint32, err error) Check {
+func (g WindowsGuests) describeService(name string, state uint32, err error) Check {
 	switch {
 	case errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST):
-		return Check{Name: name, Detail: "service missing. Enable Hyper-V and restart", Blocked: true, repair: enableVirtualization}
+		return Check{Name: name, Detail: "service missing. " + g.windowsFeature() + " and restart", Blocked: true, repair: g.windowsFeature()}
 	case err != nil:
 		return Check{Name: name, Detail: "cannot query service status. Check service permissions", Blocked: true}
 	case state == windows.SERVICE_STOPPED:

@@ -20,10 +20,10 @@ func TestPreflightChecks(t *testing.T) {
 		{hypervisorCheck(whpInactive, false, true), true, "no active Windows hypervisor"},
 		{hypervisorCheck(whpUnavailable, false, true), true, "API unavailable"},
 		{hypervisorCheck(whpUnavailable, true, false), true, "hypervisor detected"},
-		{describeService("vmcompute", windows.SERVICE_RUNNING, nil), false, "running"},
-		{describeService("hns", windows.SERVICE_STOPPED, nil), true, "start"},
-		{describeService("hns", 0, windows.ERROR_SERVICE_DOES_NOT_EXIST), true, "missing"},
-		{describeService("hns", 0, failure), true, "permissions"},
+		{WindowsGuests{Windows: "hcs"}.describeService("vmcompute", windows.SERVICE_RUNNING, nil), false, "running"},
+		{WindowsGuests{Windows: "hcs"}.describeService("hns", windows.SERVICE_STOPPED, nil), true, "start"},
+		{WindowsGuests{Windows: "hcs"}.describeService("hns", 0, windows.ERROR_SERVICE_DOES_NOT_EXIST), true, "missing"},
+		{WindowsGuests{Windows: "hcs"}.describeService("hns", 0, failure), true, "permissions"},
 		{sshCheck(false), true, "install"},
 		{sshCheck(true), false, "ssh and scp"},
 		{gpuCheck(1, nil), false, "untested"},
@@ -31,6 +31,18 @@ func TestPreflightChecks(t *testing.T) {
 	} {
 		if tc.check.Blocked != tc.blocked || !strings.Contains(tc.check.Detail, tc.want) || strings.Contains(tc.check.Detail, failure.Error()) {
 			t.Errorf("unexpected check %+v, want blocked=%t and %q", tc.check, tc.blocked, tc.want)
+		}
+	}
+}
+
+func TestSelectedPrerequisites(t *testing.T) {
+	for _, g := range []WindowsGuests{{Windows: "hcs"}, {Windows: "sandbox"}, {Linux: true}, {Windows: "hcs", Linux: true}} {
+		seen := map[string]bool{}
+		for _, c := range g.Preflight() {
+			seen[c.Name] = true
+		}
+		if seen["OpenSSH"] != g.Linux || seen["vmms"] != (g.Windows == "hcs") || seen["vmcompute"] != (g.Windows != "") || seen["hns"] != (g.Windows != "") {
+			t.Errorf("unexpected checks for %+v: %v", g, seen)
 		}
 	}
 }
@@ -50,7 +62,7 @@ func TestNestedHypervisorNeedsHostAction(t *testing.T) {
 
 func TestPreflightLocalReport(t *testing.T) {
 	seen := map[string]bool{}
-	for _, c := range Preflight() {
+	for _, c := range (WindowsGuests{Windows: "sandbox", Linux: true}).Preflight() {
 		if c.Name == "" || c.Detail == "" || seen[c.Name] || strings.ContainsAny(c.Detail, "\r\n\\") {
 			t.Fatalf("invalid check %q", c.Name)
 		}

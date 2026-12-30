@@ -16,7 +16,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func (w wizard) repair(ctx context.Context, checks []setup.Check, run func(context.Context, string) error, inspect func() []setup.Check) error {
+func (w wizard) repair(ctx context.Context, guests setup.WindowsGuests, checks []setup.Check, inspect func() []setup.Check) error {
 	changes := setup.Repairs(checks)
 	if len(changes) == 0 {
 		return errors.New("resolve the marked prerequisites and run setup again")
@@ -34,7 +34,15 @@ func (w wizard) repair(ctx context.Context, checks []setup.Check, run func(conte
 			operation = repairSandbox
 		}
 	}
-	if err = run(ctx, operation); err != nil {
+	scope := guests.Windows
+	if guests.Linux {
+		if scope == "" {
+			scope = "linux"
+		} else {
+			scope += "+linux"
+		}
+	}
+	if err = elevateSetup(ctx, operation, scope); err != nil {
 		return err
 	}
 	if showChecks(w.out, inspect()) {
@@ -50,13 +58,33 @@ const (
 	noHCSImage    guestTaskExit = 0x12010001 // ERROR_FILE_NOT_FOUND collides with CLI usage.
 )
 
+func repairGuests(operation, scope string) (setup.WindowsGuests, error) {
+	var guests setup.WindowsGuests
+	switch scope {
+	case "hcs", "sandbox", "hcs+linux", "sandbox+linux":
+		guests.Windows, _, guests.Linux = strings.Cut(scope, "+")
+	case "linux":
+		guests.Linux = true
+	default:
+		return guests, errUsage
+	}
+	if operation == repairSandbox && guests.Windows != "sandbox" {
+		return guests, errUsage
+	}
+	return guests, nil
+}
+
 func setupAdmin(ctx context.Context, args []string) error {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return errors.New("start bivouac setup normally to request administrator approval")
 	}
 	switch {
-	case len(args) == 1 && (args[0] == repairWindows || args[0] == repairSandbox):
-		reboot, err := setup.Repair(ctx, args[0] == repairSandbox)
+	case len(args) == 2 && (args[0] == repairWindows || args[0] == repairSandbox):
+		guests, err := repairGuests(args[0], args[1])
+		if err != nil {
+			return err
+		}
+		reboot, err := guests.Repair(ctx, args[0] == repairSandbox)
 		if err != nil {
 			return err
 		}
@@ -100,11 +128,7 @@ type shellExecuteInfo struct {
 	Process                           windows.Handle
 }
 
-func elevateSetup(ctx context.Context, operation string) error {
-	return elevateWithImage(ctx, operation, "")
-}
-
-func elevateWithImage(ctx context.Context, operation, source string) error {
+func elevateSetup(ctx context.Context, operation, source string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -120,9 +144,10 @@ func elevateWithImage(ctx context.Context, operation, source string) error {
 			args = append(args, source)
 		}
 	case repairWindows, repairSandbox:
-		if source != "" {
-			return errUsage
+		if _, err := repairGuests(operation, source); err != nil {
+			return err
 		}
+		args = append(args, source)
 	default:
 		return errUsage
 	}

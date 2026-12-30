@@ -52,7 +52,7 @@ func TestSetupOnPreparedHost(t *testing.T) {
 	pin := strings.Repeat("a", 64)
 	linux := config.Crosvm{Root: filepath.Join(l.VMs, "linux"), Binary: "D:\\runtime.exe", BinarySHA256: pin, GfxstreamSHA256: pin, QemuImg: "D:\\qemu-img.exe", BaselineName: "linux", Baseline: "D:\\disk.raw", Kernel: "D:\\kernel", KernelSHA256: pin, Initrd: "D:\\initrd", InitrdSHA256: pin, Helper: "D:\\helper", User: "ciuser", SSHKey: "D:\\identity"}
 	const id = "1234567890abcdef"
-	data, err := sizing.Config(pool, id, config.Provider{HCS: &h}, linux)
+	data, err := sizing.Config(pool, id, setup.WindowsOptions{Windows: config.Provider{HCS: &h}, Linux: &linux})
 	if err != nil {
 		t.Fatal(err)
 	}
