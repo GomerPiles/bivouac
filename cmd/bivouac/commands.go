@@ -126,6 +126,7 @@ func (e env) status(args []string) error {
 			}
 		}
 	}
+	printUpdateHint(os.Stdout, e.selfUpdateStore())
 	return nil
 }
 

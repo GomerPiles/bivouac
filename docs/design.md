@@ -15,6 +15,7 @@ internal/guestagent  in-guest command agent over vsock, and its host client
 internal/engine      bounded opaque container API streams between disposable guests
 internal/github      scale set client wrapper (actions/scaleset) and test fake
 internal/runner      verified Actions runner releases, retirement and local version selection
+internal/pins        embedded SHA-256 catalog of pinned upstream OS images, bootstrap runners and tools
 internal/state       durable instance records and controller ID (atomic JSON)
 internal/control     mode file, pid file, status snapshot (CLI <-> daemon)
 internal/config      one TOML file, validated, no secrets
@@ -37,6 +38,7 @@ internal/presence    opt-in interactive host-use detection (macOS CoreGraphics/I
 internal/cache       bounded objects, authenticated download service, guest client
 internal/redact      credential redaction applied at every sink
 internal/install     optional launchd LaunchAgent (macOS) / limited per-user login task (Windows)
+internal/selfupdate  signed bivouac release verification, contract checks, binary replacement and rollback
 ```
 
 The daemon (`bivouac run`) and CLI share a durable `mode` file, a lock and
@@ -693,11 +695,18 @@ driver files. See `internal/driverimage`.
   key covers the base, package paths and contents, and the preparation script,
   so same-size replacements invalidate it.
 - A miss copies the packages offline into a private differencing VHDX's
-  HostDriverStore and publishes by rename only after a confirmed detach and an
-  unchanged second inventory. Failed workspaces never become hits.
-- A hit verifies its receipt and disk checksum. Generations stay for running
-  guests with no automatic eviction; past the directory ceiling new entries are
-  refused. Running jobs are not protected from a driver update.
+  HostDriverStore, removes the temporary host payload copies after confirmed
+  detach and hashing, and publishes by rename only after an unchanged second
+  inventory. Failed workspaces never become hits.
+- A hit verifies its receipt and disk checksum. The VM host automatically
+  prunes older unused published generations beyond the newest two per base,
+  preserving any parent referenced by a retained guest journal, the latest
+  generation per base, and any VHDX that cannot be opened exclusively.
+  Cleanup preserves unknown files and keeps ownership metadata until the
+  disk and recorded payload have been removed. Only operators clean failed
+  workspaces with
+  `vmhost gpu-cache --prune --include-failed`. Running jobs are not protected
+  from a driver update.
 
 #### Image factory
 

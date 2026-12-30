@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/GomerPiles/bivouac/internal/command"
 	"github.com/GomerPiles/bivouac/internal/control"
@@ -30,13 +31,15 @@ type base struct {
 
 // Cache owns pinned immutable base files for its lifetime. Its process lock and
 // protected root prevent another publisher from modifying a selected parent.
-// Older generations remain available to already-running guests; no eviction
-// or mutation of a published image is performed.
+// Published generations remain immutable while referenced by any guest; unused
+// older published generations may be pruned via Prune, while failed workspaces
+// stay retained for explicit operator cleanup.
 type Cache struct {
 	mu         sync.Mutex
 	root       string
 	lock       *control.Lock
 	bases      map[string]base
+	recent     map[string]string
 	discover   func() ([]string, error)
 	check      func(string) error
 	prepare    func(context.Context, string, string, []string, []Package) error
@@ -47,12 +50,14 @@ type Cache struct {
 }
 
 type receipt struct {
-	Key        string    `json:"key"`
-	Base       string    `json:"base"`
-	BaseSHA256 string    `json:"base_sha256"`
-	Packages   []Package `json:"packages"`
-	Size       int64     `json:"size"`
-	SHA256     string    `json:"sha256"`
+	Key          string    `json:"key"`
+	ScriptSHA256 string    `json:"script_sha256,omitempty"`
+	Base         string    `json:"base"`
+	BaseSHA256   string    `json:"base_sha256"`
+	Packages     []Package `json:"packages"`
+	Size         int64     `json:"size"`
+	SHA256       string    `json:"sha256"`
+	CreatedAt    time.Time `json:"created_at,omitzero"`
 }
 
 func Open(root string) (*Cache, error) {
@@ -76,7 +81,7 @@ func Open(root string) (*Cache, error) {
 	if err != nil {
 		return nil, errors.New("GPU cache is already in use")
 	}
-	return &Cache{root: root, lock: lock, bases: map[string]base{}, discover: Discover, check: winhost.CheckProtected, prepare: prepare, createDisk: func(child, parent string) error { return vhd.CreateDiffVhd(child, parent, 0) }, grant: grantRead, space: requireSpace}, nil
+	return &Cache{root: root, lock: lock, bases: map[string]base{}, recent: map[string]string{}, discover: Discover, check: winhost.CheckProtected, prepare: prepare, createDisk: func(child, parent string) error { return vhd.CreateDiffVhd(child, parent, 0) }, grant: grantRead, space: requireSpace}, nil
 }
 
 func (c *Cache) Close() error {
@@ -120,6 +125,9 @@ func (c *Cache) Ensure(ctx context.Context, source string) (string, bool, error)
 	destination := filepath.Join(c.root, key)
 	if _, err = os.Lstat(destination); err == nil {
 		path, err := c.readPublished(ctx, destination, source, b.hash, key)
+		if err == nil {
+			c.recordRecent(source, key)
+		}
 		return path, true, err
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", false, errors.New("GPU cache cannot be inspected")
@@ -129,7 +137,7 @@ func (c *Cache) Ensure(ctx context.Context, source string) (string, bool, error)
 		return "", false, err
 	}
 	if len(entries) > 64 {
-		return "", false, errors.New("GPU image cache is full; retain active parents and remove unused generations explicitly")
+		return "", false, errors.New("GPU image cache is full; run `bivouac vmhost gpu-cache --prune` to remove unused generations")
 	}
 	var payloadBytes int64
 	for _, pkg := range packages {
@@ -155,10 +163,7 @@ func (c *Cache) Ensure(ctx context.Context, source string) (string, bool, error)
 	}
 	// Failure deliberately retains this exact private workspace. An interrupted
 	// mount is never recursively deleted or treated as a reusable cache hit.
-	marker := struct {
-		Workspace string `json:"workspace"`
-		Key       string `json:"key"`
-	}{workspace, key}
+	marker := workspaceMarker{Workspace: workspace, Key: key, Payload: payloadNames(packages)}
 	if err = writeJSON(filepath.Join(workspace, "owner.json"), marker); err != nil {
 		return "", false, err
 	}
@@ -202,7 +207,13 @@ func (c *Cache) Ensure(ctx context.Context, source string) (string, bool, error)
 	if err = c.grant(workspace); err != nil {
 		return "", false, err
 	}
-	r := receipt{Key: key, Base: source, BaseSHA256: b.hash, Packages: packages, Size: info.Size(), SHA256: hash}
+	// Remove staged host copies after confirmed VHDX detach and hashing so
+	// published generations do not retain duplicate driver payloads.
+	if err = removePayload(workspace, marker.Payload); err != nil {
+		return "", false, err
+	}
+	sh := prepareScriptHash()
+	r := receipt{Key: key, ScriptSHA256: hex.EncodeToString(sh[:]), Base: source, BaseSHA256: b.hash, Packages: packages, Size: info.Size(), SHA256: hash, CreatedAt: time.Now().UTC()}
 	if err = writeJSON(filepath.Join(workspace, "receipt.json"), r); err != nil {
 		return "", false, err
 	}
@@ -211,6 +222,7 @@ func (c *Cache) Ensure(ctx context.Context, source string) (string, bool, error)
 	if err = os.Rename(workspace, destination); err != nil {
 		return "", false, errors.New("GPU image publication failed; workspace retained")
 	}
+	c.recordRecent(source, key)
 	return filepath.Join(destination, "disk.vhdx"), false, nil
 }
 
@@ -428,7 +440,5 @@ func prepare(ctx context.Context, workspace, disk string, paths []string, packag
 	if err != nil {
 		return fmt.Errorf("GPU offline preparation failed; private workspace retained: %w", err)
 	}
-	// Staged source files and the fixed script are retained with the receipt:
-	// no recursive cleanup can cross a potentially still-attached volume.
 	return nil
 }

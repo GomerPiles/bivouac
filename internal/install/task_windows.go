@@ -331,17 +331,37 @@ func Uninstall(ctx context.Context) error {
 	return nil
 }
 
+// PrepareKickstart pins the verified action across a drain. The scheduler
+// compares the live task with the same XML immediately before running it.
+func PrepareKickstart(ctx context.Context) (string, func(context.Context) error, error) {
+	r, _, live, err := ownedTask(ctx)
+	if err != nil || live == "" {
+		return "", nil, err
+	}
+	return prepareTaskAction(r, live)
+}
+
+func prepareTaskAction(r taskRecord, live string) (string, func(context.Context) error, error) {
+	d, err := parseTask(live)
+	if err != nil || len(d.Actions) != 1 {
+		return "", nil, errors.New("invalid login task action")
+	}
+	return d.Actions[0].Command, func(ctx context.Context) error {
+		_, err := scheduler(ctx, "run", r.Name, "", live)
+		return err
+	}, nil
+}
+
 // Kickstart requests the scheduler's limited interactive token, never elevation.
 func Kickstart(ctx context.Context) error {
-	r, _, live, err := ownedTask(ctx)
+	_, launch, err := PrepareKickstart(ctx)
 	if err != nil {
 		return err
 	}
-	if live == "" {
+	if launch == nil {
 		return errors.New("login task is not installed")
 	}
-	_, err = scheduler(ctx, "run", r.Name, "", live)
-	return err
+	return launch(ctx)
 }
 
 // Installed checks both the durable record and the native effective definition.

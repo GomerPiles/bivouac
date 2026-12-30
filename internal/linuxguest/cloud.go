@@ -8,10 +8,8 @@ import (
 )
 
 const (
-	CloudUser         = "bivouac"
-	CloudMarker       = "bivouac-crosvm-noble-v1"
-	cloudRunnerURL    = "https://github.com/actions/runner/releases/download/v2.339.1/actions-runner-linux-x64-2.339.1.tar.gz"
-	cloudRunnerSHA256 = "54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f"
+	CloudUser   = "bivouac"
+	CloudMarker = "bivouac-crosvm-noble-v1"
 )
 
 // A fixed vocabulary keeps package output, URLs and guest paths off the host.

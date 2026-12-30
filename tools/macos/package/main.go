@@ -32,12 +32,14 @@ const (
 func main() {
 	out := flag.String("out", "dist", "output directory")
 	sign := flag.String("sign", "-", "codesign identity ('-' for ad-hoc local signing)")
+	ver := flag.String("version", "", "optional release version stamped into bivouac version (e.g. v0.1.0)")
+	pubKey := flag.String("public-key", "", "optional base64 Ed25519 release signing public key stamped into bivouac")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(*out, *sign); err != nil {
+	if err := run(*out, *sign, *ver, *pubKey); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -45,7 +47,7 @@ func main() {
 	fmt.Println(filepath.Join(*out, archive+".sha256"))
 }
 
-func run(out, signIdentity string) error {
+func run(out, signIdentity, ver, pubKey string) error {
 	if runtime.GOOS != "darwin" {
 		return errors.New("packaging the signed macOS bundle requires macOS (/usr/bin/codesign)")
 	}
@@ -67,14 +69,14 @@ func run(out, signIdentity string) error {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(stage) }()
-	if err := build(stage, helper, "linux"); err != nil {
+	if err := build(stage, helper, "linux", ver, pubKey); err != nil {
 		return err
 	}
 	overlay, err := pinHelper(stage)
 	if err != nil {
 		return err
 	}
-	if err := build(stage, manager, "darwin", "-overlay="+overlay); err != nil {
+	if err := build(stage, manager, "darwin", ver, pubKey, "-overlay="+overlay); err != nil {
 		return err
 	}
 	if err := signBinary(filepath.Join(stage, manager), signIdentity); err != nil {
@@ -83,8 +85,15 @@ func run(out, signIdentity string) error {
 	return publish(stage, out, license)
 }
 
-func build(stage, name, system string, extra ...string) error {
-	args := []string{"build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", filepath.Join(stage, name)}
+func build(stage, name, system, ver, pubKey string, extra ...string) error {
+	ldflags := "-s -w"
+	if ver != "" {
+		ldflags += " -X main.buildVersion=" + ver
+	}
+	if pubKey != "" {
+		ldflags += " -X github.com/GomerPiles/bivouac/internal/selfupdate.DefaultPublicKey=" + pubKey
+	}
+	args := []string{"build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags=" + ldflags, "-o", filepath.Join(stage, name)}
 	// #nosec G204 -- fixed go toolchain build invocation with controlled staging arguments.
 	cmd := exec.Command("go", append(append(args, extra...), "./cmd/bivouac")...)
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOARCH=arm64", "GOOS="+system, "GOFLAGS=", "GOWORK=off")

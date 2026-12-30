@@ -114,8 +114,11 @@ func inventory(ctx context.Context, paths []string, check func(string) error) ([
 	return packages, nil
 }
 
-func imageKey(baseHash string, packages []Package) string {
-	scriptHash := sha256.Sum256([]byte(prepareScript))
+func prepareScriptHash() [32]byte {
+	return sha256.Sum256([]byte(prepareScript))
+}
+
+func imageKeyWithScript(scriptHash [32]byte, baseHash string, packages []Package) string {
 	b, _ := json.Marshal(struct {
 		Script   [32]byte
 		Base     string
@@ -123,6 +126,10 @@ func imageKey(baseHash string, packages []Package) string {
 	}{scriptHash, baseHash, packages})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
+}
+
+func imageKey(baseHash string, packages []Package) string {
+	return imageKeyWithScript(prepareScriptHash(), baseHash, packages)
 }
 
 func copyBounded(ctx context.Context, w io.Writer, r io.Reader, limit int64) (int64, error) {

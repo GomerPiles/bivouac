@@ -74,6 +74,9 @@ func (e env) run(ctx context.Context, args []string) error {
 		return nil
 	}
 
+	if err := e.checkNoPendingUpdate(); err != nil {
+		return fail(err)
+	}
 	cfg, err := e.loadConfig("")
 	if err != nil {
 		return fail(err)
