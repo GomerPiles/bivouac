@@ -13,6 +13,10 @@ import (
 	"github.com/GomerPiles/bivouac/internal/install"
 )
 
+func (e env) updateLaunch(string) func(context.Context) (backgroundLaunch, error) {
+	return e.prepareLaunch
+}
+
 // Prefer the installed login item when loaded; otherwise start a detached
 // background daemon in its own session so closing the terminal does not stop it.
 func (e env) prepareLaunch(ctx context.Context) (backgroundLaunch, error) {

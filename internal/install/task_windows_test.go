@@ -57,6 +57,12 @@ func TestPendingTaskUpdateRetainsBothDefinitions(t *testing.T) {
 	if !recordMatches(r, r.XML) || !recordMatches(r, r.PendingXML) {
 		t.Fatal("interrupted update cannot be recovered")
 	}
+	for live, want := range map[string]string{r.XML: `C:\old\bivouac.exe`, r.PendingXML: `C:\new\bivouac.exe`} {
+		exe, launch, err := prepareTaskAction(r, live)
+		if err != nil || launch == nil || exe != want {
+			t.Fatalf("restart must use the live action, got %q, %v", exe, err)
+		}
+	}
 	if recordMatches(r, strings.Replace(r.PendingXML, "LeastPrivilege", "HighestAvailable", 1)) {
 		t.Fatal("accepted foreign elevated task")
 	}

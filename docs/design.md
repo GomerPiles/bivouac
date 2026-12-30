@@ -38,6 +38,7 @@ internal/presence    opt-in interactive host-use detection (macOS CoreGraphics/I
 internal/cache       bounded objects, authenticated download service, guest client
 internal/redact      credential redaction applied at every sink
 internal/install     optional launchd LaunchAgent (macOS) / limited per-user login task (Windows)
+internal/selfupdate  signed bivouac release verification, contract checks, binary replacement and rollback
 ```
 
 The daemon (`bivouac run`) and CLI share a durable `mode` file, a lock and
