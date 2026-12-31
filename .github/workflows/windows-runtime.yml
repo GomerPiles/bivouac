@@ -50,7 +50,9 @@ jobs:
         run: rustup toolchain install 1.88.0-x86_64-pc-windows-gnu --profile minimal --target x86_64-pc-windows-gnullvm --no-self-update
       - name: Build patched Crosvm and gfxstream and stage the runtime
         shell: pwsh
-        run: ./tools/crosvm/Build.ps1 -Work "$env:RUNNER_TEMP/native"
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: ./tools/crosvm/Build.ps1 -Work "$env:RUNNER_TEMP/native" -VerifySources:([bool]$env:RELEASE_VERSION)
       - name: Package and test the extracted download
         shell: pwsh
         env:
@@ -68,7 +70,7 @@ jobs:
             go run ./tools/release-manifest build --version $env:RELEASE_VERSION --windows $env:BIVOUAC_TEST_WINDOWS_ZIP --out "$work/release.json"
             go test -count=1 -run '^TestWindowsReleaseApply$' -v ./cmd/bivouac
           }
-          Copy-Item -LiteralPath "$work/bivouac-windows-sources.zip","$work/bivouac-windows-sources.zip.sha256" -Destination dist
+          Copy-Item -LiteralPath "$work/bivouac-windows-sources.txt" -Destination dist
       - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -78,5 +80,4 @@ jobs:
           path: |
             dist/bivouac-windows-amd64.zip
             dist/bivouac-windows-amd64.zip.sha256
-            dist/bivouac-windows-sources.zip
-            dist/bivouac-windows-sources.zip.sha256
+            dist/bivouac-windows-sources.txt
