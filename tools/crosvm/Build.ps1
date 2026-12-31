@@ -3,6 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$Work,
     [string]$Downloads,
+    [switch]$VerifySources,
     [ValidateRange(1,16)][int]$Jobs = 3
 )
 $ErrorActionPreference = 'Stop'
@@ -20,7 +21,7 @@ $gfx = Join-Path $Work 'gfxstream'
 $link = Join-Path $Work 'link'
 $stage = Join-Path $Work 'stage'
 $runtime = Join-Path $stage 'runtime'
-$sources = Join-Path $Work 'sources'
+$index = Join-Path $Work 'bivouac-windows-sources.txt'
 $env:CARGO_TARGET_DIR = Join-Path $Work 'target'
 $release = Join-Path $env:CARGO_TARGET_DIR "$target\release"
 $deps = Join-Path $release 'deps'
@@ -56,6 +57,8 @@ function Get-PinnedCheckout([string]$Path, [string]$Url, [string]$Commit) {
     git -C $Path -c core.autocrlf=false fetch --depth=1 --no-tags $Url $Commit
     git -C $Path -c core.autocrlf=false checkout --quiet --detach $Commit
     if ((git -C $Path rev-parse HEAD) -ne $Commit) { throw "Incorrect revision for $Url" }
+    $source = if ($Url.EndsWith('.git')) { "$($Url.Substring(0, $Url.Length - 4))/tree/$Commit" } else { "$Url/+/$Commit" }
+    Add-Content -LiteralPath $index -Value $source
 }
 
 function Add-Notice([string]$Label, [string]$File) {
@@ -65,7 +68,18 @@ function Add-Notice([string]$Label, [string]$File) {
 
 New-Item -ItemType Directory -Path $Work | Out-Null
 New-Item -ItemType Directory -Path $Downloads -Force | Out-Null
-New-Item -ItemType Directory -Path $link,$runtime,"$stage\qemu",$deps,$sources,"$Work\packages" | Out-Null
+New-Item -ItemType Directory -Path $link,$runtime,"$stage\qemu",$deps,"$Work\packages" | Out-Null
+$revision = git -C $PSScriptRoot rev-parse HEAD
+@"
+Bivouac Windows runtime sources
+Build instructions, package pins and patches
+https://github.com/GomerPiles/bivouac/tree/$revision/tools/crosvm
+
+LLVM-MinGW
+https://github.com/mstorsjo/llvm-mingw/releases/tag/20261006
+
+Crosvm, minijail and gfxstream
+"@ | Set-Content -LiteralPath $index
 Get-PinnedCheckout $cv 'https://chromium.googlesource.com/crosvm/crosvm' 'b2c03d01cdee82e72707ec34c470805d5998ab5f'
 Get-PinnedCheckout "$cv\third_party\minijail" 'https://chromium.googlesource.com/chromiumos/platform/minijail' '7845d89927a82dbdcdee6276837cd0978f69ba19'
 Get-PinnedCheckout $gfx 'https://github.com/google/gfxstream.git' 'f2a035a1d2cbc05f77c235b4ea6654f0c2610ae5'
@@ -91,12 +105,15 @@ $env:PYTHONPATH = "$Work\py"
 $ninja = (Get-ChildItem -LiteralPath "$Work\py" -Filter ninja.exe -Recurse | Select-Object -First 1).FullName
 $env:PATH = "$(Split-Path $ninja);$llvm\bin;$env:PATH"
 
-'Windows runtime. MSYS2 package sources and build recipes accompany this release in bivouac-windows-sources.zip.' | Set-Content -LiteralPath $notices
+Add-Content -LiteralPath $index -Value "`nMSYS2 source packages include the build recipes and patches."
 $packages = Get-Content -Raw -LiteralPath "$PSScriptRoot\msys2.json" | ConvertFrom-Json
 foreach ($pkg in $packages) {
     $archive = Get-VerifiedInput "https://repo.msys2.org/mingw/ucrt64/$($pkg.package)" $pkg.sha256
-    $source = Get-VerifiedInput "https://repo.msys2.org/mingw/sources/$($pkg.source)" $pkg.sourceSHA256
-    Copy-Item -LiteralPath $source -Destination $sources
+    $url = "https://repo.msys2.org/mingw/sources/$($pkg.source)"
+    if ($VerifySources) { $null = Get-VerifiedInput $url $pkg.sourceSHA256 }
+    Add-Content -LiteralPath $index -Value @(
+        '', "$($pkg.package)  $($pkg.license)", ($pkg.files -join ', '), $url, "SHA-256 $($pkg.sourceSHA256)"
+    )
     $members = @($pkg.files | ForEach-Object { "ucrt64/bin/$_" })
     $members += @(& $tar -tf $archive | Where-Object { $_ -match '^ucrt64/share/licenses/.+[^/]$|^ucrt64/lib/lib(slirp|glib-2\.0)\.dll\.a$' })
     & $tar -xf $archive -C "$Work\packages" @members
@@ -105,14 +122,12 @@ foreach ($pkg in $packages) {
             Copy-Item -LiteralPath "$Work\packages\ucrt64\bin\$file" -Destination "$stage\$dir"
         }
     }
-    Add-Content -LiteralPath $notices -Value "$($pkg.package)  $($pkg.license)"
 }
+Copy-Item -LiteralPath $index -Destination $notices
 $msys = Join-Path $Work 'packages\ucrt64'
 Copy-Item -LiteralPath "$msys\lib\libslirp.dll.a" -Destination "$deps\libslirp.lib"
 Copy-Item -LiteralPath "$msys\lib\libglib-2.0.dll.a" -Destination $deps
 Copy-Item -LiteralPath "$runtime\libslirp-0.dll" -Destination $deps
-Copy-Item -LiteralPath "$PSScriptRoot\msys2.json" -Destination $sources
-[IO.Compression.ZipFile]::CreateFromDirectory($sources, "$Work\bivouac-windows-sources.zip", [IO.Compression.CompressionLevel]::NoCompression, $false)
 
 $env:CC = 'x86_64-w64-mingw32-clang'
 $env:CXX = 'x86_64-w64-mingw32-clang++'

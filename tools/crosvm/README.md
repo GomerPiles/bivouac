@@ -23,8 +23,11 @@ target crashes with this library set. [staged-libs.patch](staged-libs.patch)
 requires preverified libraries during the frozen Cargo build and disables
 the unused sandbox and audio build scripts that download debug libraries.
 [msys2.json](msys2.json) pairs each UCRT package with its source archive
-and lists the files to ship. Publish `bivouac-windows-sources.zip` alongside
-the binary ZIP. Keep DLLs beside their executables.
+and lists the files to ship. Release builds use `-VerifySources` to check
+the pinned MSYS2 archives. Publish `bivouac-windows-sources.txt` beside the
+binary ZIP. The same index starts the bundled notices. Keep the linked
+sources available while distributing binaries. Keep DLLs beside their
+executables.
 
 The CLI embeds the digest of the staged tools. Test the extracted ZIP
 without development tools on PATH, then run

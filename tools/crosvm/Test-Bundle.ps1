@@ -14,32 +14,26 @@ $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
 if ((Get-Content -LiteralPath "$Archive.sha256").Split(' ')[0] -ne (Get-FileHash -LiteralPath $Archive).Hash) {
     throw 'Windows ZIP checksum mismatch'
 }
-$sourcePath = Join-Path $Work 'bivouac-windows-sources.zip'
-$manifest = Join-Path $PSScriptRoot 'msys2.json'
-$packages = Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json
-$zip = [IO.Compression.ZipFile]::OpenRead($sourcePath)
-try {
-    if ($zip.Entries.Count -ne $packages.Count + 1) { throw 'Unexpected source ZIP contents' }
-    $expected = @{ 'msys2.json' = (Get-FileHash -LiteralPath $manifest).Hash }
-    foreach ($pkg in $packages) { $expected.Add($pkg.source, $pkg.sourceSHA256) }
-    foreach ($name in $expected.Keys) {
-        $entry = $zip.GetEntry($name)
-        if (!$entry -or !$entry.Length) { throw "Missing source file $name" }
-        $stream = $entry.Open()
-        try {
-            if ((Get-FileHash -InputStream $stream).Hash -ne $expected[$name]) { throw "Changed source file $name" }
-        } finally { $stream.Dispose() }
+$sourcePath = Join-Path $Work 'bivouac-windows-sources.txt'
+$index = [IO.File]::ReadAllText($sourcePath)
+$packages = Get-Content -Raw -LiteralPath "$PSScriptRoot\msys2.json" | ConvertFrom-Json
+foreach ($pkg in $packages) {
+    $url = "https://repo.msys2.org/mingw/sources/$($pkg.source)"
+    if ($pkg.source -cnotmatch '^mingw-w64-[a-zA-Z0-9._+~-]+\.src\.tar\.zst$' -or
+        $pkg.sourceSHA256 -cnotmatch '^[0-9a-f]{64}$' -or
+        !$index.Contains($pkg.package) -or !$index.Contains("$url$([Environment]::NewLine)SHA-256 $($pkg.sourceSHA256)")) {
+        throw "Invalid source entry for $($pkg.package)"
     }
-} finally { $zip.Dispose() }
-$hash = (Get-FileHash -LiteralPath $sourcePath).Hash.ToLowerInvariant()
-"$hash  bivouac-windows-sources.zip" | Set-Content -LiteralPath "$sourcePath.sha256" -Encoding ascii
+}
 [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $bin)
 Set-Location -LiteralPath $bin
 foreach ($line in Get-Content -LiteralPath SHA256SUMS) {
     $hash,$file = $line -split '  ',2
     if ((Get-FileHash -LiteralPath $file).Hash -ne $hash) { throw "Checksum mismatch for $file" }
 }
-if ((Get-Item THIRD-PARTY-NOTICES.txt).Length -eq 0) { throw 'No third-party notices' }
+if (!$index.Length -or !(Get-Content -Raw -LiteralPath THIRD-PARTY-NOTICES.txt).StartsWith($index, [StringComparison]::Ordinal)) {
+    throw 'Source index missing from the packaged notices'
+}
 & .\bivouac.exe setup --check-runtime
 if (Test-Path -LiteralPath $env:BIVOUAC_HOME) { throw 'Package verification wrote to the home' }
 

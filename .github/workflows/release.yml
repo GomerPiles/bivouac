@@ -147,7 +147,7 @@ jobs:
           subject-path: |
             dist/bivouac-darwin-arm64.tar.gz
             dist/bivouac-windows-amd64.zip
-            dist/bivouac-windows-sources.zip
+            dist/bivouac-windows-sources.txt
             dist/release.json
       - name: Publish GitHub release
         env:
@@ -169,8 +169,7 @@ jobs:
             dist/bivouac-darwin-arm64.tar.gz.sha256
             dist/bivouac-windows-amd64.zip
             dist/bivouac-windows-amd64.zip.sha256
-            dist/bivouac-windows-sources.zip
-            dist/bivouac-windows-sources.zip.sha256
+            dist/bivouac-windows-sources.txt
             dist/release.json
           )
           if [ -f dist/release.json.sig ]; then
@@ -180,4 +179,4 @@ jobs:
           if [ "$IS_DRAFT" = "true" ]; then
             draft_args+=(--draft)
           fi
-          gh release create "$RELEASE_VERSION" "${assets[@]}" --target "$RELEASE_COMMIT" --title "$RELEASE_VERSION" --generate-notes "${draft_args[@]}"
+          gh release create "$RELEASE_VERSION" "${assets[@]}" --target "$RELEASE_COMMIT" --title "$RELEASE_VERSION" --notes "Windows runtime [sources, build recipes and patches](https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_VERSION/bivouac-windows-sources.txt)" --generate-notes "${draft_args[@]}"
