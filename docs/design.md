@@ -531,7 +531,11 @@ Setup marks bundled tools as managed. The CLI selects immutable copies by
 its embedded pins, so rollback restores the previous selection without
 rewriting the setup receipt. Factory checks keep the image's original
 helper. An external Crosvm requires coordinated replacement when its
-command interface changes. See `internal/setup` and `internal/selfupdate`.
+command interface changes in either direction. Managed runtime switches
+hold the empty instance roots locked after drain. A forced repair may
+replace damaged managed copies from the verified release. A backup of an
+unusable installation supports interrupted file recovery only.
+See `internal/winruntime`, `internal/setup` and `internal/selfupdate`.
 
 Install under the credential owner’s account. Credential Manager stores
 same-user generic items `bivouac/<item>` without a subprocess or plaintext

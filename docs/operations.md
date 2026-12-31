@@ -142,9 +142,20 @@ On Windows, `update apply` stages the release runtime beside the CLI and
 refreshes the private copies selected by `managed_runtime` and
 `managed_helper`. Keep the digest directories and the original image helper
 for rollback and export. Old tool directories are retained.
+
+If an update reports damaged installed files, run `bivouac update apply
+--force` with the desired `--version`. This still verifies the download.
+After draining, it moves damaged runtime directories aside as
+`<digest>.damaged-*` and installs verified replacements. Check `update status`
+for rollback availability. A damaged previous installation cannot be used
+for ordinary rollback. If a runtime switch reports retained directories,
+inspect `vz list` and `vz cleanup --dry-run` before retrying.
+
 Explicit runtime paths stay fixed. If `update check` reports a Crosvm
 contract change, prepare compatible external tools before using
-`--allow-breaking`. Verify the installation with `setup --check-runtime`
+`--allow-breaking`. A rollback across an external Crosvm contract change
+also leaves the host off until compatible tools are restored.
+Verify the installation with `setup --check-runtime`
 and `doctor` before resuming jobs.
 
 Update the separate Windows VM host service using the

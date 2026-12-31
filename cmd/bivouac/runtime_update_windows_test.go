@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -72,11 +73,24 @@ func TestManagedProviderCommandsResolveTools(t *testing.T) {
 	}
 }
 
+func buildUpdateCLI(t *testing.T, dir string) {
+	t.Helper()
+	target := filepath.Join(dir, "bivouac.exe")
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", target, "./testdata/updatecli")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build test CLI: %v: %s", err, out)
+	}
+}
+
 func TestManagedRuntimeSwapAndRollback(t *testing.T) {
 	e := newUpdateTestEnv(t)
 	ctx := t.Context()
 	install, old := runtimeFixture(t, "old")
 	stage, next := runtimeFixture(t, "next")
+	buildUpdateCLI(t, install)
 	layout := e.layout
 	managedConfig(t, e, old)
 	data, err := os.ReadFile(layout.Config)
@@ -87,7 +101,7 @@ func TestManagedRuntimeSwapAndRollback(t *testing.T) {
 	if err != nil || !host.ManagedCrosvm || !host.ManagedHelper {
 		t.Fatal(err)
 	}
-	if err = e.stageRuntimeSet(ctx, host, install, install, old); err != nil {
+	if err = e.stageRuntimeSet(ctx, releaseChange{host: host, stage: install, install: install, asset: old}); err != nil {
 		t.Fatal(err)
 	}
 	check := func(version string, asset selfupdate.Asset) {
@@ -100,19 +114,19 @@ func TestManagedRuntimeSwapAndRollback(t *testing.T) {
 			t.Fatal(err)
 		}
 		v := cfg.Providers["linux"].Crosvm
-		for _, path := range []string{v.Binary, v.QemuImg, v.Helper, filepath.Join(filepath.Dir(v.QemuImg), version+".dll"), filepath.Join(install, "bivouac.exe"), filepath.Join(install, setup.RuntimeNotices)} {
+		for _, path := range []string{v.Binary, v.QemuImg, v.Helper, filepath.Join(filepath.Dir(v.QemuImg), version+".dll"), filepath.Join(install, setup.RuntimeNotices)} {
 			if b, err := os.ReadFile(path); err != nil || string(b) != version {
 				t.Fatalf("wrong %s for %s: %v", filepath.Base(path), version, err)
 			}
 		}
 	}
-	if err = e.stageRuntimeSet(ctx, host, stage, install, next); err != nil {
+	if err = e.stageRuntimeSet(ctx, releaseChange{host: host, stage: stage, install: install, asset: next}); err != nil {
 		t.Fatal(err)
 	}
 	check("old", old)
 	store := e.selfUpdateStore()
 	store.InstalledRuntimeSHA256 = old.RuntimeSHA256
-	if _, err = store.SwapFiles("v0.1.0", "v0.2.0", stage, install, bundleInstallFiles(host.Platform)); err != nil {
+	if _, err = store.SwapFiles("old", "next", stage, install, bundleInstallFiles(host.Platform)); err != nil {
 		t.Fatal(err)
 	}
 	check("next", next)
@@ -134,13 +148,19 @@ func TestManagedRuntimeSwapAndRollback(t *testing.T) {
 	if b, err := os.ReadFile(layout.Config); err != nil || string(b) != string(data) {
 		t.Fatal("rewrote configuration")
 	}
+	if err := os.WriteFile(filepath.Join(install, "reject-old"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.updateRollback(ctx, true, io.Discard); err == nil || !strings.Contains(err.Error(), "restored setup --check-runtime") {
+		t.Fatalf("missed restored CLI failure: %v", err)
+	}
 }
 
 func TestExternalRuntimePreserved(t *testing.T) {
 	e := newUpdateTestEnv(t)
 	stage, asset := runtimeFixture(t, "new")
 	host := selfupdate.HostEnv{ExternalCrosvm: true}
-	if err := e.stageRuntimeSet(t.Context(), host, stage, t.TempDir(), asset); err != nil {
+	if err := e.stageRuntimeSet(t.Context(), releaseChange{host: host, stage: stage, install: t.TempDir(), asset: asset}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(e.layout.BaselineInputs, "runtime")); !os.IsNotExist(err) {
@@ -150,5 +170,55 @@ func TestExternalRuntimePreserved(t *testing.T) {
 	original := tools
 	if err := e.bindTools(t.Context(), &tools, asset.RuntimeSHA256, asset.LinuxHelperSHA256); err != nil || tools != original {
 		t.Fatal("changed operator tools")
+	}
+}
+func TestRuntimeChangeGuard(t *testing.T) {
+	e := newUpdateTestEnv(t)
+	install, asset := runtimeFixture(t, "one")
+	cfg := managedConfig(t, e, asset)
+	if err := e.verifyRollbackRuntime(t.Context(), selfupdate.BackupRecord{InstallDir: install}); err == nil {
+		t.Fatal("managed host accepted unbundled backup")
+	}
+	unlock, err := e.lockRuntimeChange(asset.RuntimeSHA256, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.lockRuntimeChange(asset.RuntimeSHA256, false); err == nil {
+		t.Fatal("root not locked")
+	}
+	unlock()
+	if err = os.Mkdir(filepath.Join(cfg.Root, "retained"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.lockRuntimeChange(asset.RuntimeSHA256, false); err == nil || !strings.Contains(err.Error(), "retained") {
+		t.Fatalf("guard: %v", err)
+	}
+}
+
+func TestForceRepairManagedCopies(t *testing.T) {
+	e := newUpdateTestEnv(t)
+	ctx := t.Context()
+	stage, asset := runtimeFixture(t, "next")
+	c := releaseChange{stage: stage, install: t.TempDir(), asset: asset, host: selfupdate.HostEnv{ManagedCrosvm: true, ManagedHelper: true}}
+	if err := e.stageRuntimeSet(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(c.install, setup.RuntimeFolder, asset.RuntimeSHA256, "qemu", "next.dll"),
+		filepath.Join(e.layout.BaselineInputs, "runtime", asset.RuntimeSHA256, "runtime", "gfxstream_backend.dll"),
+		filepath.Join(e.layout.BaselineInputs, "bivouac-linux-"+asset.LinuxHelperSHA256)} {
+		if err := os.WriteFile(path, []byte("damaged"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.stageRuntimeSet(ctx, c); err == nil {
+		t.Fatal("silent repair")
+	}
+	c.force = true
+	if err := e.stageRuntimeSet(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.verifyRuntimeSet(ctx, c.host, c.install, asset.RuntimeSHA256, asset.LinuxHelperSHA256); err != nil {
+		t.Fatal(err)
 	}
 }

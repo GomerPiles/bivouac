@@ -285,7 +285,7 @@ func WindowsRuntimePin(sums map[string]string) (string, error) {
 		return "", err
 	}
 	if actual != pin {
-		return "", errors.New("Windows runtime digest differs from its directory name")
+		return "", errors.New("the Windows runtime digest differs from its directory name")
 	}
 	return pin, nil
 }

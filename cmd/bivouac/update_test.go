@@ -217,7 +217,8 @@ func TestUpdateWithIdleManager(t *testing.T) {
 		during, after control.Mode
 	}{
 		{"breaking cutover", false, nil, false, control.ModeOff, control.ModeOff},
-		{"compatible update", true, nil, false, control.ModeOn, control.ModeOn},
+		{"compatible update", true, nil, false, control.ModeOff, control.ModeOn},
+		{"failed verification", true, swapErr, false, control.ModeOff, control.ModeOff},
 		{"originals restored", false, swapErr, true, control.ModeOff, control.ModeOn},
 		{"partial restore", false, swapErr, false, control.ModeOff, control.ModeOff},
 	} {
