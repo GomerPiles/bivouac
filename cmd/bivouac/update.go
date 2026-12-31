@@ -29,8 +29,8 @@ const updateHelp = `usage: bivouac update <command> [flags]
 Flags for check/apply:
   --version vX.Y.Z    target a specific release tag instead of latest
 Flags for apply:
-  --allow-breaking    allow upgrades that change guest-agent, recipe, or Windows HCS contracts
-  --force             reinstall even if the target version matches the installed version
+  --allow-breaking    allow upgrades that change guest, recipe, HCS or external Crosvm contracts
+  --force             reinstall or repair verified tools even at the current version
   --no-restart        do not restart the daemon after applying
 Flags for rollback:
   --no-restart        do not restart the daemon after rolling back
@@ -160,8 +160,11 @@ func (e env) buildHostEnv(installDir string) (selfupdate.HostEnv, error) {
 			case "hcs":
 				host.HasHCS = true
 			case "crosvm":
-				if p.Crosvm != nil && usesBundledCrosvmHelper(p.Crosvm.Helper, installDir) {
-					host.CrosvmUsesBundledHelper = true
+				if v := p.Crosvm; v != nil {
+					host.ManagedCrosvm = host.ManagedCrosvm || v.ManagedRuntime
+					host.ExternalCrosvm = host.ExternalCrosvm || !v.ManagedRuntime
+					host.ManagedHelper = host.ManagedHelper || v.ManagedHelper
+					host.CrosvmUsesBundledHelper = host.CrosvmUsesBundledHelper || usesBundledCrosvmHelper(v.Helper, installDir)
 				}
 			}
 		}
@@ -211,6 +214,9 @@ func (e env) updateStatus(out io.Writer) error {
 	}
 	_, _ = fmt.Fprintf(out, "version:          %s (%s/%s)\n", version(), runtime.GOOS, runtime.GOARCH)
 	_, _ = fmt.Fprintf(out, "contracts:        guest_agent=%d windows_contract=%d\n", guestagent.Version, guestagent.WindowsContract)
+	if runtime.GOOS == "windows" {
+		_, _ = fmt.Fprintf(out, "Crosvm contract:  %d\n", selfupdate.CrosvmContract)
+	}
 	if st.CheckedAt.IsZero() {
 		_, _ = fmt.Fprintln(out, "last check:       never (run `bivouac update check`)")
 	} else {
@@ -235,9 +241,12 @@ func (e env) updateStatus(out io.Writer) error {
 	if st.PendingTx != nil {
 		_, _ = fmt.Fprintf(out, "pending recovery: interrupted %s to %s (run `bivouac update rollback`)\n", st.PendingTx.Operation, st.PendingTx.TargetVersion)
 	}
-	if st.Backup != nil {
+	switch {
+	case st.Backup != nil && st.Backup.Repair:
+		_, _ = fmt.Fprintln(out, "rollback backup:  unavailable (repaired a damaged installation)")
+	case st.Backup != nil:
 		_, _ = fmt.Fprintf(out, "rollback backup:  %s (saved %s in %s)\n", st.Backup.Version, st.Backup.SavedAt.UTC().Format(time.RFC3339), st.Backup.InstallDir)
-	} else {
+	default:
 		_, _ = fmt.Fprintln(out, "rollback backup:  none")
 	}
 	return nil
@@ -293,6 +302,13 @@ func (e env) updateApply(ctx context.Context, targetVer string, allowBreaking, f
 	return e.runUpdateApply(ctx, src, filepath.Dir(exe), targetVer, allowBreaking, force, noRestart, out)
 }
 
+type releaseChange struct {
+	host           selfupdate.HostEnv
+	asset          selfupdate.Asset
+	stage, install string
+	force          bool
+}
+
 func (e env) runUpdateApply(ctx context.Context, src selfupdate.Source, installDir, targetVer string, allowBreaking, force, noRestart bool, out io.Writer) error {
 	if err := e.checkNoPendingUpdate(); err != nil {
 		return err
@@ -325,7 +341,15 @@ func (e env) runUpdateApply(ctx context.Context, src selfupdate.Source, installD
 	}
 
 	// Stage and verify the full bundle before touching the running daemon.
-	stageRoot, err := os.MkdirTemp("", "bivouac-update-*")
+	store := e.selfUpdateStore()
+	if err := os.MkdirAll(store.Dir, 0700); err != nil {
+		return err
+	}
+	parent, err := filepath.EvalSymlinks(store.Dir)
+	if err != nil {
+		return err
+	}
+	stageRoot, err := os.MkdirTemp(parent, "bivouac-update-*")
 	if err != nil {
 		return err
 	}
@@ -348,23 +372,51 @@ func (e env) runUpdateApply(ctx context.Context, src selfupdate.Source, installD
 	}
 
 	files := bundleInstallFiles(host.Platform)
-	store := e.selfUpdateStore()
+	change := releaseChange{host: host, asset: asset, stage: staged.Dir, install: installDir, force: force}
+	if err := e.prepareReleaseRuntime(ctx, change, &store); err != nil {
+		return fmt.Errorf("prepare Windows runtime: %w", err)
+	}
+	if store.Repair {
+		_, _ = fmt.Fprintln(out, "Repairing damaged installed tools. The previous installation may be unavailable for rollback.")
+	}
 	// Breaking contract cutovers leave the daemon stopped (ModeOff) so
 	// admissions stay paused until vmhost/images are updated and `bivouac on` runs.
 	restartAfter := !noRestart && compat.Compatible
 	return e.withStoppedDaemon(ctx, restartAfter, e.updateLaunch(installDir), func() (bool, error) {
+		release, err := e.lockRuntimeChange(asset.RuntimeSHA256, force)
+		if err != nil {
+			return !store.Repair, err
+		}
+		defer release()
+		if force {
+			if err = e.stageRuntimeSet(ctx, change); err != nil {
+				return !store.Repair, fmt.Errorf("repair managed tools: %w", err)
+			}
+		}
+		if err = e.installedRuntime(ctx, host, installDir); err != nil {
+			if !force || ctx.Err() != nil {
+				return false, fmt.Errorf("installed tools changed before swap: %w", err)
+			}
+			store.Repair = true
+		} else {
+			store.Repair = false
+		}
 		backup, err := store.SwapFiles(host.Version, manifest.Version, staged.Dir, installDir, files)
 		if err != nil {
 			tx, readErr := store.PendingTransaction()
-			return readErr == nil && tx == nil, errors.Join(err, readErr)
+			return !store.Repair && readErr == nil && tx == nil, errors.Join(err, readErr)
 		}
 		installedBin := filepath.Join(installDir, files[0])
-		if err := checkBinaryRuns(ctx, installedBin, manifest.Version); err != nil {
+		err = checkBinaryRuns(ctx, installedBin, manifest.Version)
+		if err == nil {
+			err = e.checkInstalledTools(ctx, host, installDir, asset)
+		}
+		if err != nil {
 			_, _ = fmt.Fprintf(out, "New binary failed verification (%v); rolling back to %s...\n", err, backup.Version)
-			if _, rbErr := store.Rollback(); rbErr != nil {
-				return false, fmt.Errorf("installed binary failed (%w) and rollback failed (%w)", err, rbErr)
+			if rbErr := e.restoreUpdate(ctx, store, backup); rbErr != nil {
+				return false, fmt.Errorf("installed release failed (%w), recovery requires attention: %w", err, rbErr)
 			}
-			return true, fmt.Errorf("update rolled back: new binary failed verification: %w", err)
+			return compat.Compatible, fmt.Errorf("update rolled back: new binary failed verification: %w", err)
 		}
 		_ = store.SaveCheck(selfupdate.CheckStatus{
 			CheckedAt:        time.Now().UTC(),
@@ -373,6 +425,9 @@ func (e env) runUpdateApply(ctx context.Context, src selfupdate.Source, installD
 			Compatibility:    compat,
 		})
 		_, _ = fmt.Fprintf(out, "Updated bivouac %s -> %s in %s\n", host.Version, manifest.Version, installDir)
+		if store.Repair {
+			_, _ = fmt.Fprintln(out, "Rollback unavailable because the previous installation was damaged.")
+		}
 		for _, n := range compat.Notices {
 			_, _ = fmt.Fprintf(out, "notice: %s\n", n)
 		}
@@ -390,19 +445,71 @@ func (e env) updateRollback(ctx context.Context, noRestart bool, out io.Writer) 
 	if err != nil {
 		return err
 	}
-	return e.withStoppedDaemon(ctx, !noRestart, e.updateLaunch(backup.InstallDir), func() (bool, error) {
-		rec, err := store.Rollback()
+	tx, err := store.PendingTransaction()
+	if err != nil {
+		return err
+	}
+	if backup.Repair && tx == nil {
+		return errors.New("rollback unavailable because the previous installation was damaged")
+	}
+	if !backup.Repair {
+		if err := e.verifyRollbackRuntime(ctx, backup); err != nil {
+			return fmt.Errorf("cannot verify previous runtime: %w", err)
+		}
+	}
+	host, err := e.buildHostEnv(backup.InstallDir)
+	if err != nil {
+		return err
+	}
+	if host.ExternalCrosvm && backup.CrosvmContract != selfupdate.CrosvmContract {
+		noRestart = true
+		_, _ = fmt.Fprintln(out, "External Crosvm contract changes on rollback. Mode will remain off. Restore compatible tools before running bivouac on.")
+	}
+	return e.withStoppedDaemon(ctx, !noRestart && !backup.Repair, e.updateLaunch(backup.InstallDir), func() (bool, error) {
+		release, err := e.lockRuntimeChange(backup.RuntimeSHA256, false)
 		if err != nil {
+			return tx == nil, err
+		}
+		defer release()
+		if err := e.restoreUpdate(ctx, store, backup); err != nil {
 			return false, err
 		}
-		_, _ = fmt.Fprintf(out, "Rolled back bivouac to %s in %s\n", rec.Version, rec.InstallDir)
+		_, _ = fmt.Fprintf(out, "Rolled back bivouac to %s in %s\n", backup.Version, backup.InstallDir)
 		return false, nil
 	})
 }
 
+// Recheck after the drain and verify the actual restored CLI before allowing
+// either automatic or operator-requested recovery to resume jobs.
+func (e env) restoreUpdate(ctx context.Context, store selfupdate.Store, backup selfupdate.BackupRecord) error {
+	current, err := store.VerifyBackup()
+	if err != nil {
+		return err
+	}
+	if current.ID != backup.ID {
+		return errors.New("rollback target changed during drain")
+	}
+	if !current.Repair {
+		if err = e.verifyRollbackRuntime(ctx, current); err != nil {
+			return fmt.Errorf("previous runtime changed during drain: %w", err)
+		}
+	}
+	restored, err := store.Rollback()
+	if err != nil {
+		return err
+	}
+	if restored.Repair {
+		return errors.New("restored the original files from an interrupted repair. Run update apply --force before starting jobs")
+	}
+	if err = e.verifyRestoredTools(ctx, restored); err != nil {
+		return fmt.Errorf("restored tools failed verification: %w", err)
+	}
+	return nil
+}
+
 func bundleInstallFiles(platform string) []string {
 	if platform == "windows/amd64" {
-		return []string{"bivouac.exe", "bivouac-vmhost.exe", "bivouac-linux-amd64"}
+		return []string{"bivouac.exe", "bivouac-vmhost.exe", "bivouac-linux-amd64", "THIRD-PARTY-NOTICES.txt"}
 	}
 	return []string{"bivouac", "bivouac-linux-arm64"}
 }

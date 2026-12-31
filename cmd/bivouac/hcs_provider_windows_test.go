@@ -23,7 +23,7 @@ func TestHCSReadinessUsesDaemonLogger(t *testing.T) {
 	cfg := &config.Config{Providers: map[string]config.Provider{
 		"windows": {Type: "hcs", HCS: &config.HCS{Image: "windows", GuestName: "bivouac-image", GuestUser: "ciuser", CPU: 4, MemoryGB: 8, RunnerDir: `C:\actions-runner`}},
 	}}
-	providers, err := buildProviders(t.Context(), cfg, store, t.TempDir(), log)
+	providers, err := (env{}).buildProviders(t.Context(), cfg, store, log)
 	if err != nil {
 		t.Fatal(err)
 	}

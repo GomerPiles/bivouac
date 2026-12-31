@@ -18,6 +18,9 @@ type HostEnv struct {
 	HasMacOSVZ              bool
 	HasLinuxVZ              bool
 	HasHCS                  bool
+	ManagedCrosvm           bool
+	ExternalCrosvm          bool
+	ManagedHelper           bool
 	CrosvmUsesBundledHelper bool
 	VMHostInstalled         bool
 }
@@ -79,7 +82,18 @@ func CheckCompatibility(target Manifest, env HostEnv) Compatibility {
 		}
 	}
 
-	if env.CrosvmUsesBundledHelper && asset.LinuxHelperSHA256 != "" {
+	if env.ExternalCrosvm {
+		if target.Contracts.Crosvm != CrosvmContract {
+			c.Compatible = false
+			c.Breaking = append(c.Breaking, fmt.Sprintf("Crosvm contract changes (%d -> %d). Coordinate operator-managed runtime replacement", CrosvmContract, target.Contracts.Crosvm))
+		} else {
+			c.Notices = append(c.Notices, "operator-managed Crosvm tools remain unchanged")
+		}
+	}
+	if env.ManagedCrosvm {
+		c.Notices = append(c.Notices, "managed Crosvm tools switch with the Windows release")
+	}
+	if (env.ManagedHelper || env.CrosvmUsesBundledHelper) && asset.LinuxHelperSHA256 != "" {
 		c.Notices = append(c.Notices, "bundled Linux AMD64 helper will be updated; Crosvm falls back to upload until prepared images are rebuilt")
 	}
 

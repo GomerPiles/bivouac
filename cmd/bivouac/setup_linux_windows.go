@@ -74,6 +74,9 @@ func (w wizard) prepareLinux(ctx context.Context, l paths.Layout, saved *config.
 	var guest config.Crosvm
 	if saved != nil {
 		guest = *saved.Providers["linux"].Crosvm
+		if err := resolveRuntime(ctx, l.BaselineInputs, &guest, bundledCrosvmSHA256); err != nil {
+			return guest, err
+		}
 		if !w.on("check-linux") {
 			return guest, setup.CheckLinux(guest)
 		}

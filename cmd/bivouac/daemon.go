@@ -102,7 +102,7 @@ func (e env) run(ctx context.Context, args []string) error {
 			log.Warn("runner retirement checks unavailable", "error", err)
 		}
 	}
-	providers, err := buildProviders(ctx, cfg, store, e.layout.VMs, log)
+	providers, err := e.buildProviders(ctx, cfg, store, log)
 	if err != nil {
 		return fail(err)
 	}
@@ -213,12 +213,12 @@ func clientsFor(cfg *config.Config, auth github.AppAuth) (github.ScaleSets, gith
 	return c, nil, err
 }
 
-func buildProviders(ctx context.Context, cfg *config.Config, store *state.Store, vms string, log *slog.Logger) (map[string]provider.Provider, error) {
+func (e env) buildProviders(ctx context.Context, cfg *config.Config, store *state.Store, log *slog.Logger) (map[string]provider.Provider, error) {
 	out := map[string]provider.Provider{}
 	for name, p := range cfg.Providers {
 		switch p.Type {
 		case "crosvm":
-			lp, err := buildLinuxProvider(ctx, name, *p.Crosvm, store, log)
+			lp, err := e.buildLinuxProvider(ctx, name, *p.Crosvm, store, log)
 			if err != nil {
 				closeProviders(out)
 				return nil, err
@@ -248,7 +248,7 @@ func buildProviders(ctx context.Context, cfg *config.Config, store *state.Store,
 				closeProviders(out)
 				return nil, err
 			}
-			tp, err := vz.New(name, *p.VZ, vz.GuestRuntime{OS: p.VZ.RunnerOS(), Helper: p.VZ.Helper}, store.ControllerID(), vms, nil, log)
+			tp, err := vz.New(name, *p.VZ, vz.GuestRuntime{OS: p.VZ.RunnerOS(), Helper: p.VZ.Helper}, store.ControllerID(), e.layout.VMs, nil, log)
 			if err != nil {
 				closeProviders(out)
 				return nil, err

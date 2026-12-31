@@ -106,7 +106,7 @@ func (e env) doctorTo(ctx context.Context, args []string, out io.Writer) error {
 				add("FAIL", "state", err.Error())
 				continue
 			}
-			lp, err := buildLinuxProvider(ctx, name, *p.Crosvm, st, slog.Default())
+			lp, err := e.buildLinuxProvider(ctx, name, *p.Crosvm, st, slog.Default())
 			if err != nil {
 				add("FAIL", "crosvm "+name, err.Error())
 				continue

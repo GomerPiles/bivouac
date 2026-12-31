@@ -18,7 +18,10 @@ func linuxOptions(name, controller string, cfg config.Crosvm) crosvm.Options {
 		BaselineName: cfg.BaselineName, Baseline: cfg.Baseline, Kernel: cfg.Kernel, KernelSHA256: cfg.KernelSHA256, Initrd: cfg.Initrd, InitrdSHA256: cfg.InitrdSHA256, GPU: cfg.GPU}
 }
 
-func buildLinuxProvider(_ context.Context, name string, cfg config.Crosvm, store *state.Store, log *slog.Logger) (*crosvm.Provider, error) {
+func (e env) buildLinuxProvider(ctx context.Context, name string, cfg config.Crosvm, store *state.Store, log *slog.Logger) (*crosvm.Provider, error) {
+	if err := e.resolveManagedTools(ctx, &cfg); err != nil {
+		return nil, err
+	}
 	opts := linuxOptions(name, store.ControllerID(), cfg)
 	backend, err := crosvm.OpenBackend(opts, log)
 	if err != nil {

@@ -526,7 +526,16 @@ replacement preserves the committed record on failure. See
 Windows setup selects Windows, Linux or both for one job slot.
 The Windows release CLI pins the bundled VM host, Linux helper and Linux
 runtime tree. Setup verifies the runtime before importing it into a private
-directory named by digest. See `internal/setup`.
+directory named by digest. The signed Windows asset identifies that digest.
+Setup marks bundled tools as managed. The CLI selects immutable copies by
+its embedded pins, so rollback restores the previous selection without
+rewriting the setup receipt. Factory checks keep the image's original
+helper. An external Crosvm requires coordinated replacement when its
+command interface changes in either direction. Managed runtime switches
+hold the empty instance roots locked after drain. A forced repair may
+replace damaged managed copies from the verified release. A backup of an
+unusable installation supports interrupted file recovery only.
+See `internal/winruntime`, `internal/setup` and `internal/selfupdate`.
 
 Install under the credential owner’s account. Credential Manager stores
 same-user generic items `bivouac/<item>` without a subprocess or plaintext

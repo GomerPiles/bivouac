@@ -138,7 +138,27 @@ For signed GitHub Releases, use `bivouac update`:
 `--no-restart` leave the saved mode off. Run `bivouac on` after cutover.
 If recovery is pending, run `bivouac update rollback` before enabling jobs.
 
-On Windows, update the separate VM host service using the
+On Windows, `update apply` stages the release runtime beside the CLI and
+refreshes the private copies selected by `managed_runtime` and
+`managed_helper`. Keep the digest directories and the original image helper
+for rollback and export. Old tool directories are retained.
+
+If an update reports damaged installed files, run `bivouac update apply
+--force` with the desired `--version`. This still verifies the download.
+After draining, it moves damaged runtime directories aside as
+`<digest>.damaged-*` and installs verified replacements. Check `update status`
+for rollback availability. A damaged previous installation cannot be used
+for ordinary rollback. If a runtime switch reports retained directories,
+inspect `vz list` and `vz cleanup --dry-run` before retrying.
+
+Explicit runtime paths stay fixed. If `update check` reports a Crosvm
+contract change, prepare compatible external tools before using
+`--allow-breaking`. A rollback across an external Crosvm contract change
+also leaves the host off until compatible tools are restored.
+Verify the installation with `setup --check-runtime`
+and `doctor` before resuming jobs.
+
+Update the separate Windows VM host service using the
 [coordinated HCS cutover](#coordinated-hcs-cutover-and-rollback).
 Replacing the running manager requires hard links. The next apply or
 rollback removes its recorded `.bivouac-prev-*` link after exit.
@@ -822,10 +842,8 @@ window during startup or shutdown. To change the setting later, edit
 Run `setup --plan --pool .\pool.toml` on a configured PC to compare the
 App settings, runner group and selected labels without contacting GitHub
 or stopping jobs. Use `status` for jobs, `runner status` for Actions runners
-and `update status` for the host CLI. The host update leaves the installed
-Crosvm runtime in place. Use a freshly extracted ZIP to provision another PC.
-[Update](#run-with-optional-login-startup) one PC at a
-time and check `doctor` before moving to the next.
+and `update status` for the host CLI. [Update](#run-with-optional-login-startup)
+one PC at a time and check `doctor` before moving to the next.
 
 ### Linux setup inputs
 
@@ -842,7 +860,8 @@ If setup reports memory pressure, close other applications and retry.
   capture and [guest storage](crosvm.md), and public internet access.
   Run `setup --check-linux --linux ubuntu` from the release ZIP.
   For a separate runtime supply `--linux-runtime DIR --runtime-sha256 HASH`
-  with the extracted `bivouac-runtime` directory and digest from its builder.
+  with the directory containing `runtime` and `qemu` and the digest from
+  its builder. The release ZIP places these under `bivouac-runtime/<digest>`.
 - **Custom cloud image** uses `--linux-cloud cloud.json`. Supply a trusted
   JSON object with `Disk`, `Kernel`, `Initrd` (absolute local paths or
   plain HTTPS URLs), `DiskSHA256`, `KernelSHA256` and `InitrdSHA256`.

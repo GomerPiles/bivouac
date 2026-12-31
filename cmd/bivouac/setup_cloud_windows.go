@@ -60,8 +60,9 @@ func (w wizard) cloudLinux(ctx context.Context, l paths.Layout) (config.Crosvm, 
 		return guest, err
 	}
 	bin := filepath.Dir(exe)
-	tools, pin := filepath.Join(bin, setup.RuntimeFolder), bundledCrosvmSHA256
-	if pin == "" || w.flags["linux-runtime"] != "" {
+	tools, pin := filepath.Join(bin, setup.RuntimeFolder, bundledCrosvmSHA256), bundledCrosvmSHA256
+	managed := pin != "" && w.flags["linux-runtime"] == ""
+	if !managed {
 		if w.flags["linux-runtime"] == "" {
 			_, _ = fmt.Fprintln(w.out, "This download omits the patched Crosvm and qemu-img tools. Extract the Windows release ZIP or supply a separately verified runtime directory and its digest.")
 		}
@@ -115,6 +116,7 @@ func (w wizard) cloudLinux(ctx context.Context, l paths.Layout) (config.Crosvm, 
 		return guest, errors.New("invalid NoCloud seed")
 	}
 	seedPin := fmt.Sprintf("%x", sha256.Sum256(image))
+	guest.ManagedRuntime = managed
 	guest.CloudRoot = true
 	guest.Root = filepath.Join(l.VMs, "linux")
 	guest.User, guest.SSHKey = linuxguest.CloudUser, key

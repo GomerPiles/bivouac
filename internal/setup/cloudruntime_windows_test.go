@@ -34,7 +34,7 @@ func TestImportRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := filepath.Join(stage, RuntimeFolder)
+	src := filepath.Join(stage, RuntimeFolder, pin)
 	if err := VerifyRuntime(t.Context(), src, pin); err != nil {
 		t.Fatal(err)
 	}
@@ -60,6 +60,19 @@ func TestImportRuntime(t *testing.T) {
 	if _, err := os.Stat(extra); err != nil {
 		t.Fatal("changed an existing runtime")
 	}
+	if err := RepairRuntime(t.Context(), src, pin, parent); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyRuntime(t.Context(), dst, pin); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := filepath.Glob(dst + ".damaged-*")
+	if err != nil || len(kept) != 1 {
+		t.Fatal("lost original tree")
+	}
+	if _, err := os.Stat(filepath.Join(kept[0], "qemu", "extra.dll")); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRuntimeRejectsChangedBundle(t *testing.T) {
@@ -76,7 +89,7 @@ func TestRuntimeRejectsChangedBundle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		src := filepath.Join(stage, RuntimeFolder)
+		src := filepath.Join(stage, RuntimeFolder, pin)
 		switch change {
 		case "missing":
 			err = os.Remove(filepath.Join(src, "runtime", "render.dll"))

@@ -81,6 +81,7 @@ func (w wizard) captureLinux(ctx context.Context, l paths.Layout, source config.
 			return source, err
 		}
 		if strings.EqualFold(filepath.Clean(source.Helper), filepath.Join(filepath.Dir(exe), "bivouac-linux-amd64")) {
+			source.ManagedHelper = w.flags["linux-helper"] == ""
 			source.Helper, err = stageLinuxHelper(l.BaselineInputs, source.Helper, bundledLinuxHelperSHA256)
 			if err != nil {
 				return source, err

@@ -38,7 +38,7 @@ func TestUpdateCheckStatusAndHint(t *testing.T) {
 		Schema:      selfupdate.SchemaVersion,
 		Version:     "v9.9.9",
 		PublishedAt: time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC),
-		Contracts:   selfupdate.Contracts{GuestAgentVersion: guestagent.Version, WindowsContract: guestagent.WindowsContract},
+		Contracts:   selfupdate.Contracts{Crosvm: selfupdate.CrosvmContract, GuestAgentVersion: guestagent.Version, WindowsContract: guestagent.WindowsContract},
 		Assets: map[string]selfupdate.Asset{
 			"darwin/arm64": {
 				Name:   "bivouac-darwin-arm64.tar.gz",
@@ -47,6 +47,7 @@ func TestUpdateCheckStatusAndHint(t *testing.T) {
 				Size:   7,
 			},
 			"windows/amd64": {
+				RuntimeSHA256: strings.Repeat("a", 64), VMHostSHA256: strings.Repeat("b", 64), LinuxHelperSHA256: strings.Repeat("c", 64),
 				Name:   "bivouac-windows-amd64.zip",
 				URL:    "https://github.com/GomerPiles/bivouac/releases/download/v9.9.9/bivouac-windows-amd64.zip",
 				SHA256: hex.EncodeToString(archiveDigest[:]),
@@ -216,7 +217,8 @@ func TestUpdateWithIdleManager(t *testing.T) {
 		during, after control.Mode
 	}{
 		{"breaking cutover", false, nil, false, control.ModeOff, control.ModeOff},
-		{"compatible update", true, nil, false, control.ModeOn, control.ModeOn},
+		{"compatible update", true, nil, false, control.ModeOff, control.ModeOn},
+		{"failed verification", true, swapErr, false, control.ModeOff, control.ModeOff},
 		{"originals restored", false, swapErr, true, control.ModeOff, control.ModeOn},
 		{"partial restore", false, swapErr, false, control.ModeOff, control.ModeOff},
 	} {

@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/GomerPiles/bivouac/internal/selfupdate"
+	"github.com/GomerPiles/bivouac/internal/winruntime"
 )
 
 func TestBuildManifestSignsAndVerifies(t *testing.T) {
@@ -45,10 +46,38 @@ func TestBuildManifestSignsAndVerifies(t *testing.T) {
 	// Create minimal zip with SHA256SUMS.
 	var zbuf bytes.Buffer
 	zw := zip.NewWriter(&zbuf)
-	w, _ := zw.Create("SHA256SUMS")
-	_, _ = w.Write([]byte(hex.EncodeToString(helperWin[:]) + "  bivouac-linux-amd64\n" +
-		hex.EncodeToString(vmhostWin[:]) + "  bivouac-vmhost.exe\n"))
-	_ = zw.Close()
+	var sums strings.Builder
+	add := func(name, content string) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256([]byte(content))
+		sums.WriteString(hex.EncodeToString(digest[:]) + "  " + name + "\n")
+	}
+	files := map[string]string{}
+	for _, name := range []string{"runtime/crosvm.exe", "runtime/gfxstream_backend.dll", "qemu/qemu-img.exe"} {
+		digest := sha256.Sum256([]byte(name))
+		files[name] = hex.EncodeToString(digest[:])
+	}
+	pin, err := winruntime.Digest(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range files {
+		add("bivouac-runtime/"+pin+"/"+name, name)
+	}
+	add("bivouac.exe", "manager")
+	add("bivouac-linux-amd64", "win-helper")
+	add("bivouac-vmhost.exe", "win-vmhost")
+	add("THIRD-PARTY-NOTICES.txt", "notices")
+	add("SHA256SUMS", sums.String())
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(winPath, zbuf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -79,8 +108,8 @@ func TestBuildManifestSignsAndVerifies(t *testing.T) {
 		t.Fatalf("decode manifest: %v", err)
 	}
 	if m.Assets["darwin/arm64"].LinuxHelperSHA256 != hex.EncodeToString(helperMac[:]) ||
-		m.Assets["windows/amd64"].VMHostSHA256 != hex.EncodeToString(vmhostWin[:]) ||
-		m.Contracts.VZLinuxRunnerSHA256 == "" {
+		m.Assets["windows/amd64"].LinuxHelperSHA256 != hex.EncodeToString(helperWin[:]) || m.Assets["windows/amd64"].VMHostSHA256 != hex.EncodeToString(vmhostWin[:]) ||
+		m.Assets["windows/amd64"].RuntimeSHA256 != pin || m.Contracts.Crosvm != selfupdate.CrosvmContract || m.Contracts.VZLinuxRunnerSHA256 == "" {
 		t.Fatalf("unexpected companion hashes or runner pin: %+v %+v", m.Assets, m.Contracts)
 	}
 

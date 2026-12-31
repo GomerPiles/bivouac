@@ -207,7 +207,7 @@ func (e env) withStoppedDaemon(ctx context.Context, restart bool, prepare func(c
 	}
 	// A login task can resume a saved "on" even when no manager was
 	// running to drain. Persist the cutover before changing any binary.
-	pause := !wasRunning && !restart && prevMode != control.ModeOff
+	pause := !wasRunning && prevMode != control.ModeOff
 	if pause {
 		if err := e.files.WriteMode(control.ModeOff); err != nil {
 			_ = daemonLock.Release()
@@ -215,7 +215,7 @@ func (e env) withStoppedDaemon(ctx context.Context, restart bool, prepare func(c
 		}
 	}
 	restoreDaemon, fnErr := fn()
-	if pause && fnErr != nil && restoreDaemon {
+	if pause && ((fnErr == nil && restart) || (fnErr != nil && restoreDaemon)) {
 		fnErr = errors.Join(fnErr, e.files.WriteMode(prevMode))
 	}
 	_ = daemonLock.Release()

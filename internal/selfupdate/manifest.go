@@ -20,6 +20,8 @@ import (
 const (
 	// SchemaVersion is the release.json format version.
 	SchemaVersion = 1
+	// CrosvmContract identifies the required Windows VMM command and runtime interface.
+	CrosvmContract = 1
 	// DefaultRepo is the canonical GitHub repository publishing bivouac releases.
 	DefaultRepo = "GomerPiles/bivouac"
 	// MaxArchiveBytes bounds downloaded release bundle size (256 MiB).
@@ -48,6 +50,7 @@ type Manifest struct {
 // Contracts records binary/image protocol compatibility versions so hosts can
 // warn or refuse incompatible upgrades before draining.
 type Contracts struct {
+	Crosvm              int    `json:"crosvm,omitempty"`
 	GuestAgentVersion   int    `json:"guest_agent_version"`
 	WindowsContract     int    `json:"windows_contract"`
 	VZLinuxRecipe       string `json:"vz_linux_recipe,omitempty"`
@@ -57,6 +60,7 @@ type Contracts struct {
 
 // Asset describes one platform bundle archive and its pinned companion hashes.
 type Asset struct {
+	RuntimeSHA256     string `json:"runtime_sha256,omitempty"`
 	Name              string `json:"name"`
 	URL               string `json:"url"`
 	SHA256            string `json:"sha256"`
@@ -147,6 +151,9 @@ func (m Manifest) Validate() error {
 	for platform, a := range m.Assets {
 		if platform != "darwin/arm64" && platform != "windows/amd64" {
 			return fmt.Errorf("unsupported release platform %q", platform)
+		}
+		if platform == "windows/amd64" && (m.Contracts.Crosvm < 1 || !validSHA256(a.RuntimeSHA256) || !validSHA256(a.LinuxHelperSHA256) || !validSHA256(a.VMHostSHA256)) {
+			return errors.New("missing Windows runtime contract or invalid companion digest")
 		}
 		if a.Name == "" || strings.ContainsAny(a.Name, `/\`) {
 			return fmt.Errorf("invalid asset name for %s", platform)

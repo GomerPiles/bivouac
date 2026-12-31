@@ -22,6 +22,9 @@ import (
 // can never race with or overwrite rollback metadata.
 type Store struct {
 	Dir string
+	// The current CLI selects an immutable runtime by digest. The journal retains that selection for offline recovery.
+	InstalledRuntimeSHA256 string
+	Repair                 bool
 	// replaceFn overrides file replacement in crash-injection tests.
 	replaceFn func(src, dst string) (string, error)
 }
@@ -37,12 +40,15 @@ type CheckStatus struct {
 
 // BackupRecord describes the previous installed binaries saved before a swap (backup.json).
 type BackupRecord struct {
-	ID         string            `json:"id"`
-	Version    string            `json:"version"`
-	SavedAt    time.Time         `json:"saved_at"`
-	InstallDir string            `json:"install_dir"`
-	Files      map[string]string `json:"files"`           // pre-existing filename -> sha256
-	Added      []string          `json:"added,omitempty"` // newly added companion filenames to remove on rollback
+	RuntimeSHA256  string            `json:"runtime_sha256,omitempty"`
+	CrosvmContract int               `json:"crosvm_contract,omitempty"`
+	Repair         bool              `json:"repair,omitempty"`
+	ID             string            `json:"id"`
+	Version        string            `json:"version"`
+	SavedAt        time.Time         `json:"saved_at"`
+	InstallDir     string            `json:"install_dir"`
+	Files          map[string]string `json:"files"`           // pre-existing filename -> sha256
+	Added          []string          `json:"added,omitempty"` // newly added companion filenames to remove on rollback
 }
 
 // Transaction journals an in-progress swap before mutating installDir so a
@@ -223,6 +229,9 @@ func (s Store) loadVerifiedRollbackLocked() (BackupRecord, bool, error) {
 }
 
 func (s Store) verifyBackupFiles(rec BackupRecord) error {
+	if rec.RuntimeSHA256 != "" && !validSHA256(rec.RuntimeSHA256) {
+		return errors.New("invalid backup runtime digest")
+	}
 	if !validBackupID(rec.ID) {
 		return errors.New("invalid backup identifier")
 	}
@@ -288,11 +297,14 @@ func (s Store) SwapFiles(currentVersion, targetVersion, stagedDir, installDir st
 	}()
 
 	rec := BackupRecord{
-		ID:         id,
-		Version:    currentVersion,
-		SavedAt:    time.Now().UTC(),
-		InstallDir: installDir,
-		Files:      make(map[string]string, len(files)),
+		RuntimeSHA256:  s.InstalledRuntimeSHA256,
+		Repair:         s.Repair,
+		CrosvmContract: CrosvmContract,
+		ID:             id,
+		Version:        currentVersion,
+		SavedAt:        time.Now().UTC(),
+		InstallDir:     installDir,
+		Files:          make(map[string]string, len(files)),
 	}
 	for _, name := range files {
 		src := filepath.Join(installDir, name)
