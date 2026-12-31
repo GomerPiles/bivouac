@@ -88,7 +88,7 @@ memory_gb = 4
 	if err != nil {
 		t.Fatal(err)
 	}
-	providers, err := buildProviders(context.Background(), cfg, store, t.TempDir(), nil)
+	providers, err := (env{}).buildProviders(context.Background(), cfg, store, nil)
 	if runtime.GOOS != "windows" {
 		if providers != nil || err == nil {
 			t.Fatal("Sandbox built outside Windows")

@@ -42,11 +42,8 @@ func runtimeFixture(t *testing.T, version string) (string, selfupdate.Asset) {
 	return stage, selfupdate.Asset{RuntimeSHA256: pin, LinuxHelperSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(version)))}
 }
 
-func TestManagedRuntimeSwapAndRollback(t *testing.T) {
-	e := newUpdateTestEnv(t)
-	ctx := t.Context()
-	install, old := runtimeFixture(t, "old")
-	stage, next := runtimeFixture(t, "next")
+func managedConfig(t *testing.T, e env, old selfupdate.Asset) config.Crosvm {
+	t.Helper()
 	layout := e.layout
 	size, err := setup.Size(hostinfo.Info{CPUs: 12, MemoryBytes: 16 << 30})
 	if err != nil {
@@ -62,6 +59,30 @@ func TestManagedRuntimeSwapAndRollback(t *testing.T) {
 	if err = os.WriteFile(layout.Config, data, 0600); err != nil {
 		t.Fatal(err)
 	}
+	return input
+}
+
+func TestManagedProviderCommandsResolveTools(t *testing.T) {
+	e := newUpdateTestEnv(t)
+	managedConfig(t, e, selfupdate.Asset{LinuxHelperSHA256: strings.Repeat("b", 64)})
+	for _, args := range [][]string{{"list"}, {"cleanup", "--dry-run"}} {
+		if err := e.vzCmd(t.Context(), args); err == nil || !strings.Contains(err.Error(), "private Crosvm runtime") {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+}
+
+func TestManagedRuntimeSwapAndRollback(t *testing.T) {
+	e := newUpdateTestEnv(t)
+	ctx := t.Context()
+	install, old := runtimeFixture(t, "old")
+	stage, next := runtimeFixture(t, "next")
+	layout := e.layout
+	managedConfig(t, e, old)
+	data, err := os.ReadFile(layout.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
 	host, err := e.buildHostEnv(install)
 	if err != nil || !host.ManagedCrosvm || !host.ManagedHelper {
 		t.Fatal(err)
@@ -75,7 +96,7 @@ func TestManagedRuntimeSwapAndRollback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = e.bindTools(ctx, cfg, asset.RuntimeSHA256, asset.LinuxHelperSHA256); err != nil {
+		if err = e.bindTools(ctx, cfg.Providers["linux"].Crosvm, asset.RuntimeSHA256, asset.LinuxHelperSHA256); err != nil {
 			t.Fatal(err)
 		}
 		v := cfg.Providers["linux"].Crosvm
@@ -127,8 +148,7 @@ func TestExternalRuntimePreserved(t *testing.T) {
 	}
 	tools := config.Crosvm{Binary: "external", Helper: "pinned"}
 	original := tools
-	c := &config.Config{Providers: map[string]config.Provider{"linux": {Crosvm: &tools}}}
-	if err := e.bindTools(t.Context(), c, asset.RuntimeSHA256, asset.LinuxHelperSHA256); err != nil || tools != original {
+	if err := e.bindTools(t.Context(), &tools, asset.RuntimeSHA256, asset.LinuxHelperSHA256); err != nil || tools != original {
 		t.Fatal("changed operator tools")
 	}
 }

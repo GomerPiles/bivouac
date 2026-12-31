@@ -9,7 +9,7 @@ import (
 	"github.com/GomerPiles/bivouac/internal/selfupdate"
 )
 
-func (env) resolveManagedTools(context.Context, *config.Config) error { return nil }
+func (env) resolveManagedTools(context.Context, *config.Crosvm) error { return nil }
 func (env) prepareReleaseRuntime(context.Context, selfupdate.HostEnv, selfupdate.Asset, string, string, *selfupdate.Store) error {
 	return nil
 }

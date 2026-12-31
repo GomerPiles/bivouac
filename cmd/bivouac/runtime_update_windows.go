@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"time"
@@ -32,26 +33,25 @@ func resolveRuntime(ctx context.Context, inputs string, v *config.Crosvm, pin st
 	return nil
 }
 
-func (e env) resolveManagedTools(ctx context.Context, c *config.Config) error {
-	return e.bindTools(ctx, c, bundledCrosvmSHA256, bundledLinuxHelperSHA256)
+func (e env) resolveManagedTools(ctx context.Context, v *config.Crosvm) error {
+	return e.bindTools(ctx, v, bundledCrosvmSHA256, bundledLinuxHelperSHA256)
 }
 
-func (e env) bindTools(ctx context.Context, c *config.Config, pin, helper string) error {
-	for _, p := range c.Providers {
-		v := p.Crosvm
-		if v == nil {
-			continue
-		}
-		if err := resolveRuntime(ctx, e.layout.BaselineInputs, v, pin); err != nil {
-			return err
-		}
-		// Factory checks and exports still need the helper used at capture.
-		if v.ManagedHelper {
-			v.Helper = filepath.Join(e.layout.BaselineInputs, "bivouac-linux-"+helper)
-			if _, err := verifyCompanion(v.Helper, helper); err != nil {
-				return err
-			}
-		}
+func (e env) bindTools(ctx context.Context, v *config.Crosvm, pin, helper string) error {
+	if err := resolveRuntime(ctx, e.layout.BaselineInputs, v, pin); err != nil {
+		return fmt.Errorf("private Crosvm runtime: %w", err)
+	}
+	// Factory checks and exports still need the helper used at capture.
+	if v.ManagedHelper {
+		v.Helper = filepath.Join(e.layout.BaselineInputs, "bivouac-linux-"+helper)
+		return verifyPrivateHelper(v.Helper, helper)
+	}
+	return nil
+}
+
+func verifyPrivateHelper(path, pin string) error {
+	if _, err := verifyCompanion(path, pin); err != nil {
+		return errors.New("missing or damaged private Linux helper. Restore the matching helper in baseline inputs or run bivouac update apply --force")
 	}
 	return nil
 }
