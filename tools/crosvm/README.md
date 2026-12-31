@@ -6,8 +6,9 @@ Users need only `bivouac-windows-amd64.zip` from the release.
 
 ## Build on Windows x64
 
-Use PowerShell 7.4+, Git, Go, Python with pip, and rustup. From the
-repository root choose a short, unused local work path outside the checkout.
+Use PowerShell 7.4+, Git for Windows, Go, Python 3.12+ with pip, and rustup.
+Choose a short, unused work path outside the checkout without spaces for
+QEMU's configure script. Run from the repository root.
 
 ```powershell
 $work = Join-Path $env:TEMP 'bivouac-build'
@@ -28,6 +29,10 @@ the pinned MSYS2 archives. Publish `bivouac-windows-sources.txt` beside the
 binary ZIP. The same index starts the bundled notices. Keep the linked
 sources available while distributing binaries. Keep DLLs beside their
 executables.
+
+[build-qemu.py](build-qemu.py) builds only `qemu-img.exe` from the upstream
+QEMU archive with the same LLVM and Meson as gfxstream. The tool allows
+local raw and QCOW2 files, including zlib and Zstandard compression.
 
 The CLI embeds the digest of the staged tools. Test the extracted ZIP
 without development tools on PATH, then run

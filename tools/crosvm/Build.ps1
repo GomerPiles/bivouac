@@ -105,6 +105,14 @@ $env:PYTHONPATH = "$Work\py"
 $ninja = (Get-ChildItem -LiteralPath "$Work\py" -Filter ninja.exe -Recurse | Select-Object -First 1).FullName
 $env:PATH = "$(Split-Path $ninja);$llvm\bin;$env:PATH"
 
+$qemuVersion = '11.2.0'
+$qemuUrl = "https://download.qemu.org/qemu-$qemuVersion.tar.xz"
+$qemuHash = 'baae6eac4a6dbeffaff194e23f0fe7f72514480071bb2d0f0e9b70c3b4aaded5'
+$qemu = Get-VerifiedInput $qemuUrl $qemuHash
+Add-Content -LiteralPath $index -Value @(
+    '', 'qemu-img.exe (QEMU, GPL-2.0, Windows build adjustments in build-qemu.py)',
+    $qemuUrl, "SHA-256 $qemuHash"
+)
 Add-Content -LiteralPath $index -Value "`nMSYS2 source packages include the build recipes and patches."
 $packages = Get-Content -Raw -LiteralPath "$PSScriptRoot\msys2.json" | ConvertFrom-Json
 foreach ($pkg in $packages) {
@@ -115,7 +123,13 @@ foreach ($pkg in $packages) {
         '', "$($pkg.package)  $($pkg.license)", ($pkg.files -join ', '), $url, "SHA-256 $($pkg.sourceSHA256)"
     )
     $members = @($pkg.files | ForEach-Object { "ucrt64/bin/$_" })
-    $members += @(& $tar -tf $archive | Where-Object { $_ -match '^ucrt64/share/licenses/.+[^/]$|^ucrt64/lib/lib(slirp|glib-2\.0)\.dll\.a$' })
+    $members += @(& $tar -tf $archive | Where-Object {
+        $_ -match '^ucrt64/share/licenses/.+[^/]$|^ucrt64/lib/lib(slirp|glib-2\.0|intl|z|zstd)\.dll\.a$'
+    })
+    if ($pkg.files -match '^lib(glib-2\.0-0|pcre2-8-0|z-1|zstd)\.dll$') {
+        $members += 'ucrt64/include/', 'ucrt64/lib/pkgconfig/'
+    }
+    if ($pkg.files -contains 'libglib-2.0-0.dll') { $members += 'ucrt64/lib/glib-2.0/include/' }
     & $tar -xf $archive -C "$Work\packages" @members
     foreach ($dir in $pkg.dirs) {
         foreach ($file in $pkg.files) {
@@ -132,6 +146,15 @@ Copy-Item -LiteralPath "$runtime\libslirp-0.dll" -Destination $deps
 $env:CC = 'x86_64-w64-mingw32-clang'
 $env:CXX = 'x86_64-w64-mingw32-clang++'
 $env:AR = 'llvm-ar'
+$pkgconf = Get-VerifiedInput 'https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-pkgconf-1~3.0.9-1-any.pkg.tar.zst' '4ea9bdd77df366333b973771c2ec377e77a4354e60c16a4556af7d849494366f'
+& $tar -xf $pkgconf -C "$Work\packages" ucrt64/bin/pkg-config.exe ucrt64/bin/libpkgconf-8.dll
+& $python "$PSScriptRoot\build-qemu.py" $Work $qemu $Jobs
+$imgSource = [IO.File]::ReadAllText("$Work\qemu-$qemuVersion\qemu-img.c")
+Add-Content -LiteralPath $notices -Value $imgSource.Substring(0, $imgSource.IndexOf('*/') + 2)
+foreach ($file in 'LICENSE','COPYING','COPYING.LIB') {
+    Add-Notice "QEMU $file" "$Work\qemu-$qemuVersion\$file"
+}
+
 Set-Location -LiteralPath $gfx
 & $python -m mesonbuild.mesonmain setup build --buildtype=release -Dlog-level=info -Dcpp_link_args=-static -Dstrip=true --wrap-mode=nodownload
 & $ninja -C build -j $Jobs

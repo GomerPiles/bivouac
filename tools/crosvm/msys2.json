@@ -1,46 +1,5 @@
 [
   {
-    "package": "mingw-w64-ucrt-x86_64-brotli-1.2.1-2-any.pkg.tar.zst",
-    "sha256": "bbb3902c8d814bb32e8dee71859ec8742f74ed94ef3e8d2da23518caf329e168",
-    "source": "mingw-w64-brotli-1.2.1-2.src.tar.zst",
-    "sourceSHA256": "44b8240951571f703c4429b4742374dc4eb389f94351cc223efa8edd56deb304",
-    "license": "spdx:MIT",
-    "files": [
-      "libbrotlidec.dll",
-      "libbrotlienc.dll",
-      "libbrotlicommon.dll"
-    ],
-    "dirs": [
-      "qemu"
-    ]
-  },
-  {
-    "package": "mingw-w64-ucrt-x86_64-bzip2-1.0.8-4-any.pkg.tar.zst",
-    "sha256": "f03a2174034ddd2d96cecd34f617c5f8e2ef86c812b8d2bb3b8875257f2c8bfa",
-    "source": "mingw-w64-bzip2-1.0.8-4.src.tar.zst",
-    "sourceSHA256": "fd9360917314d1cbccb3cb15ed8450d1e56b8a9f733b606504aba52c52159e54",
-    "license": "custom",
-    "files": [
-      "libbz2-1.dll"
-    ],
-    "dirs": [
-      "qemu"
-    ]
-  },
-  {
-    "package": "mingw-w64-ucrt-x86_64-curl-winssl-8.24.0-1-any.pkg.tar.zst",
-    "sha256": "106c46e4aef6c2f5e9b3bd21fd2e48ad5c1bce0cfb77b6cd8c4987cfb9e50d1b",
-    "source": "mingw-w64-curl-8.24.0-1.src.tar.zst",
-    "sourceSHA256": "d018d9caf82229399e57e1e1abf685b37ce8196619667e0502e7ab9d34ade5ed",
-    "license": "spdx:MIT",
-    "files": [
-      "libcurl-4.dll"
-    ],
-    "dirs": [
-      "qemu"
-    ]
-  },
-  {
     "package": "mingw-w64-ucrt-x86_64-gettext-runtime-1.0-2-any.pkg.tar.zst",
     "sha256": "9d52ec4e0105073e8926d23a4343a049749c7a266981ca103194951d2c49040b",
     "source": "mingw-w64-gettext-1.0-2.src.tar.zst",
@@ -69,71 +28,6 @@
     ]
   },
   {
-    "package": "mingw-w64-ucrt-x86_64-gmp-6.3.0-3-any.pkg.tar.zst",
-    "sha256": "c9b9a57e997e450ce420adc8878aac8a5625b918f40eba399a38b0d2cbc5aa91",
-    "source": "mingw-w64-gmp-6.3.0-3.src.tar.zst",
-    "sourceSHA256": "b6c3b65a1d7139fd143b1bc5dd210e59cf5ec8b846692a044732bddfcfe24770",
-    "license": "spdx:LGPL-3.0-or-later AND GPL-2.0-or-later",
-    "files": [
-      "libgmp-10.dll"
-    ],
-    "dirs": [
-      "qemu"
-    ]
-  },
-  {
-    "package": "mingw-w64-ucrt-x86_64-gnutls-3.8.14-5-any.pkg.tar.zst",
-    "sha256": "cad8ca9e7b352bbcb5b7d186d980840e9d977b0da847af733a1ef0486e2b3f57",
-    "source": "mingw-w64-gnutls-3.8.14-5.src.tar.zst",
-    "sourceSHA256": "8de7a718d0182a34e2628eddb3fed31352275e6639eeab4a5d0959921d61ce5f",
-    "license": "spdx:GPL-3.0-or-later\nspdx:LGPL-2.1-or-later",
-    "files": [
-      "libgnutls-30.dll"
-    ],
-    "dirs": [
-      "qemu"
-    ]
-  },
-  {
-    "package": "mingw-w64-ucrt-x86_64-leancrypto-1.9.1-1-any.pkg.tar.zst",
-    "sha256": "d47538da711595db411e2c218d913a61a43da3cfd95da3728c6aed0005ead648",
-    "source": "mingw-w64-leancrypto-1.9.1-1.src.tar.zst",
-    "sourceSHA256": "36985fa99f9468095c1e73cdf3f315538ea78be3a2f29a0b577fb088c074e20c",
-    "license": "spdx:GPL-2.0-or-later\nLicenseRef-BSDvariant\nLicenseRef-leancrypto",
-    "files": [
-      "libleancrypto-1.9.dll"
-    ],
-    "dirs": [
-      "qemu"
-    ]
-  },
-  {
-    "package": "mingw-w64-ucrt-x86_64-libffi-3.8.3-1-any.pkg.tar.zst",
-    "sha256": "b34142533d04a900377450afd19f634a520cb2bd22d44ab42bdd6de4c35191f5",
-    "source": "mingw-w64-libffi-3.8.3-1.src.tar.zst",
-    "sourceSHA256": "3739a70984138b1c3e87672d43320de2d7363f89f6d857c1fdf51786f7f64e42",
-    "license": "spdx:MIT",
-    "files": [
-      "libffi-8.dll"
-    ],
-    "dirs": [
-      "qemu"
-    ]
-  },
-  {
-    "package": "mingw-w64-ucrt-x86_64-libgcc-16.2.0-9-any.pkg.tar.zst",
-    "sha256": "26166b44c58f27b1425f58ef7d774dde170716cf1b2e4efd37e827a96e6fe8c7",
-    "source": "mingw-w64-gcc-16.2.0-9.src.tar.zst",
-    "sourceSHA256": "6792c1ac9ce1eced76344571f495713f02beb0df87a8eed50e779fdcfd4f211f",
-    "license": "spdx:GPL-3.0-or-later WITH GCC-exception-3.1 AND GFDL-1.3-or-later",
-    "files": [
-      "libgcc_s_seh-1.dll"
-    ],
-    "dirs": [
-      "qemu"
-    ]
-  },
-  {
     "package": "mingw-w64-ucrt-x86_64-libiconv-1.19.1-1-any.pkg.tar.zst",
     "sha256": "8a45dc317a285a036bddd79e01505d67b79e44ff49fc3f6e7177a5ea98d098cf",
     "source": "mingw-w64-libiconv-1.19.1-1.src.tar.zst",
@@ -145,45 +39,6 @@
     "dirs": [
       "qemu",
       "runtime"
-    ]
-  },
-  {
-    "package": "mingw-w64-ucrt-x86_64-libidn2-2.3.8-5-any.pkg.tar.zst",
-    "sha256": "64d0be239a20c841919f5f3d085c77cb9c631e4ecbfcfb14ba7ca668b5026ebc",
-    "source": "mingw-w64-libidn2-2.3.8-5.src.tar.zst",
-    "sourceSHA256": "0d8c964fc0a203bd982070c736e0fad9ca53db409c95e215b907f8a384d2e3ec",
-    "license": "spdx:GPL-2.0-or-later\nspdx:LGPL-3.0-or-later",
-    "files": [
-      "libidn2-0.dll"
-    ],
-    "dirs": [
-      "qemu"
-    ]
-  },
-  {
-    "package": "mingw-w64-ucrt-x86_64-libnfs-6.0.2-1-any.pkg.tar.zst",
-    "sha256": "16c1af952b68bc1ace8443fb1fae3dd6031cc07f6e1fa4064ecde9b288671a37",
-    "source": "mingw-w64-libnfs-6.0.2-1.src.tar.zst",
-    "sourceSHA256": "c06392d4fce2cd2daa9deaf1fa20dc0da91c01544203a48ce99fc3b1cbf5688e",
-    "license": "spdx:BSD-2-Clause AND LGPL-2.1-or-later AND GPL-3.0-or-later",
-    "files": [
-      "libnfs-16.dll"
-    ],
-    "dirs": [
-      "qemu"
-    ]
-  },
-  {
-    "package": "mingw-w64-ucrt-x86_64-libpsl-0.23.3-1-any.pkg.tar.zst",
-    "sha256": "3e7ff095afb0443626e3b8496d78431429675c6af683c3610268a92600ad5b22",
-    "source": "mingw-w64-libpsl-0.23.3-1.src.tar.zst",
-    "sourceSHA256": "be6c1c3e87945fbd2b2cc0df57a00410540fb2cea435968c82b67fa2ccc7b528",
-    "license": "spdx:MIT",
-    "files": [
-      "libpsl-5.dll"
-    ],
-    "dirs": [
-      "qemu"
     ]
   },
   {
@@ -200,58 +55,6 @@
     ]
   },
   {
-    "package": "mingw-w64-ucrt-x86_64-libssh-0.12.2-2-any.pkg.tar.zst",
-    "sha256": "94792281ae1291582ad84e39a6c67eae1982ba8e46012af6ddaeeb4f67bf2e0e",
-    "source": "mingw-w64-libssh-0.12.2-2.src.tar.zst",
-    "sourceSHA256": "e2c0bb2713326729e301333e6203dee061bfae4e36be02e04d774939dcea251a",
-    "license": "spdx:LGPL-2.1-or-later",
-    "files": [
-      "libssh.dll"
-    ],
-    "dirs": [
-      "qemu"
-    ]
-  },
-  {
-    "package": "mingw-w64-ucrt-x86_64-libssh2-wincng-1.11.1-4-any.pkg.tar.zst",
-    "sha256": "6d0a2fd0c4364cd5fd6a5c033c0387995ccffbf0b5a71ea9db23404b90883d0a",
-    "source": "mingw-w64-libssh2-1.11.1-4.src.tar.zst",
-    "sourceSHA256": "454e838ede47a28229f32ec41f0a95ad39c328b4a1ca4ddd9af418a2200652c7",
-    "license": "spdx:BSD-3-Clause",
-    "files": [
-      "libssh2-1.dll"
-    ],
-    "dirs": [
-      "qemu"
-    ]
-  },
-  {
-    "package": "mingw-w64-ucrt-x86_64-libtasn1-4.21.0-3-any.pkg.tar.zst",
-    "sha256": "ca557f0918d4820252dfc7f3a9e62348648aa69c938fab3122fe653b90c29002",
-    "source": "mingw-w64-libtasn1-4.21.0-3.src.tar.zst",
-    "sourceSHA256": "80cda487735bd6a0ea1ce8147371989ea65e2e491d44ca5f30a02ca878eaff0d",
-    "license": "spdx:GPL-3.0-or-later AND LGPL-2.1-or-later",
-    "files": [
-      "libtasn1-6.dll"
-    ],
-    "dirs": [
-      "qemu"
-    ]
-  },
-  {
-    "package": "mingw-w64-ucrt-x86_64-libunistring-1.5-1-any.pkg.tar.zst",
-    "sha256": "4e95c884bba699a77973645ea39a106708c68011e40d793088a72e58ebbc25f5",
-    "source": "mingw-w64-libunistring-1.5-1.src.tar.zst",
-    "sourceSHA256": "fb3b29814966cc85ae2e44a4e66f59336d38fa597f3262de960d20e3984756ea",
-    "license": "spdx:LGPL-3.0-or-later OR GPL-3.0-or-later",
-    "files": [
-      "libunistring-5.dll"
-    ],
-    "dirs": [
-      "qemu"
-    ]
-  },
-  {
     "package": "mingw-w64-ucrt-x86_64-libwinpthread-14.0.0.r861.g1ab7bf398-1-any.pkg.tar.zst",
     "sha256": "4524960985a67245d4c7d2c6f4014e1bf329261edd8a254b7718360c5c779ded",
     "source": "mingw-w64-winpthreads-14.0.0.r861.g1ab7bf398-1.src.tar.zst",
@@ -259,46 +62,6 @@
     "license": "spdx:MIT AND BSD-3-Clause",
     "files": [
       "libwinpthread-1.dll"
-    ],
-    "dirs": [
-      "qemu"
-    ]
-  },
-  {
-    "package": "mingw-w64-ucrt-x86_64-nettle-4.0-1-any.pkg.tar.zst",
-    "sha256": "47b49f1723ef2c75ff3042b6e463910c47cdffa3342e175b6409fb9d630e64ed",
-    "source": "mingw-w64-nettle-4.0-1.src.tar.zst",
-    "sourceSHA256": "453187e86139bce3c5b94542cc709ead7f523f0fc33ce4cc2b8fe9d5a9719cdd",
-    "license": "spdx:GPL-2.0-or-later\nspdx:LGPL-3.0-or-later",
-    "files": [
-      "libhogweed-7.dll",
-      "libnettle-9.dll"
-    ],
-    "dirs": [
-      "qemu"
-    ]
-  },
-  {
-    "package": "mingw-w64-ucrt-x86_64-openssl-4.1.1-3-any.pkg.tar.zst",
-    "sha256": "1359ca71bb15cabd8104a0421eaf88af72e3fbaec56c8789fcb28678908e9a12",
-    "source": "mingw-w64-openssl-4.1.1-3.src.tar.zst",
-    "sourceSHA256": "cdbbfa5700321b894940e6c1c6f7d4012fa872f180b8b12cf18bbeaec595d366",
-    "license": "spdx:Apache-2.0",
-    "files": [
-      "libcrypto-4-x64.dll"
-    ],
-    "dirs": [
-      "qemu"
-    ]
-  },
-  {
-    "package": "mingw-w64-ucrt-x86_64-p11-kit-0.26.6-2-any.pkg.tar.zst",
-    "sha256": "738c274728daceb25dcee55d9ac868f15a92c036cd1c94e06fa733e9b8e2a552",
-    "source": "mingw-w64-p11-kit-0.26.6-2.src.tar.zst",
-    "sourceSHA256": "b6b6d0b0fab63fb61c77b876c772f31aab48e91c9f9e8b8731868fe62ce3c11b",
-    "license": "spdx:BSD-3-Clause",
-    "files": [
-      "libp11-kit-0.dll"
     ],
     "dirs": [
       "qemu"
@@ -316,19 +79,6 @@
     "dirs": [
       "qemu",
       "runtime"
-    ]
-  },
-  {
-    "package": "mingw-w64-ucrt-x86_64-qemu-image-util-11.2.0-1-any.pkg.tar.zst",
-    "sha256": "310e9ca84d22f90e8b47e43ed8c7e8eb9977955d15affdfbb99a9fad3269f8f2",
-    "source": "mingw-w64-qemu-11.2.0-1.src.tar.zst",
-    "sourceSHA256": "eaab459785ea8d99e8f1c62ce73521c66e1184e9a2f5ed100e0cd1a09cc58d77",
-    "license": "spdx:GPL-2.0-or-later AND LGPL-2.1-or-later AND BSD-2-Clause AND BSD-3-Clause AND MIT",
-    "files": [
-      "qemu-img.exe"
-    ],
-    "dirs": [
-      "qemu"
     ]
   },
   {
