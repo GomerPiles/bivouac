@@ -16,6 +16,9 @@ if ((Get-Content -LiteralPath "$Archive.sha256").Split(' ')[0] -ne (Get-FileHash
 }
 $sourcePath = Join-Path $Work 'bivouac-windows-sources.txt'
 $index = [IO.File]::ReadAllText($sourcePath)
+if ($index -cnotmatch '(?m)^https://download\.qemu\.org/qemu-[0-9.]+\.tar\.xz\r?\nSHA-256 [0-9a-f]{64}\r?$') {
+    throw 'Missing pinned QEMU source'
+}
 $packages = Get-Content -Raw -LiteralPath "$PSScriptRoot\msys2.json" | ConvertFrom-Json
 foreach ($pkg in $packages) {
     $url = "https://repo.msys2.org/mingw/sources/$($pkg.source)"
@@ -74,8 +77,25 @@ if ($whp) {
 $qemu = Join-Path $runtime 'qemu\qemu-img.exe'
 & $qemu --version
 & $qemu create -f raw base.raw 8M
+$base = [IO.File]::OpenWrite((Join-Path $bin 'base.raw'))
+try {
+    $base.Position = 123456
+    $base.Write([Text.Encoding]::ASCII.GetBytes('Bivouac image test'))
+} finally {
+    $base.Dispose()
+}
 & $qemu create -f qcow2 -o cluster_size=2M -F raw -b base.raw overlay.qcow2
 $info = & $qemu info --output=json overlay.qcow2 | ConvertFrom-Json
 if ($info.format -ne 'qcow2' -or $info.'backing-filename' -ne 'base.raw') { throw 'Unexpected QCOW2 overlay' }
 & $qemu convert -f qcow2 -O raw -S 4k -m 1 overlay.qcow2 converted.raw
 & $qemu compare -f qcow2 -F raw overlay.qcow2 converted.raw
+
+# Setup expands cloud images into a larger, preallocated sparse file.
+foreach ($compression in 'zlib','zstd') {
+    $cloud = Join-Path $bin "cloud-$compression.qcow2"
+    $expanded = Join-Path $bin "expanded-$compression.raw"
+    & $qemu convert -f raw -O qcow2 -c -o "compression_type=$compression" base.raw $cloud
+    & $qemu create -f raw $expanded 12M
+    & $qemu convert -n -f qcow2 -O raw -S 4k $cloud $expanded
+    & $qemu compare -f raw -F raw base.raw $expanded
+}
