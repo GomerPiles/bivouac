@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/GomerPiles/bivouac/internal/winruntime"
 )
 
 const (
@@ -202,6 +204,9 @@ func readAndVerifyChecksums(dir string) (map[string]string, error) {
 		if err != nil || actual != digest {
 			return nil, fmt.Errorf("SHA256SUMS mismatch for %s", rel)
 		}
+		if sums[rel] != "" || rel == "SHA256SUMS" || rel != fields[1] {
+			return nil, errors.New("duplicate or noncanonical SHA256SUMS entry")
+		}
 		sums[rel] = digest
 	}
 	if err := sc.Err(); err != nil {
@@ -210,27 +215,77 @@ func readAndVerifyChecksums(dir string) (map[string]string, error) {
 	if len(sums) == 0 {
 		return nil, errors.New("release archive SHA256SUMS is empty")
 	}
+	err = filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		if rel != "SHA256SUMS" && sums[filepath.ToSlash(rel)] == "" {
+			return errors.New("release archive contains an unlisted file")
+		}
+		return nil
+	})
+	return sums, err
+}
+
+// InspectWindowsArchive gives the signer the same bounded extraction and
+// file verification as the updater, without executing the packaged binaries.
+func InspectWindowsArchive(archive string) (map[string]string, error) {
+	dir, err := os.MkdirTemp("", "bivouac-manifest-*")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	if err = extractZip(archive, dir); err != nil {
+		return nil, err
+	}
+	sums, err := readAndVerifyChecksums(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkWindowsFiles(sums); err != nil {
+		return nil, err
+	}
 	return sums, nil
+}
+
+func checkWindowsFiles(sums map[string]string) error {
+	for _, name := range []string{"bivouac.exe", "bivouac-vmhost.exe", "bivouac-linux-amd64", "THIRD-PARTY-NOTICES.txt"} {
+		if sums[name] == "" {
+			return fmt.Errorf("windows bundle missing %s", name)
+		}
+	}
+	return nil
 }
 
 // WindowsRuntimePin identifies the one runtime shipped in a Windows archive.
 func WindowsRuntimePin(sums map[string]string) (string, error) {
-	const root = "bivouac-runtime/"
+	const root = winruntime.Folder + "/"
+	files := make(map[string]string)
 	var pin string
 	for path := range sums {
 		if !strings.HasPrefix(path, root) {
+			if strings.HasPrefix(strings.ToLower(path), root) {
+				return "", errors.New("noncanonical Windows runtime path")
+			}
 			continue
 		}
-		dir, _, ok := strings.Cut(strings.TrimPrefix(path, root), "/")
+		dir, rel, ok := strings.Cut(strings.TrimPrefix(path, root), "/")
 		if !ok || !validSHA256(dir) || pin != "" && pin != dir {
 			return "", errors.New("invalid Windows runtime layout")
 		}
 		pin = dir
+		files[rel] = sums[path]
 	}
-	for _, name := range []string{"runtime/crosvm.exe", "runtime/gfxstream_backend.dll", "qemu/qemu-img.exe"} {
-		if !validSHA256(sums[root+pin+"/"+name]) {
-			return "", fmt.Errorf("missing Windows runtime tool %s", name)
-		}
+	actual, err := winruntime.Digest(files)
+	if err != nil {
+		return "", err
+	}
+	if actual != pin {
+		return "", errors.New("Windows runtime digest differs from its directory name")
 	}
 	return pin, nil
 }
@@ -255,10 +310,8 @@ func verifyRequiredFiles(platform string, sums map[string]string, asset Asset) e
 		if pin != asset.RuntimeSHA256 {
 			return errors.New("runtime differs from the signed Windows manifest")
 		}
-		for _, name := range []string{"bivouac.exe", "bivouac-vmhost.exe", "bivouac-linux-amd64", "THIRD-PARTY-NOTICES.txt"} {
-			if sums[name] == "" {
-				return fmt.Errorf("windows bundle missing %s", name)
-			}
+		if err := checkWindowsFiles(sums); err != nil {
+			return err
 		}
 		if asset.LinuxHelperSHA256 != "" && sums["bivouac-linux-amd64"] != asset.LinuxHelperSHA256 {
 			return errors.New("bivouac-linux-amd64 hash does not match signed manifest")

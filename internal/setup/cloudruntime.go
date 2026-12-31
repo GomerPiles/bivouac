@@ -5,18 +5,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/GomerPiles/bivouac/internal/config"
+	"github.com/GomerPiles/bivouac/internal/winruntime"
 )
 
 const (
-	RuntimeFolder  = "bivouac-runtime"
+	RuntimeFolder  = winruntime.Folder
 	RuntimeNotices = "THIRD-PARTY-NOTICES.txt"
 	gfxstreamDLL   = "gfxstream_backend.dll"
 )
@@ -93,7 +92,7 @@ func copyRuntime(ctx context.Context, src, dst string, packaging bool) (string, 
 			return "", zero, errors.Join(ctx.Err(), errors.New("supply a regular THIRD-PARTY-NOTICES.txt for the Windows runtime"))
 		}
 	}
-	digest := sha256.New()
+	inventory := make(map[string]string)
 	remaining := int64(8 << 30)
 	var runtime config.Crosvm
 	for _, dir := range []string{"qemu", "runtime"} {
@@ -110,16 +109,12 @@ func copyRuntime(ctx context.Context, src, dst string, packaging bool) (string, 
 				return "", zero, err
 			}
 		}
-		seen := map[string]bool{}
 		for _, file := range files {
 			name := file.Name()
 			rel := dir + "/" + name
-			key := strings.ToLower(name)
-			if seen[key] || !filepath.IsLocal(name) || strings.ContainsAny(name, "/\\,:\r\n") ||
-				(rel != "qemu/qemu-img.exe" && rel != "runtime/crosvm.exe" && !strings.EqualFold(filepath.Ext(name), ".dll")) {
+			if !filepath.IsLocal(name) || !file.Type().IsRegular() {
 				return "", zero, errors.New("unexpected Windows runtime file")
 			}
-			seen[key] = true
 			var target string
 			if dst != "" {
 				target = filepath.Join(dst, dir, name)
@@ -129,7 +124,7 @@ func copyRuntime(ctx context.Context, src, dst string, packaging bool) (string, 
 				return "", zero, err
 			}
 			remaining -= n
-			_, _ = fmt.Fprintf(digest, "%s\x00%s\n", rel, pin)
+			inventory[rel] = pin
 			switch rel {
 			case "qemu/qemu-img.exe":
 				runtime.QemuImg = filepath.Join(base, dir, name)
@@ -140,10 +135,11 @@ func copyRuntime(ctx context.Context, src, dst string, packaging bool) (string, 
 			}
 		}
 	}
-	if runtime.Binary == "" || runtime.GfxstreamSHA256 == "" || runtime.QemuImg == "" {
-		return "", zero, errors.New("runtime requires runtime/crosvm.exe, runtime/gfxstream_backend.dll and qemu/qemu-img.exe")
+	digest, err := winruntime.Digest(inventory)
+	if err != nil {
+		return "", zero, err
 	}
-	return hex.EncodeToString(digest.Sum(nil)), runtime, ctx.Err()
+	return digest, runtime, ctx.Err()
 }
 
 func copyTool(ctx context.Context, root *os.Root, name, dest string, limit int64) (string, int64, error) {

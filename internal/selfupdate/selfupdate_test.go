@@ -364,7 +364,7 @@ func TestRollbackFailureRetainsPendingTransactionAndRecoversOnRetry(t *testing.T
 
 func TestExtractZipAndRejectTraversal(t *testing.T) {
 	tmp := t.TempDir()
-	pin := strings.Repeat("a", 64)
+	pin := shaHex([]byte("qemu/qemu-img.exe\x00" + shaHex([]byte("qemu")) + "\nruntime/crosvm.exe\x00" + shaHex([]byte("crosvm")) + "\nruntime/gfxstream_backend.dll\x00" + shaHex([]byte("renderer")) + "\n"))
 	root := "bivouac-runtime/" + pin + "/"
 	goodZip := buildTestZip(t, map[string][]byte{
 		"THIRD-PARTY-NOTICES.txt":              []byte("test notices"),
@@ -486,5 +486,20 @@ func TestCrosvmContract(t *testing.T) {
 	target.Contracts.Crosvm = CrosvmContract
 	if got := CheckCompatibility(target, HostEnv{Platform: "windows/amd64", ExternalCrosvm: true}); !got.Compatible {
 		t.Fatal(got)
+	}
+}
+func TestRejectInvalidInventory(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	root := "bivouac-runtime/" + pin + "/"
+	files := map[string]string{root + "qemu/qemu-img.exe": pin, root + "runtime/gfxstream_backend.dll": pin, root + "runtime/crosvm.exe": pin}
+	if _, err := WindowsRuntimePin(files); err == nil {
+		t.Fatal("accepted a fabricated digest")
+	}
+	for _, name := range []string{"runtime/GFXSTREAM_BACKEND.dll", "runtime/more/x.dll", "runtime/extra.exe", "elsewhere/foo.dll"} {
+		files[root+name] = pin
+		if _, err := WindowsRuntimePin(files); err == nil || !strings.Contains(err.Error(), "unexpected Windows runtime file") {
+			t.Fatalf("%s: %v", name, err)
+		}
+		delete(files, root+name)
 	}
 }

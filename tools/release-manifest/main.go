@@ -4,7 +4,6 @@ package main
 
 import (
 	"archive/tar"
-	"archive/zip"
 	"bufio"
 	"compress/gzip"
 	"crypto/ed25519"
@@ -116,7 +115,7 @@ func buildManifest(version, repo, darwinPath, windowsPath, outPath, signSeed str
 		if err != nil {
 			return err
 		}
-		sums, err := readZipChecksums(windowsPath)
+		sums, err := selfupdate.InspectWindowsArchive(windowsPath)
 		if err != nil {
 			return err
 		}
@@ -266,26 +265,6 @@ func readTarGzChecksums(path string) (map[string]string, error) {
 			return parseChecksums(tr), nil
 		}
 	}
-}
-
-func readZipChecksums(path string) (map[string]string, error) {
-	zr, err := zip.OpenReader(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = zr.Close() }()
-	for _, zf := range zr.File {
-		if zf.Name != "SHA256SUMS" {
-			continue
-		}
-		rc, err := zf.Open()
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = rc.Close() }()
-		return parseChecksums(rc), nil
-	}
-	return nil, errors.New("zip missing SHA256SUMS")
 }
 
 func parseChecksums(r io.Reader) map[string]string {
