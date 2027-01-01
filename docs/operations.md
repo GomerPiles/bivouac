@@ -129,7 +129,7 @@ For signed GitHub Releases, use `bivouac update`:
 | Command | Effect |
 | --- | --- |
 | `bivouac update status` | Show current version, contracts, last check, and rollback backup offline. |
-| `bivouac update check` | Fetch and verify `release.json` + Ed25519 signature and report contract compatibility. |
+| `bivouac update check` | Fetch and verify `release.json` + ML-DSA-87 signature and report contract compatibility. |
 | `bivouac update apply` | Verify bundle checksums/entitlements, drain active jobs, swap binaries atomically, and restart. |
 | `bivouac update rollback` | Drain active jobs and restore the backed-up previous binaries offline. |
 
@@ -164,7 +164,7 @@ Replacing the running manager requires hard links. The next apply or
 rollback removes its recorded `.bivouac-prev-*` link after exit.
 
 `.github/workflows/release.yml` builds release bundles and signs the
-manifest with an Ed25519 key
+manifest with a FIPS 204 ML-DSA-87 key
 (`tools/release-manifest keygen`, stored in `BIVOUAC_RELEASE_SIGNING_KEY` and
 `BIVOUAC_RELEASE_PUBLIC_KEY`).
 

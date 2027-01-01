@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/GomerPiles/bivouac/internal/selfupdate"
 )
 
 func TestPackage(t *testing.T) {
@@ -125,5 +128,30 @@ func TestPublishCleansUpIncompleteArchive(t *testing.T) {
 	}
 	if data, err := os.ReadFile(checksum); err != nil || string(data) != "existing" {
 		t.Fatal("existing checksum was changed")
+	}
+}
+
+func TestCanonicalPublicKey(t *testing.T) {
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := selfupdate.FormatPublicKey(priv.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped := "  " + want[:80] + "\n" + want[80:160] + "\r\n" + want[160:] + "\n"
+	got, err := canonicalPublicKey(wrapped)
+	if err != nil || got != want {
+		t.Fatalf("canonicalPublicKey(wrapped) = %q, %v; want canonical key", got, err)
+	}
+	if strings.ContainsAny(got, " \t\r\n") {
+		t.Fatal("canonical public key contains whitespace")
+	}
+	if got, err := canonicalPublicKey(""); err != nil || got != "" {
+		t.Fatalf("canonicalPublicKey(\"\") = %q, %v", got, err)
+	}
+	if _, err := canonicalPublicKey("mldsa87:not-valid"); err == nil {
+		t.Fatal("invalid public key accepted")
 	}
 }

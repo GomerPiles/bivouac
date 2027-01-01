@@ -3,8 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -29,10 +28,11 @@ type updateTestTransport func(*http.Request) (*http.Response, error)
 func (f updateTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestUpdateCheckStatusAndHint(t *testing.T) {
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		t.Fatal(err)
 	}
+	pub := priv.PublicKey()
 	archiveDigest := sha256.Sum256([]byte("archive"))
 	manifest := selfupdate.Manifest{
 		Schema:      selfupdate.SchemaVersion,

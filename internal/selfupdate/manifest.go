@@ -5,7 +5,7 @@ package selfupdate
 
 import (
 	"bytes"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -26,16 +26,23 @@ const (
 	DefaultRepo = "GomerPiles/bivouac"
 	// MaxArchiveBytes bounds downloaded release bundle size (256 MiB).
 	MaxArchiveBytes = 256 << 20
-	// MaxManifestBytes bounds release.json and signature downloads.
+	// MaxManifestBytes bounds release.json downloads.
 	MaxManifestBytes = 1 << 20
+	// MaxSignatureBytes bounds release.json.sig downloads (ML-DSA-87 base64 is ~6.2 KiB).
+	MaxSignatureBytes = 16 << 10
 
-	signatureDomain = "bivouac-release-v1\n"
+	// SignatureAlgorithm identifies the FIPS 204 ML-DSA-87 signing scheme.
+	SignatureAlgorithm = "mldsa87"
+
+	signaturePrefix  = SignatureAlgorithm + ":"
+	signatureContext = "bivouac-release-v1"
 )
 
-// DefaultPublicKey is the base64-encoded Ed25519 public key used to verify
-// official release.json signatures. Until the project publishes a release
-// signing key, this is empty and operators must either supply [update].public_key
-// or build with -ldflags "-X github.com/GomerPiles/bivouac/internal/selfupdate.DefaultPublicKey=...".
+// DefaultPublicKey is the algorithm-prefixed ML-DSA-87 public key
+// ("mldsa87:<base64>") used to verify official release.json signatures. Until
+// the project publishes a release signing key, this is empty and operators must
+// either supply [update].public_key or build with -ldflags
+// "-X github.com/GomerPiles/bivouac/internal/selfupdate.DefaultPublicKey=...".
 var DefaultPublicKey = ""
 
 // Manifest is the signed metadata published alongside each GitHub release.
@@ -69,40 +76,91 @@ type Asset struct {
 	VMHostSHA256      string `json:"vmhost_sha256,omitempty"`
 }
 
-// ParsePublicKey decodes a base64-encoded 32-byte Ed25519 public key.
-func ParsePublicKey(encoded string) (ed25519.PublicKey, error) {
+// FormatPublicKey encodes an ML-DSA-87 public key as "mldsa87:<base64>".
+func FormatPublicKey(pub *mldsa.PublicKey) (string, error) {
+	if pub == nil || pub.Parameters() != mldsa.MLDSA87() {
+		return "", errors.New("invalid ML-DSA-87 release public key")
+	}
+	return signaturePrefix + base64.StdEncoding.EncodeToString(pub.Bytes()), nil
+}
+
+// ParsePublicKey decodes an algorithm-prefixed ML-DSA-87 public key ("mldsa87:<base64>").
+func ParsePublicKey(encoded string) (*mldsa.PublicKey, error) {
 	encoded = strings.TrimSpace(encoded)
 	if encoded == "" {
 		return nil, errors.New("release signing public key is not configured")
 	}
-	raw, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil || len(raw) != ed25519.PublicKeySize {
-		return nil, errors.New("invalid Ed25519 release public key")
+	b64, ok := strings.CutPrefix(encoded, signaturePrefix)
+	if !ok {
+		return nil, fmt.Errorf("unsupported release public key algorithm (expected %s<base64>)", signaturePrefix)
 	}
-	return ed25519.PublicKey(raw), nil
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || len(raw) != mldsa.MLDSA87PublicKeySize {
+		return nil, errors.New("invalid ML-DSA-87 release public key")
+	}
+	pub, err := mldsa.NewPublicKey(mldsa.MLDSA87(), raw)
+	if err != nil {
+		return nil, errors.New("invalid ML-DSA-87 release public key")
+	}
+	return pub, nil
 }
 
-// Sign produces a base64 Ed25519 signature over canonical domain-separated release.json bytes.
-func Sign(priv ed25519.PrivateKey, rawManifest []byte) (string, error) {
-	if len(priv) != ed25519.PrivateKeySize {
-		return "", errors.New("invalid Ed25519 private key")
+// FormatPrivateKey encodes an ML-DSA-87 private key seed as "mldsa87:<base64>".
+func FormatPrivateKey(priv *mldsa.PrivateKey) (string, error) {
+	if priv == nil || priv.PublicKey().Parameters() != mldsa.MLDSA87() {
+		return "", errors.New("invalid ML-DSA-87 release private key")
 	}
-	msg := append([]byte(signatureDomain), rawManifest...)
-	sig := ed25519.Sign(priv, msg)
-	return base64.StdEncoding.EncodeToString(sig), nil
+	return signaturePrefix + base64.StdEncoding.EncodeToString(priv.Bytes()), nil
 }
 
-// VerifySignature verifies a base64 Ed25519 signature over rawManifest.
-func VerifySignature(pub ed25519.PublicKey, rawManifest []byte, sigBase64 string) error {
-	if len(pub) != ed25519.PublicKeySize {
-		return errors.New("invalid Ed25519 public key")
+// ParsePrivateKey decodes an algorithm-prefixed 32-byte ML-DSA-87 private key seed ("mldsa87:<base64>").
+func ParsePrivateKey(encoded string) (*mldsa.PrivateKey, error) {
+	encoded = strings.TrimSpace(encoded)
+	if encoded == "" {
+		return nil, errors.New("release signing private key seed is empty")
 	}
-	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(sigBase64))
-	if err != nil || len(sig) != ed25519.SignatureSize {
+	b64, ok := strings.CutPrefix(encoded, signaturePrefix)
+	if !ok {
+		return nil, fmt.Errorf("unsupported release private key algorithm (expected %s<base64>)", signaturePrefix)
+	}
+	seed, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || len(seed) != mldsa.PrivateKeySize {
+		return nil, errors.New("invalid ML-DSA-87 private key seed")
+	}
+	priv, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), seed)
+	if err != nil {
+		return nil, errors.New("invalid ML-DSA-87 private key seed")
+	}
+	return priv, nil
+}
+
+// Sign produces a deterministic FIPS 204 ML-DSA-87 signature ("mldsa87:<base64>")
+// bound to the release signing context over rawManifest.
+func Sign(priv *mldsa.PrivateKey, rawManifest []byte) (string, error) {
+	if priv == nil || priv.PublicKey().Parameters() != mldsa.MLDSA87() {
+		return "", errors.New("invalid ML-DSA-87 private key")
+	}
+	sig, err := priv.SignDeterministic(rawManifest, &mldsa.Options{Context: signatureContext})
+	if err != nil {
+		return "", err
+	}
+	return signaturePrefix + base64.StdEncoding.EncodeToString(sig), nil
+}
+
+// VerifySignature verifies an algorithm-prefixed ML-DSA-87 signature over rawManifest.
+func VerifySignature(pub *mldsa.PublicKey, rawManifest []byte, sigEncoded string) error {
+	if pub == nil || pub.Parameters() != mldsa.MLDSA87() {
+		return errors.New("invalid ML-DSA-87 public key")
+	}
+	b64, ok := strings.CutPrefix(strings.TrimSpace(sigEncoded), signaturePrefix)
+	if !ok {
+		return fmt.Errorf("unsupported release signature algorithm (expected %s<base64>)", signaturePrefix)
+	}
+	sig, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || len(sig) != mldsa.MLDSA87SignatureSize {
 		return errors.New("invalid release signature encoding")
 	}
-	msg := append([]byte(signatureDomain), rawManifest...)
-	if !ed25519.Verify(pub, msg, sig) {
+	if err := mldsa.Verify(pub, rawManifest, sig, &mldsa.Options{Context: signatureContext}); err != nil {
 		return errors.New("release signature verification failed")
 	}
 	return nil

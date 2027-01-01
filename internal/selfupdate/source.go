@@ -2,7 +2,7 @@ package selfupdate
 
 import (
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -17,7 +17,7 @@ import (
 // Source fetches and verifies signed bivouac releases from GitHub Releases.
 type Source struct {
 	Repo      string
-	PublicKey ed25519.PublicKey
+	PublicKey *mldsa.PublicKey
 	Transport http.RoundTripper
 }
 
@@ -62,7 +62,7 @@ func (s Source) repo() (string, error) {
 // Resolve fetches and cryptographically verifies release.json + release.json.sig
 // for the latest stable release (when version == "") or an exact version tag.
 func (s Source) Resolve(ctx context.Context, version string) (Manifest, error) {
-	if len(s.PublicKey) != ed25519.PublicKeySize {
+	if s.PublicKey == nil || s.PublicKey.Parameters() != mldsa.MLDSA87() {
 		return Manifest{}, errors.New("release signing public key is not configured")
 	}
 	repo, err := s.repo()
@@ -104,7 +104,7 @@ func (s Source) Resolve(ctx context.Context, version string) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, fmt.Errorf("download release.json: %w", err)
 	}
-	rawSig, err := s.getBytes(ctx, sigURL, false, 4096)
+	rawSig, err := s.getBytes(ctx, sigURL, false, MaxSignatureBytes)
 	if err != nil {
 		return Manifest{}, fmt.Errorf("download release.json.sig: %w", err)
 	}

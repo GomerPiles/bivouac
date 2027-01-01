@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GomerPiles/bivouac/internal/selfupdate"
 	"github.com/GomerPiles/bivouac/internal/setup"
 )
 
@@ -31,7 +32,7 @@ func main() {
 	out := flag.String("out", "dist", "output directory")
 	runtimeDir := flag.String("runtime-dir", "", "include a separately built runtime from DIR with runtime/crosvm.exe, runtime/gfxstream_backend.dll, qemu/qemu-img.exe, adjacent DLLs and THIRD-PARTY-NOTICES.txt")
 	ver := flag.String("version", "", "optional release version stamped into bivouac version (e.g. v0.1.0)")
-	pubKey := flag.String("public-key", "", "optional base64 Ed25519 release signing public key stamped into bivouac")
+	pubKey := flag.String("public-key", "", "optional ML-DSA-87 release signing public key (mldsa87:<base64>) stamped into bivouac")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
@@ -52,6 +53,10 @@ func run(out, runtimeDir, ver, pubKey string) error {
 	license, err := os.ReadFile("LICENSE")
 	if err != nil {
 		return errors.New("run go run ./tools/windows/package from the repository root")
+	}
+	pubKey, err = canonicalPublicKey(pubKey)
+	if err != nil {
+		return err
 	}
 	if err := os.MkdirAll(out, 0o750); err != nil {
 		return err
@@ -91,6 +96,17 @@ func run(out, runtimeDir, ver, pubKey string) error {
 		fmt.Println("Crosvm runtime SHA-256", runtimePin)
 	}
 	return nil
+}
+
+func canonicalPublicKey(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	pub, err := selfupdate.ParsePublicKey(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid --public-key: %w", err)
+	}
+	return selfupdate.FormatPublicKey(pub)
 }
 
 func build(stage, name, system, ver, pubKey string, extra ...string) error {
