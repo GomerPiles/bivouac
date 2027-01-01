@@ -6,8 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -90,10 +89,11 @@ func buildTestZip(t *testing.T, files map[string][]byte) []byte {
 }
 
 func TestResolveVerifyDownloadExtractSwapAndRollback(t *testing.T) {
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		t.Fatal(err)
 	}
+	pub := priv.PublicKey()
 	binData := []byte("new-bivouac-binary")
 	helperData := []byte("new-linux-helper")
 	archive := buildTestTarGz(t, map[string][]byte{
@@ -501,5 +501,64 @@ func TestRejectInvalidInventory(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		delete(files, root+name)
+	}
+}
+
+func TestMLDSA87KeyAndSignatureValidation(t *testing.T) {
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubEnc, err := FormatPublicKey(priv.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(pubEnc, "mldsa87:") {
+		t.Fatalf("expected mldsa87: prefix, got %q", pubEnc[:min(len(pubEnc), 16)])
+	}
+	parsedPub, err := ParsePublicKey(pubEnc)
+	if err != nil || !parsedPub.Equal(priv.PublicKey()) {
+		t.Fatalf("ParsePublicKey round-trip failed: err=%v", err)
+	}
+
+	privEnc, err := FormatPrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedPriv, err := ParsePrivateKey(privEnc)
+	if err != nil || !parsedPriv.Equal(priv) {
+		t.Fatalf("ParsePrivateKey round-trip failed: err=%v", err)
+	}
+
+	msg := []byte(`{"schema":1}`)
+	sig, err := Sign(parsedPriv, msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(sig, "mldsa87:") {
+		t.Fatalf("expected mldsa87: signature prefix")
+	}
+	if err := VerifySignature(parsedPub, msg, sig); err != nil {
+		t.Fatalf("valid signature rejected: %v", err)
+	}
+	if err := VerifySignature(parsedPub, []byte(`{"schema":2}`), sig); err == nil {
+		t.Fatal("tampered message accepted")
+	}
+	if _, err := ParsePublicKey("ed25519:AAAA"); err == nil {
+		t.Fatal("unsupported algorithm prefix accepted")
+	}
+	if err := VerifySignature(parsedPub, msg, strings.TrimPrefix(sig, "mldsa87:")); err == nil {
+		t.Fatal("unprefixed signature accepted")
+	}
+	// Wrong ML-DSA parameter set must be rejected.
+	priv65, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Sign(priv65, msg); err == nil {
+		t.Fatal("ML-DSA-65 private key accepted")
+	}
+	if err := VerifySignature(priv65.PublicKey(), msg, sig); err == nil {
+		t.Fatal("ML-DSA-65 public key accepted")
 	}
 }

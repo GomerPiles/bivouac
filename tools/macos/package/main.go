@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GomerPiles/bivouac/internal/selfupdate"
 	"github.com/GomerPiles/bivouac/internal/vm"
 )
 
@@ -33,7 +34,7 @@ func main() {
 	out := flag.String("out", "dist", "output directory")
 	sign := flag.String("sign", "-", "codesign identity ('-' for ad-hoc local signing)")
 	ver := flag.String("version", "", "optional release version stamped into bivouac version (e.g. v0.1.0)")
-	pubKey := flag.String("public-key", "", "optional base64 Ed25519 release signing public key stamped into bivouac")
+	pubKey := flag.String("public-key", "", "optional ML-DSA-87 release signing public key (mldsa87:<base64>) stamped into bivouac")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
@@ -57,6 +58,11 @@ func run(out, signIdentity, ver, pubKey string) error {
 	}
 	if _, err := os.Stat(entitlements); err != nil {
 		return fmt.Errorf("missing %s: run from the repository root", entitlements)
+	}
+	if pubKey != "" {
+		if _, err := selfupdate.ParsePublicKey(pubKey); err != nil {
+			return fmt.Errorf("invalid --public-key: %w", err)
+		}
 	}
 	if err := os.MkdirAll(out, 0o750); err != nil {
 		return err

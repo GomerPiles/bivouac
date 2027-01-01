@@ -49,7 +49,7 @@ type Config struct {
 type Update struct {
 	// Repo overrides the GitHub owner/repo release source (default GomerPiles/bivouac).
 	Repo string `toml:"repo"`
-	// PublicKey optionally overrides the base64 Ed25519 release signing public key.
+	// PublicKey optionally overrides the ML-DSA-87 release signing public key (mldsa87:<base64>).
 	PublicKey string `toml:"public_key"`
 }
 

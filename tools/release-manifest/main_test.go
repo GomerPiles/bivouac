@@ -5,10 +5,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"os"
 	"path/filepath"
@@ -82,12 +80,16 @@ func TestBuildManifestSignsAndVerifies(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		t.Fatal(err)
 	}
+	pub := priv.PublicKey()
 	outPath := filepath.Join(dir, "release.json")
-	seed := base64.StdEncoding.EncodeToString(priv.Seed())
+	seed, err := selfupdate.FormatPrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := buildManifest("v0.3.0", selfupdate.DefaultRepo, darwinPath, winPath, outPath, seed); err != nil {
 		t.Fatalf("buildManifest: %v", err)
 	}
@@ -113,12 +115,22 @@ func TestBuildManifestSignsAndVerifies(t *testing.T) {
 		t.Fatalf("unexpected companion hashes or runner pin: %+v %+v", m.Assets, m.Contracts)
 	}
 
-	pubEncoded := base64.StdEncoding.EncodeToString(pub)
+	pubEncoded, err := selfupdate.FormatPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := verifyManifest(outPath, outPath+".sig", pubEncoded, seed); err != nil {
 		t.Fatalf("verifyManifest failed: %v", err)
 	}
-	otherPub, _, _ := ed25519.GenerateKey(rand.Reader)
-	if err := verifyManifest(outPath, outPath+".sig", base64.StdEncoding.EncodeToString(otherPub), seed); err == nil {
+	otherPriv, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPubEncoded, err := selfupdate.FormatPublicKey(otherPriv.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyManifest(outPath, outPath+".sig", otherPubEncoded, seed); err == nil {
 		t.Fatal("verifyManifest accepted mismatched public key")
 	}
 }
@@ -128,7 +140,24 @@ func TestKeygenFormat(t *testing.T) {
 	if err := keygen(&buf); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(buf.String(), "PUBLIC_KEY=") || !strings.Contains(buf.String(), "PRIVATE_KEY_SEED=") {
-		t.Fatalf("unexpected keygen output: %q", buf.String())
+	var pubStr, privStr string
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if v, ok := strings.CutPrefix(line, "PUBLIC_KEY="); ok {
+			pubStr = v
+		}
+		if v, ok := strings.CutPrefix(line, "PRIVATE_KEY_SEED="); ok {
+			privStr = v
+		}
+	}
+	pub, err := selfupdate.ParsePublicKey(pubStr)
+	if err != nil {
+		t.Fatalf("keygen produced unparseable public key: %v", err)
+	}
+	priv, err := selfupdate.ParsePrivateKey(privStr)
+	if err != nil {
+		t.Fatalf("keygen produced unparseable private key: %v", err)
+	}
+	if !priv.PublicKey().Equal(pub) {
+		t.Fatal("keygen public and private keys do not match")
 	}
 }

@@ -5,8 +5,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -43,10 +42,11 @@ func windowsRelease(t *testing.T, archive, tag string) selfupdate.Source {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		t.Fatal(err)
 	}
+	pub := priv.PublicKey()
 	sig, err := selfupdate.Sign(priv, raw)
 	if err != nil {
 		t.Fatal(err)

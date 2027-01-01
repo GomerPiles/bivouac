@@ -1,15 +1,13 @@
 // Command release-manifest builds and signs release.json for GitHub Releases,
-// and generates Ed25519 release signing keys.
+// and generates FIPS 204 ML-DSA-87 release signing keys.
 package main
 
 import (
 	"archive/tar"
 	"bufio"
 	"compress/gzip"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -49,14 +47,19 @@ func main() {
 }
 
 func keygen(out io.Writer) error {
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "PUBLIC_KEY=%s\nPRIVATE_KEY_SEED=%s\n",
-		base64.StdEncoding.EncodeToString(pub),
-		base64.StdEncoding.EncodeToString(priv.Seed()),
-	)
+	pubEnc, err := selfupdate.FormatPublicKey(priv.PublicKey())
+	if err != nil {
+		return err
+	}
+	privEnc, err := selfupdate.FormatPrivateKey(priv)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "PUBLIC_KEY=%s\nPRIVATE_KEY_SEED=%s\n", pubEnc, privEnc)
 	return err
 }
 
@@ -67,7 +70,7 @@ func buildCmd(args []string) error {
 	darwinPath := fs.String("darwin", "", "path to bivouac-darwin-arm64.tar.gz")
 	windowsPath := fs.String("windows", "", "path to bivouac-windows-amd64.zip")
 	outPath := fs.String("out", "dist/release.json", "output path for release.json")
-	signEnv := fs.String("sign-key-env", "", "optional env var holding base64 Ed25519 32-byte private key seed")
+	signEnv := fs.String("sign-key-env", "", "optional env var holding ML-DSA-87 private key seed (mldsa87:<base64>)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -165,11 +168,10 @@ func buildManifest(version, repo, darwinPath, windowsPath, outPath, signSeed str
 		return err
 	}
 	if signSeed != "" {
-		seed, err := base64.StdEncoding.DecodeString(signSeed)
-		if err != nil || len(seed) != ed25519.SeedSize {
-			return errors.New("invalid base64 Ed25519 32-byte private key seed")
+		priv, err := selfupdate.ParsePrivateKey(signSeed)
+		if err != nil {
+			return err
 		}
-		priv := ed25519.NewKeyFromSeed(seed)
 		sig, err := selfupdate.Sign(priv, raw)
 		if err != nil {
 			return err
@@ -185,8 +187,8 @@ func verifyCmd(args []string) error {
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 	manifestPath := fs.String("manifest", "dist/release.json", "path to release.json")
 	sigPath := fs.String("sig", "dist/release.json.sig", "path to release.json.sig")
-	pubKey := fs.String("public-key", "", "base64 Ed25519 public key embedded in release binaries")
-	signEnv := fs.String("sign-key-env", "", "optional env var holding base64 Ed25519 32-byte private key seed to verify keypair match")
+	pubKey := fs.String("public-key", "", "ML-DSA-87 public key (mldsa87:<base64>) embedded in release binaries")
+	signEnv := fs.String("sign-key-env", "", "optional env var holding ML-DSA-87 private key seed (mldsa87:<base64>) to verify keypair match")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -203,12 +205,11 @@ func verifyManifest(manifestPath, sigPath, pubKeyEncoded, signSeed string) error
 		return err
 	}
 	if signSeed != "" {
-		rawSeed, err := base64.StdEncoding.DecodeString(signSeed)
-		if err != nil || len(rawSeed) != ed25519.SeedSize {
-			return errors.New("invalid base64 Ed25519 32-byte private key seed")
+		priv, err := selfupdate.ParsePrivateKey(signSeed)
+		if err != nil {
+			return err
 		}
-		derived := ed25519.NewKeyFromSeed(rawSeed).Public().(ed25519.PublicKey)
-		if !derived.Equal(pub) {
+		if !priv.PublicKey().Equal(pub) {
 			return errors.New("release signing key does not match embedded BIVOUAC_RELEASE_PUBLIC_KEY")
 		}
 	}
