@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/mldsa"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -537,6 +538,22 @@ func TestMLDSA87KeyAndSignatureValidation(t *testing.T) {
 	}
 	if !strings.HasPrefix(sig, "mldsa87:") {
 		t.Fatalf("expected mldsa87: signature prefix")
+	}
+	sig2, err := Sign(parsedPriv, msg)
+	if err != nil || sig2 != sig {
+		t.Fatalf("Sign is not deterministic: err=%v equal=%v", err, sig2 == sig)
+	}
+	rawSig, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(sig, "mldsa87:"))
+	if err != nil {
+		t.Fatalf("decode raw signature: %v", err)
+	}
+	// Independently pin the FIPS 204 signing context literal so accidental
+	// constant changes cannot slip past Sign/VerifySignature round-trip tests.
+	if err := mldsa.Verify(parsedPub, msg, rawSig, &mldsa.Options{Context: "bivouac-release-v1"}); err != nil {
+		t.Fatalf("direct mldsa.Verify with literal context failed: %v", err)
+	}
+	if err := mldsa.Verify(parsedPub, msg, rawSig, &mldsa.Options{Context: "wrong-context"}); err == nil {
+		t.Fatal("signature verified with wrong context")
 	}
 	if err := VerifySignature(parsedPub, msg, sig); err != nil {
 		t.Fatalf("valid signature rejected: %v", err)

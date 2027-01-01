@@ -54,10 +54,9 @@ func run(out, runtimeDir, ver, pubKey string) error {
 	if err != nil {
 		return errors.New("run go run ./tools/windows/package from the repository root")
 	}
-	if pubKey != "" {
-		if _, err := selfupdate.ParsePublicKey(pubKey); err != nil {
-			return fmt.Errorf("invalid --public-key: %w", err)
-		}
+	pubKey, err = canonicalPublicKey(pubKey)
+	if err != nil {
+		return err
 	}
 	if err := os.MkdirAll(out, 0o750); err != nil {
 		return err
@@ -97,6 +96,17 @@ func run(out, runtimeDir, ver, pubKey string) error {
 		fmt.Println("Crosvm runtime SHA-256", runtimePin)
 	}
 	return nil
+}
+
+func canonicalPublicKey(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	pub, err := selfupdate.ParsePublicKey(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid --public-key: %w", err)
+	}
+	return selfupdate.FormatPublicKey(pub)
 }
 
 func build(stage, name, system, ver, pubKey string, extra ...string) error {
